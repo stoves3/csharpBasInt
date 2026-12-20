@@ -1,0 +1,417 @@
+<section class="internals-panel" aria-label="Behind the Scenes PC Internals">
+    <div class="internals-header">
+        <div class="internals-tabs" role="tablist">
+            <button type="button" id="tab-pc-memory" class="int-tab @(_activeTab == "memory" ? "active" : "")" @onclick='() => _activeTab = "memory"'>
+                Memory &amp; Variables
+            </button>
+            <button type="button" id="tab-pc-video" class="int-tab @(_activeTab == "video" ? "active" : "")" @onclick='() => _activeTab = "video"'>
+                Video RAM &amp; Text Area
+            </button>
+            <button type="button" id="tab-pc-drives" class="int-tab @(_activeTab == "drives" ? "active" : "")" @onclick='() => _activeTab = "drives"'>
+                Disk Drives &amp; OS (@Session.FileSystem.GetDrives().Count)
+            </button>
+            <button type="button" id="tab-pc-audio" class="int-tab @(_activeTab == "audio" ? "active" : "")" @onclick='() => _activeTab = "audio"'>
+                PC Speaker &amp; Log
+            </button>
+        </div>
+
+        @if (Telemetry != null)
+        {
+            <div class="internals-summary-strip">
+                <span>RAM: @(Telemetry.UsedConventionalBytes / 1024) / 640 KB</span>
+                <span>VRAM: @(Telemetry.VideoRamUsedBytes / 1024) / @(Telemetry.VideoRamCapacityBytes / 1024) KB</span>
+                <span>PROC: @Telemetry.ActiveProcedure</span>
+                <span>OPS: @Telemetry.InstructionsExecuted.ToString("N0")</span>
+            </div>
+        }
+    </div>
+
+    <div class="internals-body">
+        @if (_activeTab == "memory" && Telemetry != null)
+        {
+            <div class="internals-grid-2">
+                <div class="int-section">
+                    <h3 class="int-heading">IBM PC 1 MB Real-Mode Memory Map</h3>
+                    <div class="mem-bar-visual" title="Conventional 640 KB + Upper/Video 384 KB">
+                        @foreach (var seg in Telemetry.MemorySegments)
+                        {
+                            double pct = Math.Max(3.5, seg.SizeBytes / 1048576.0 * 100.0);
+                            <div class="mem-seg seg-@seg.Category.ToLowerInvariant()"
+                                 style="width: @pct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)%;"
+                                 title="@seg.Name (@seg.AddressRange): @(seg.SizeBytes / 1024) KB">
+                                <span>@(seg.SizeBytes >= 65536 ? seg.Category : "")</span>
+                            </div>
+                        }
+                    </div>
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Segment</th>
+                                <th>Address</th>
+                                <th>Allocated</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var seg in Telemetry.MemorySegments)
+                            {
+                                <tr>
+                                    <td><span class="seg-dot seg-@seg.Category.ToLowerInvariant()"></span>@seg.Name</td>
+                                    <td class="mono">@seg.AddressRange</td>
+                                    <td class="mono">@(seg.SizeBytes / 1024) KB</td>
+                                    <td class="muted">@seg.Detail</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="int-section">
+                    <div class="split-sub">
+                        <div>
+                            <h3 class="int-heading">Live Variables &amp; DGROUP (@Telemetry.Variables.Count)</h3>
+                            @if (Telemetry.Variables.Count == 0)
+                            {
+                                <p class="empty-note">Run the program to observe live QBasic variables, string descriptors, and memory offsets.</p>
+                            }
+                            else
+                            {
+                                <table class="data-table compact">
+                                    <thead>
+                                        <tr>
+                                            <th>Var</th>
+                                            <th>Type</th>
+                                            <th>Value</th>
+                                            <th>Scope</th>
+                                            <th>Offset</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var v in Telemetry.Variables)
+                                        {
+                                            <tr>
+                                                <td class="mono strong">@v.Name</td>
+                                                <td class="mono muted">@v.BasicType</td>
+                                                <td class="mono val-cell">@v.ValueDisplay</td>
+                                                <td class="muted">@v.Scope</td>
+                                                <td class="mono muted">@v.VirtualOffset</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                        </div>
+
+                        <div>
+                            <h3 class="int-heading">Call Stack (@Telemetry.CallStack.Count frames)</h3>
+                            @if (Telemetry.CallStack.Count == 0)
+                            {
+                                <p class="empty-note">Program idle.</p>
+                            }
+                            else
+                            {
+                                <ul class="stack-list">
+                                    @foreach (var frame in Telemetry.CallStack)
+                                    {
+                                        <li class="stack-item">
+                                            <span class="stack-kind">@frame.Kind</span>
+                                            <span class="mono strong">@frame.ProcedureName</span>
+                                            <span class="muted">at BAS line @frame.CurrentBasLine</span>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+        else if (_activeTab == "video" && Telemetry != null)
+        {
+            <div class="internals-grid-2">
+                <div class="int-section">
+                    <h3 class="int-heading">Video Adapter &amp; Framebuffer</h3>
+                    <div class="kv-grid">
+                        <div class="kv-item"><span>Adapter</span><strong>@Telemetry.VideoAdapterName</strong></div>
+                        <div class="kv-item"><span>Mode</span><strong class="mono">SCREEN @Telemetry.ScreenMode (@(Telemetry.TextColumns)×@(Telemetry.TextRows))</strong></div>
+                        <div class="kv-item"><span>VRAM Segment</span><strong class="mono">@Telemetry.VideoSegmentAddress</strong></div>
+                        <div class="kv-item"><span>VRAM Usage</span><strong class="mono">@Telemetry.VideoRamUsedBytes.ToString("N0") / @Telemetry.VideoRamCapacityBytes.ToString("N0") B</strong></div>
+                        <div class="kv-item"><span>Active / Visual Page</span><strong class="mono">Page @Telemetry.ActivePage / Page @Telemetry.VisualPage</strong></div>
+                        <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
+                    </div>
+                </div>
+
+                <div class="int-section">
+                    <h3 class="int-heading">Hardware Cursor &amp; Attribute Register</h3>
+                    <div class="kv-grid">
+                        <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol</strong></div>
+                        <div class="kv-item">
+                            <span>Active COLOR Attribute</span>
+                            <strong class="mono">
+                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.ForegroundColor, false)"></span>
+                                FG @Telemetry.ForegroundColor /
+                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.BackgroundColor, true)"></span>
+                                BG @Telemetry.BackgroundColor
+                                @(Telemetry.BlinkEnabled ? " (BLINK +16)" : "")
+                            </strong>
+                        </div>
+                        <div class="kv-item"><span>Populated Text Cells</span><strong class="mono">@Telemetry.NonBlankCells / @(Telemetry.TextColumns * Telemetry.TextRows)</strong></div>
+                        <div class="kv-item"><span>Blinking Cells (16-31)</span><strong class="mono">@Telemetry.BlinkingCells cells</strong></div>
+                    </div>
+                </div>
+            </div>
+        }
+        else if (_activeTab == "drives")
+        {
+            <div class="drives-layout">
+                <div class="drives-column">
+                    <h3 class="int-heading">Virtual DOS Disk Drives</h3>
+                    <div class="drive-cards">
+                        @foreach (var drv in Session.FileSystem.GetDrives())
+                        {
+                            long used = Session.FileSystem.GetDriveUsedBytes(drv.Letter);
+                            bool isCurrent = Session.FileSystem.CurrentDrive == drv.Letter;
+                            <div class="drive-card @(isCurrent ? "is-current" : "")">
+                                <div class="drive-card-top">
+                                    <button type="button" class="drive-letter-btn" @onclick='() => SetActiveDrive(drv.Letter)' title="Switch active DOS drive to @(drv.Letter):">
+                                        @(drv.Letter):
+                                    </button>
+                                    <div class="drive-meta">
+                                        <strong>@drv.Label</strong>
+                                        <span class="muted">@drv.DriveType · @(used > 0 && used < 1024 ? $"{used} B" : $"{used / 1024:N0} KB") / @((drv.CapacityBytes / 1024).ToString("N0")) KB</span>
+                                    </div>
+                                    @if (drv.Letter != 'C')
+                                    {
+                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="() => RemoveDrive(drv.Letter)" title="Unmount drive @(drv.Letter):">Remove</button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="add-drive-form">
+                        <select id="new-drive-letter" class="hw-select sm" @bind="_newDriveLetter">
+                            @foreach (char ch in AvailableDriveLetters())
+                            {
+                                <option value="@ch">@(ch):</option>
+                            }
+                        </select>
+                        <input id="new-drive-label" class="mini-input" placeholder="Volume label (e.g. DATA)" @bind="_newDriveLabel" />
+                        <select id="new-drive-type" class="hw-select sm" @bind="_newDriveType">
+                            <option value="@VirtualDriveType.HardDisk">Hard Disk</option>
+                            <option value="@VirtualDriveType.Floppy35">3.5" Floppy</option>
+                            <option value="@VirtualDriveType.RamDisk">RAM Disk</option>
+                            <option value="@VirtualDriveType.CdRom">CD-ROM</option>
+                        </select>
+                        <button type="button" id="btn-mount-drive" class="btn btn-secondary btn-sm" @onclick="MountNewDrive">Mount Drive</button>
+                    </div>
+
+                    <div class="cwd-bar">
+                        <span class="muted">Active DOS Path:</span>
+                        <code class="mono">@(Session.FileSystem.CurrentDrive):@Session.FileSystem.CurrentDirectory</code>
+                        <input class="mini-input" placeholder="\DATA" @bind="_newDirInput" />
+                        <button type="button" class="btn btn-ghost btn-xs" @onclick="ApplyWorkingDir">Set Dir</button>
+                    </div>
+                </div>
+
+                <div class="files-column">
+                    <div class="files-header">
+                        <h3 class="int-heading">Mounted Program &amp; Dependency Files (@Session.FileSystem.GetAllFiles().Count)</h3>
+                        <label class="btn btn-secondary btn-xs upload-label" for="vfs-asset-upload">
+                            + Upload Assets to @(Session.FileSystem.CurrentDrive):@Session.FileSystem.CurrentDirectory
+                            <InputFile id="vfs-asset-upload" OnChange="HandleAssetUploadAsync" multiple style="display:none;" />
+                        </label>
+                    </div>
+
+                    <table class="data-table compact">
+                        <thead>
+                            <tr>
+                                <th>DOS Path</th>
+                                <th>Type</th>
+                                <th>Size</th>
+                                <th>Move Drive / Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var f in Session.FileSystem.GetAllFiles())
+                            {
+                                <tr>
+                                    <td class="mono strong">@f.FullDosPath</td>
+                                    <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
+                                    <td class="mono">@f.Content.Length.ToString("N0") B</td>
+                                    <td class="file-actions">
+                                        <select class="hw-select xs" value="@f.DriveLetter" @onchange="e => MoveFileToDrive(f.FullDosPath, e.Value?.ToString())">
+                                            @foreach (var d in Session.FileSystem.GetDrives())
+                                            {
+                                                <option value="@d.Letter">@(d.Letter):</option>
+                                            }
+                                        </select>
+                                        @if (f.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <button type="button" class="btn btn-primary btn-xs" @onclick="() => LoadBasFromVfs(f)">Load</button>
+                                        }
+                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="() => DeleteVfsFile(f.FullDosPath)">Delete</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+
+                    @if (Telemetry?.OpenFileHandles.Count > 0)
+                    {
+                        <div class="open-handles-box">
+                            <strong>Open File Handles:</strong>
+                            @foreach (var h in Telemetry.OpenFileHandles)
+                            {
+                                <span class="handle-pill">#@h.HandleNumber @h.DosPath (@h.Mode)</span>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else if (_activeTab == "audio")
+        {
+            <div class="internals-grid-2">
+                <div class="int-section">
+                    <h3 class="int-heading">PC Speaker Tone Queue (Recent PLAY / SOUND)</h3>
+                    @{
+                        List<SpeakerToneEvent> tones;
+                        lock (Session.Speaker.RecentTones) { tones = Session.Speaker.RecentTones.AsEnumerable().Reverse().Take(20).ToList(); }
+                    }
+                    @if (tones.Count == 0)
+                    {
+                        <p class="empty-note">No PC speaker tones played yet. Play CRAZYKNT.BAS to victory or run SPEAKER.BAS to hear square-wave MML audio.</p>
+                    }
+                    else
+                    {
+                        <table class="data-table compact">
+                            <thead>
+                                <tr><th>Note / Event</th><th>Frequency</th><th>Duration</th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var t in tones)
+                                {
+                                    <tr>
+                                        <td class="mono">@t.NoteLabel</td>
+                                        <td class="mono">@(t.IsPause ? "REST" : $"{t.FrequencyHz:F1} Hz")</td>
+                                        <td class="mono">@t.DurationMs ms</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+
+                <div class="int-section">
+                    <h3 class="int-heading">Virtual PC Runtime Log</h3>
+                    <div class="log-list">
+                        @{
+                            List<RuntimeLogEntry> logs;
+                            lock (Session.Logs) { logs = Session.Logs.Take(30).ToList(); }
+                        }
+                        @foreach (var entry in logs)
+                        {
+                            <div class="log-row">
+                                <span class="mono muted">@entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss")</span>
+                                <span>@entry.Message</span>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
+    [Parameter] public MachineTelemetrySnapshot Telemetry { get; set; }
+    [Parameter] public EventCallback ProgramLoaded { get; set; }
+
+    private string _activeTab = "memory";
+    private char _newDriveLetter = 'E';
+    private string _newDriveLabel = "DATA_VOL";
+    private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;
+    private string _newDirInput = "\\QBASIC";
+
+    private IEnumerable<char> AvailableDriveLetters()
+    {
+        var mounted = Session.FileSystem.GetDrives().Select(d => d.Letter).ToHashSet();
+        var letters = "BDEFGHIJKLMNOPQRSTUVWXYZ".Where(c => !mounted.Contains(c)).ToList();
+        if (letters.Count > 0 && mounted.Contains(_newDriveLetter)) _newDriveLetter = letters[0];
+        return letters;
+    }
+
+    private void SetActiveDrive(char letter)
+    {
+        Session.FileSystem.SetWorkingLocation(letter, "\\");
+        _newDirInput = "\\";
+    }
+
+    private void ApplyWorkingDir()
+    {
+        Session.FileSystem.SetWorkingLocation(Session.FileSystem.CurrentDrive, _newDirInput);
+    }
+
+    private void MountNewDrive()
+    {
+        long cap = _newDriveType switch
+        {
+            VirtualDriveType.Floppy35 => 1474560,
+            VirtualDriveType.Floppy525 => 1228800,
+            VirtualDriveType.CdRom => 681574400,
+            VirtualDriveType.RamDisk => 16777216,
+            _ => 41943040
+        };
+        Session.FileSystem.MountDrive(_newDriveLetter, _newDriveLabel, _newDriveType, cap);
+        Session.LogEvent($"Mounted virtual drive {_newDriveLetter}: ({_newDriveLabel}, {_newDriveType}).");
+    }
+
+    private void RemoveDrive(char letter)
+    {
+        Session.FileSystem.RemoveDrive(letter);
+        Session.LogEvent($"Unmounted virtual drive {letter}:.");
+    }
+
+    private void MoveFileToDrive(string fullDosPath, string driveStr)
+    {
+        if (!string.IsNullOrEmpty(driveStr))
+        {
+            Session.FileSystem.MoveFile(fullDosPath, driveStr[0], "\\");
+        }
+    }
+
+    private void DeleteVfsFile(string fullDosPath)
+    {
+        Session.FileSystem.DeleteFile(fullDosPath);
+    }
+
+    private async Task LoadBasFromVfs(VirtualFileEntry entry)
+    {
+        string decoded = Cp437.DecodeBasBytes(entry.Content);
+        Session.LoadProgram(entry.FileName, decoded, mountToDrive: false);
+        await ProgramLoaded.InvokeAsync();
+    }
+
+    private async Task HandleAssetUploadAsync(InputFileChangeEventArgs e)
+    {
+        foreach (var file in e.GetMultipleFiles(25))
+        {
+            using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            byte[] bytes = ms.ToArray();
+
+            string dosPath = $"{Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}\\{file.Name}";
+            Session.FileSystem.WriteFile(dosPath, bytes);
+            Session.LogEvent($"Uploaded {file.Name} ({bytes.Length:N0} B) to {dosPath}.");
+
+            if (file.Name.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+            {
+                Session.LoadProgram(file.Name, Cp437.DecodeBasBytes(bytes), mountToDrive: false);
+                await ProgramLoaded.InvokeAsync();
+            }
+        }
+    }
+}

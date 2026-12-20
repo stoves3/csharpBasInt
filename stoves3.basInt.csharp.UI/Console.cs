@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -16,7 +16,17 @@ namespace stoves3.basInt.csharp.UI
 
         public void Width(int columns, int rows)
         {
-            System.Console.SetWindowSize(columns, rows);
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    System.Console.SetWindowSize(columns, rows);
+                }
+            }
+            catch
+            {
+                // Ignore resize failures on unsupported terminals
+            }
         }
         public void Print(string text, bool newLine)
         {

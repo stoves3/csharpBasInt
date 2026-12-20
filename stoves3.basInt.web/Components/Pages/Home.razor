@@ -1,0 +1,271 @@
+@page "/"
+@implements IDisposable
+@inject WebQBasicSession Session
+@inject IJSRuntime JS
+
+<PageTitle>csharpBasInt — QBasic to .NET Interactive Studio</PageTitle>
+
+<div class="studio-shell">
+    <!-- Top Workbench Toolbar -->
+    <header class="topbar">
+        <div class="topbar-brand">
+            <div class="brand-mark">QB</div>
+            <div>
+                <h1 class="brand-title">csharpBasInt</h1>
+                <p class="brand-sub">QBasic / QuickBasic → .NET 8 Studio</p>
+            </div>
+        </div>
+
+        <div class="topbar-center">
+            <div class="program-picker">
+                <label for="sample-select" class="sr-only">Select Program</label>
+                <select id="sample-select" class="hw-select program-select" value="@_selectedSampleName" @onchange="OnSampleChanged">
+                    @foreach (var s in Session.BuiltInSamples)
+                    {
+                        <option value="@s.FileName">@s.FileName — @s.Title</option>
+                    }
+                    @if (!Session.BuiltInSamples.Any(s => s.FileName.Equals(Session.CurrentProgram?.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        <option value="@Session.CurrentProgram?.Name">@Session.CurrentProgram?.Name (Uploaded)</option>
+                    }
+                </select>
+            </div>
+
+            <div class="transport-group" role="group" aria-label="Execution Controls">
+                @if (_telemetry?.Status == ExecutionStatus.Running || _telemetry?.Status == ExecutionStatus.WaitingForInput)
+                {
+                    <button type="button" id="btn-pause" class="btn btn-warn" @onclick="OnPauseClick">
+                        Pause
+                    </button>
+                }
+                else
+                {
+                    <button type="button" id="btn-run" class="btn btn-primary" @onclick="OnRunClick">
+                        @(_telemetry?.Status == ExecutionStatus.Paused ? "Resume" : "Run")
+                    </button>
+                }
+                <button type="button" id="btn-step" class="btn btn-secondary" @onclick="OnStepClick" title="Execute one QBasic statement">
+                    Step
+                </button>
+                <button type="button" id="btn-stop" class="btn btn-ghost" @onclick="OnResetClick" title="Stop and reset virtual PC">
+                    Reset
+                </button>
+            </div>
+
+            <span class="status-chip status-@(_telemetry?.Status.ToString().ToLowerInvariant() ?? "ready")" id="exec-status-badge">
+                @FormatStatus(_telemetry?.Status ?? ExecutionStatus.Ready)
+            </span>
+        </div>
+
+        <div class="topbar-actions">
+            <label class="btn btn-secondary upload-btn" for="top-bas-upload" title="Upload a .BAS program plus any data, image, or library dependencies">
+                Upload .BAS / Assets
+                <InputFile id="top-bas-upload" OnChange="OnTopUploadAsync" multiple style="display:none;" />
+            </label>
+
+            <button type="button" id="btn-export-console" class="btn btn-accent" @onclick="OnExportConsoleAppAsync" title="Download standalone transpiled .NET 8 Console App (.zip)">
+                Download .NET Console App
+            </button>
+
+            <button type="button" id="btn-toggle-internals" class="btn btn-ghost @(_showInternals ? "is-open" : "")" @onclick="ToggleInternals">
+                @(_showInternals ? "Hide PC Internals" : "Show PC Internals")
+            </button>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrEmpty(_toastMessage))
+    {
+        <div class="toast-banner" role="status">
+            <span>@_toastMessage</span>
+            <button type="button" class="toast-close" @onclick='() => _toastMessage = null'>×</button>
+        </div>
+    }
+
+    @if (_telemetry?.Status == ExecutionStatus.Error && !string.IsNullOrEmpty(_telemetry.ErrorMessage))
+    {
+        <div class="error-banner" role="alert">@_telemetry.ErrorMessage</div>
+    }
+
+    <!-- Main Split Workspace: CRT Viewer + Hardware Controls (Left) | Interactive Code Studio (Right) -->
+    <main class="workspace-main @(_showInternals ? "with-internals" : "")">
+        <div class="left-column">
+            <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
+            <SystemConfigBar Session="Session" ConfigChanged="RefreshSnapshot" />
+        </div>
+
+        <div class="right-column">
+            <CodeStudio Session="Session"
+                        Telemetry="_telemetry"
+                        ActiveBasLine="@(_telemetry?.CurrentBasLine ?? 0)"
+                        ActiveCSharpLine="@(_telemetry?.CurrentCSharpLine ?? 0)" />
+        </div>
+    </main>
+
+    <!-- Collapsible Behind-the-Scenes PC Internals Drawer -->
+    @if (_showInternals)
+    {
+        <PcInternalsPanel Session="Session" Telemetry="_telemetry" ProgramLoaded="OnProgramChanged" />
+    }
+</div>
+
+@code {
+    private MachineTelemetrySnapshot _telemetry;
+    private string _selectedSampleName = "CRAZYKNT.BAS";
+    private bool _showInternals = true;
+    private string _toastMessage;
+    private System.Timers.Timer _uiRefreshTimer;
+    private volatile bool _dirty = true;
+
+    protected override void OnInitialized()
+    {
+        Session.UiChanged += MarkDirty;
+        Session.SpeakerToneRequested += HandleSpeakerToneAsync;
+        _telemetry = Session.GetTelemetry();
+
+        // Throttled UI pump (~15fps) keeps Blazor Server smooth during fast QBasic loops
+        _uiRefreshTimer = new System.Timers.Timer(70);
+        _uiRefreshTimer.Elapsed += async (_, _) =>
+        {
+            if (!_dirty && Session.Interpreter?.Status != ExecutionStatus.Running) return;
+            _dirty = false;
+            _telemetry = Session.GetTelemetry();
+            try
+            {
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        };
+        _uiRefreshTimer.Start();
+    }
+
+    private void MarkDirty() => _dirty = true;
+
+    private void RefreshSnapshot()
+    {
+        _telemetry = Session.GetTelemetry();
+        _dirty = true;
+        StateHasChanged();
+    }
+
+    private async Task HandleSpeakerToneAsync(SpeakerToneEvent tone)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.playPcSpeakerTone", tone.FrequencyHz, tone.DurationMs, Session.Config.PcSpeakerVolume);
+        }
+        catch { }
+    }
+
+    private async Task OnRunClick()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        Session.StartRun();
+        RefreshSnapshot();
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private void OnPauseClick()
+    {
+        Session.PauseExecution();
+        RefreshSnapshot();
+    }
+
+    private void OnStepClick()
+    {
+        Session.StepExecution();
+        RefreshSnapshot();
+    }
+
+    private void OnResetClick()
+    {
+        Session.LoadProgram(Session.CurrentProgram.Name, Session.CurrentProgram.SourceText, mountToDrive: false);
+        RefreshSnapshot();
+    }
+
+    private void OnSampleChanged(ChangeEventArgs e)
+    {
+        string chosen = e.Value?.ToString();
+        var sample = Session.BuiltInSamples.FirstOrDefault(s => s.FileName.Equals(chosen, StringComparison.OrdinalIgnoreCase));
+        if (sample != null)
+        {
+            _selectedSampleName = sample.FileName;
+            Session.LoadProgram(sample.FileName, sample.SourceCode, mountToDrive: true);
+            RefreshSnapshot();
+        }
+    }
+
+    private void OnProgramChanged()
+    {
+        _selectedSampleName = Session.CurrentProgram?.Name ?? "CRAZYKNT.BAS";
+        RefreshSnapshot();
+    }
+
+    private async Task OnTopUploadAsync(InputFileChangeEventArgs e)
+    {
+        var files = e.GetMultipleFiles(25);
+        int depCount = 0;
+        string loadedBas = null;
+
+        foreach (var file in files)
+        {
+            using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            byte[] bytes = ms.ToArray();
+
+            string dosPath = $"{Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}\\{file.Name}";
+            Session.FileSystem.WriteFile(dosPath, bytes);
+
+            if (file.Name.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+            {
+                string decoded = Cp437.DecodeBasBytes(bytes);
+                Session.LoadProgram(file.Name, decoded, mountToDrive: false);
+                loadedBas = file.Name.ToUpperInvariant();
+                _selectedSampleName = loadedBas;
+            }
+            else
+            {
+                depCount++;
+            }
+        }
+
+        if (loadedBas != null)
+            _toastMessage = $"Loaded {loadedBas}" + (depCount > 0 ? $" + {depCount} dependency file(s) mounted to {Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}" : "");
+        else if (depCount > 0)
+            _toastMessage = $"Mounted {depCount} dependency file(s) to {Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}";
+
+        RefreshSnapshot();
+    }
+
+    private async Task OnExportConsoleAppAsync()
+    {
+        string url = Session.CreateConsoleAppExportUrl();
+        if (!string.IsNullOrEmpty(url))
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url);
+            _toastMessage = $"Downloaded standalone .NET 8 Console App package for {Session.CurrentProgram?.Name}. Extract and run 'dotnet run'.";
+            StateHasChanged();
+        }
+    }
+
+    private void ToggleInternals() => _showInternals = !_showInternals;
+
+    private static string FormatStatus(ExecutionStatus status) => status switch
+    {
+        ExecutionStatus.Ready => "READY",
+        ExecutionStatus.Running => "RUNNING",
+        ExecutionStatus.Paused => "PAUSED",
+        ExecutionStatus.WaitingForInput => "AWAITING INPUT",
+        ExecutionStatus.Completed => "HALTED (END)",
+        ExecutionStatus.Error => "RUNTIME ERROR",
+        _ => status.ToString().ToUpperInvariant()
+    };
+
+    public void Dispose()
+    {
+        Session.UiChanged -= MarkDirty;
+        Session.SpeakerToneRequested -= HandleSpeakerToneAsync;
+        _uiRefreshTimer?.Stop();
+        _uiRefreshTimer?.Dispose();
+    }
+}

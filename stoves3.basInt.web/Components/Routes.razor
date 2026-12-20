@@ -1,0 +1,13 @@
+<Router AppAssembly="@typeof(Program).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="@routeData" />
+        <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <PageTitle>Not found</PageTitle>
+        <div class="not-found-box">
+            <h1>404 — Page not found</h1>
+            <a href="/">Return to QBasic Studio</a>
+        </div>
+    </NotFound>
+</Router>

@@ -1,0 +1,293 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using stoves3.basInt.csharp.core;
+
+namespace stoves3.basInt.csharp.basFuncs
+{
+    /// <summary>
+    /// Comprehensive QBasic / QuickBasic standard library functions (string, math, conversion, time/date, RNG).
+    /// Designed to expand cleanly as new .BAS programs require additional built-ins.
+    /// </summary>
+    public class QBasicLibrary
+    {
+        private Random _rng = new Random();
+        private double _lastRnd = 0.5;
+
+        public QBasicValue InvokeFunction(string name, IReadOnlyList<QBasicValue> args, IQBasicHost host, QBasicFileManager fileManager)
+        {
+            string upper = name.ToUpperInvariant();
+            switch (upper)
+            {
+                // Keyboard & Screen queries
+                case "INKEY$":
+                    return QBasicValue.FromString(host.PollKey());
+                case "CSRLIN":
+                    return QBasicValue.FromInt(host.Screen.CursorRow);
+                case "POS":
+                    return QBasicValue.FromInt(host.Screen.CursorCol);
+                case "SCREEN":
+                    if (args.Count >= 2)
+                    {
+                        var cells = host.Screen.SnapshotCells();
+                        int r = Math.Clamp(args[0].AsInt(), 1, host.Screen.Rows) - 1;
+                        int c = Math.Clamp(args[1].AsInt(), 1, host.Screen.Columns) - 1;
+                        bool colorFlag = args.Count >= 3 && args[2].AsInt() != 0;
+                        if (colorFlag)
+                            return QBasicValue.FromInt((cells[r, c].Background << 4) | cells[r, c].Foreground);
+                        return QBasicValue.FromInt(Cp437.UnicodeToCp437Byte(cells[r, c].Character));
+                    }
+                    return QBasicValue.FromInt(0);
+
+                // String functions
+                case "UCASE$":
+                    return QBasicValue.FromString(GetStr(args, 0).ToUpperInvariant());
+                case "LCASE$":
+                    return QBasicValue.FromString(GetStr(args, 0).ToLowerInvariant());
+                case "LEN":
+                    return QBasicValue.FromInt(GetStr(args, 0).Length);
+                case "LEFT$":
+                {
+                    string s = GetStr(args, 0);
+                    int n = Math.Clamp(GetInt(args, 1), 0, s.Length);
+                    return QBasicValue.FromString(s.Substring(0, n));
+                }
+                case "RIGHT$":
+                {
+                    string s = GetStr(args, 0);
+                    int n = Math.Clamp(GetInt(args, 1), 0, s.Length);
+                    return QBasicValue.FromString(s.Substring(s.Length - n, n));
+                }
+                case "MID$":
+                {
+                    string s = GetStr(args, 0);
+                    int start = Math.Max(1, GetInt(args, 1)) - 1;
+                    if (start >= s.Length) return QBasicValue.FromString(string.Empty);
+                    if (args.Count >= 3)
+                    {
+                        int len = Math.Clamp(GetInt(args, 2), 0, s.Length - start);
+                        return QBasicValue.FromString(s.Substring(start, len));
+                    }
+                    return QBasicValue.FromString(s.Substring(start));
+                }
+                case "INSTR":
+                {
+                    int start = 1;
+                    string haystack, needle;
+                    if (args.Count >= 3)
+                    {
+                        start = Math.Max(1, GetInt(args, 0));
+                        haystack = GetStr(args, 1);
+                        needle = GetStr(args, 2);
+                    }
+                    else
+                    {
+                        haystack = GetStr(args, 0);
+                        needle = GetStr(args, 1);
+                    }
+                    if (string.IsNullOrEmpty(needle)) return QBasicValue.FromInt(start <= haystack.Length ? start : 0);
+                    if (start > haystack.Length) return QBasicValue.FromInt(0);
+                    int idx = haystack.IndexOf(needle, start - 1, StringComparison.Ordinal);
+                    return QBasicValue.FromInt(idx >= 0 ? idx + 1 : 0);
+                }
+                case "CHR$":
+                {
+                    int code = ((GetInt(args, 0) % 256) + 256) % 256;
+                    return QBasicValue.FromString(Cp437.ByteToUnicode((byte)code).ToString());
+                }
+                case "ASC":
+                {
+                    string s = GetStr(args, 0);
+                    return QBasicValue.FromInt(s.Length == 0 ? 0 : Cp437.UnicodeToCp437Byte(s[0]));
+                }
+                case "STR$":
+                {
+                    double num = GetDouble(args, 0);
+                    string raw = Math.Abs(num - Math.Truncate(num)) < 1e-10
+                        ? ((long)Math.Truncate(num)).ToString(CultureInfo.InvariantCulture)
+                        : num.ToString("G7", CultureInfo.InvariantCulture);
+                    return QBasicValue.FromString(num >= 0 ? " " + raw : raw);
+                }
+                case "VAL":
+                    return QBasicValue.FromNumber(Val(GetStr(args, 0)), QBasicDataType.Double);
+                case "LTRIM$":
+                    return QBasicValue.FromString(GetStr(args, 0).TrimStart(' '));
+                case "RTRIM$":
+                    return QBasicValue.FromString(GetStr(args, 0).TrimEnd(' '));
+                case "SPACE$":
+                    return QBasicValue.FromString(new string(' ', Math.Clamp(GetInt(args, 0), 0, 32767)));
+                case "STRING$":
+                {
+                    int count = Math.Clamp(GetInt(args, 0), 0, 32767);
+                    char ch = ' ';
+                    if (args.Count >= 2)
+                    {
+                        if (args[1].IsString)
+                        {
+                            string s = args[1].AsString();
+                            ch = s.Length > 0 ? s[0] : ' ';
+                        }
+                        else
+                        {
+                            int code = ((args[1].AsInt() % 256) + 256) % 256;
+                            ch = Cp437.ByteToUnicode((byte)code);
+                        }
+                    }
+                    return QBasicValue.FromString(new string(ch, count));
+                }
+                case "HEX$":
+                    return QBasicValue.FromString(GetLong(args, 0).ToString("X", CultureInfo.InvariantCulture));
+                case "OCT$":
+                    return QBasicValue.FromString(Convert.ToString(GetLong(args, 0), 8));
+                case "SPC":
+                    return QBasicValue.FromString(new string(' ', Math.Clamp(GetInt(args, 0), 0, 255)));
+
+                // Math functions
+                case "ABS":
+                    return QBasicValue.FromNumber(Math.Abs(GetDouble(args, 0)));
+                case "INT":
+                    return QBasicValue.FromNumber(Math.Floor(GetDouble(args, 0)));
+                case "FIX":
+                    return QBasicValue.FromNumber(Math.Truncate(GetDouble(args, 0)));
+                case "CINT":
+                    return QBasicValue.FromInt((int)Math.Round(GetDouble(args, 0), MidpointRounding.ToEven));
+                case "CLNG":
+                    return QBasicValue.FromNumber((long)Math.Round(GetDouble(args, 0), MidpointRounding.ToEven), QBasicDataType.Long);
+                case "CSNG":
+                    return QBasicValue.FromNumber((float)GetDouble(args, 0), QBasicDataType.Single);
+                case "CDBL":
+                    return QBasicValue.FromNumber(GetDouble(args, 0), QBasicDataType.Double);
+                case "SGN":
+                    return QBasicValue.FromInt(Math.Sign(GetDouble(args, 0)));
+                case "SQR":
+                    return QBasicValue.FromNumber(Math.Sqrt(Math.Max(0, GetDouble(args, 0))));
+                case "SIN":
+                    return QBasicValue.FromNumber(Math.Sin(GetDouble(args, 0)));
+                case "COS":
+                    return QBasicValue.FromNumber(Math.Cos(GetDouble(args, 0)));
+                case "TAN":
+                    return QBasicValue.FromNumber(Math.Tan(GetDouble(args, 0)));
+                case "ATN":
+                    return QBasicValue.FromNumber(Math.Atan(GetDouble(args, 0)));
+                case "LOG":
+                    return QBasicValue.FromNumber(Math.Log(Math.Max(1e-300, GetDouble(args, 0))));
+                case "EXP":
+                    return QBasicValue.FromNumber(Math.Exp(GetDouble(args, 0)));
+                case "RND":
+                {
+                    double arg = args.Count > 0 ? args[0].AsDouble() : 1.0;
+                    if (arg < 0)
+                    {
+                        _rng = new Random(BitConverter.SingleToInt32Bits((float)arg));
+                        _lastRnd = _rng.NextDouble();
+                    }
+                    else if (arg > 0)
+                    {
+                        _lastRnd = _rng.NextDouble();
+                    }
+                    return QBasicValue.FromNumber(_lastRnd, QBasicDataType.Single);
+                }
+
+                // Time & Date
+                case "TIMER":
+                {
+                    var now = DateTime.Now;
+                    return QBasicValue.FromNumber(now.TimeOfDay.TotalSeconds, QBasicDataType.Single);
+                }
+                case "DATE$":
+                    return QBasicValue.FromString(DateTime.Now.ToString("MM-dd-yyyy", CultureInfo.InvariantCulture));
+                case "TIME$":
+                    return QBasicValue.FromString(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture));
+
+                // File I/O functions
+                case "EOF":
+                    return QBasicValue.FromInt(fileManager.IsEof(GetInt(args, 0)) ? -1 : 0);
+                case "LOF":
+                    return QBasicValue.FromNumber(fileManager.GetLength(GetInt(args, 0)), QBasicDataType.Long);
+                case "FREEFILE":
+                    return QBasicValue.FromInt(fileManager.FreeFile());
+                case "INPUT$":
+                {
+                    int n = GetInt(args, 0);
+                    if (args.Count >= 2)
+                        return QBasicValue.FromString(fileManager.ReadChars(GetInt(args, 1), n));
+                    return QBasicValue.FromString(string.Empty);
+                }
+                case "ENVIRON$":
+                    return QBasicValue.FromString(Environment.GetEnvironmentVariable(GetStr(args, 0)) ?? string.Empty);
+
+                default:
+                    throw new InvalidOperationException($"Unknown QBasic built-in function: {name}");
+            }
+        }
+
+        public void Randomize(double? seed)
+        {
+            if (seed.HasValue)
+                _rng = new Random((int)Math.Truncate(seed.Value));
+            else
+                _rng = new Random();
+        }
+
+        public static bool IsBuiltInFunction(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return BuiltInFunctionNames.Contains(name.ToUpperInvariant());
+        }
+
+        private static readonly HashSet<string> BuiltInFunctionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "INKEY$", "CSRLIN", "POS", "SCREEN",
+            "UCASE$", "LCASE$", "LEN", "LEFT$", "RIGHT$", "MID$", "INSTR", "CHR$", "ASC",
+            "STR$", "VAL", "LTRIM$", "RTRIM$", "SPACE$", "STRING$", "HEX$", "OCT$", "SPC", "TAB",
+            "ABS", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL", "SGN", "SQR",
+            "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND",
+            "TIMER", "DATE$", "TIME$",
+            "EOF", "LOF", "FREEFILE", "INPUT$", "ENVIRON$", "UBOUND", "LBOUND"
+        };
+
+        /// <summary>
+        /// Authentic QBasic VAL() parsing: strips leading whitespace, parses longest valid numeric prefix
+        /// (including &amp;H hex / &amp;O octal), returns 0 for empty or non-numeric strings without throwing.
+        /// </summary>
+        public static double Val(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return 0.0;
+            string s = text.TrimStart();
+            if (s.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
+            {
+                var hex = new StringBuilder();
+                for (int i = 2; i < s.Length && Uri.IsHexDigit(s[i]); i++) hex.Append(s[i]);
+                return hex.Length > 0 && long.TryParse(hex.ToString(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long h) ? h : 0.0;
+            }
+            if (s.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
+            {
+                var oct = new StringBuilder();
+                for (int i = 2; i < s.Length && s[i] >= '0' && s[i] <= '7'; i++) oct.Append(s[i]);
+                return oct.Length > 0 ? Convert.ToInt64(oct.ToString(), 8) : 0.0;
+            }
+
+            var sb = new StringBuilder();
+            bool hasDot = false;
+            bool hasExp = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsDigit(c)) sb.Append(c);
+                else if ((c == '+' || c == '-') && (i == 0 || (sb.Length > 0 && (sb[^1] == 'E' || sb[^1] == 'e')))) sb.Append(c);
+                else if (c == '.' && !hasDot && !hasExp) { hasDot = true; sb.Append(c); }
+                else if ((c == 'E' || c == 'e' || c == 'D' || c == 'd') && !hasExp && sb.Length > 0) { hasExp = true; sb.Append('E'); }
+                else break;
+            }
+
+            if (sb.Length == 0) return 0.0;
+            return double.TryParse(sb.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double result) ? result : 0.0;
+        }
+
+        private static string GetStr(IReadOnlyList<QBasicValue> args, int idx) => idx < args.Count ? args[idx].AsString() : string.Empty;
+        private static int GetInt(IReadOnlyList<QBasicValue> args, int idx) => idx < args.Count ? args[idx].AsInt() : 0;
+        private static long GetLong(IReadOnlyList<QBasicValue> args, int idx) => idx < args.Count ? args[idx].AsLong() : 0;
+        private static double GetDouble(IReadOnlyList<QBasicValue> args, int idx) => idx < args.Count ? args[idx].AsDouble() : 0.0;
+    }
+}

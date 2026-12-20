@@ -1,0 +1,295 @@
+@inject IJSRuntime JS
+
+<section class="code-studio" aria-label="Interactive BAS and C# Code Studio">
+    <div class="studio-header">
+        <div class="studio-tabs" role="tablist">
+            <button type="button" id="tab-view-bas"
+                    class="studio-tab @(_viewMode == "bas" ? "active" : "")"
+                    @onclick='() => SetViewMode("bas")'>
+                Before: QBasic (.BAS)
+            </button>
+            <button type="button" id="tab-view-cs"
+                    class="studio-tab @(_viewMode == "cs" ? "active" : "")"
+                    @onclick='() => SetViewMode("cs")'>
+                After: .NET C#
+            </button>
+            <button type="button" id="tab-view-split"
+                    class="studio-tab @(_viewMode == "split" ? "active" : "")"
+                    @onclick='() => SetViewMode("split")'>
+                Split View
+            </button>
+        </div>
+
+        <div class="studio-header-right">
+            @if (ActiveBasLine > 0)
+            {
+                <button type="button" id="btn-jump-active" class="btn btn-ghost btn-xs" @onclick="ScrollToActiveLineAsync" title="Scroll to active execution line">
+                    Line @ActiveBasLine @(ActiveCSharpLine > 0 ? $"→ C#:{ActiveCSharpLine}" : "")
+                </button>
+            }
+            <input id="code-search-input"
+                   type="search"
+                   class="code-search"
+                   placeholder="Filter lines..."
+                   @bind="_filterText"
+                   @bind:event="oninput" />
+        </div>
+    </div>
+
+    <!-- Contextual QBasic Help & Interpretation Banner -->
+    <div class="help-inspector @(_selectedHelp != null ? "has-help" : "")" id="qbasic-help-card">
+        @if (_selectedHelp != null)
+        {
+            <div class="help-top">
+                <div class="help-title-row">
+                    <span class="help-term">@_selectedHelp.Term</span>
+                    <span class="help-category">@_selectedHelp.Category</span>
+                    @if (!string.IsNullOrEmpty(_selectedHelp.RuntimeHint))
+                    {
+                        <span class="help-live-val">@_selectedHelp.RuntimeHint</span>
+                    }
+                </div>
+                <button type="button" class="help-close" @onclick="ClearHelp" title="Dismiss help card">×</button>
+            </div>
+            <div class="help-syntax"><code>@_selectedHelp.Syntax</code></div>
+            <p class="help-summary">@_selectedHelp.Summary</p>
+            <div class="help-dotnet">
+                <strong>.NET Conversion:</strong> @_selectedHelp.DotNetMapping
+            </div>
+        }
+        else
+        {
+            <div class="help-placeholder">
+                <span class="help-badge">QBasic 1.1 / 4.5 Reference</span>
+                <span>Hover or click any keyword, function, variable, operator, or CP437 string in the BAS source to inspect QBasic documentation and its .NET C# mapping. Click a line number to toggle a breakpoint.</span>
+            </div>
+        }
+    </div>
+
+    <!-- Code Panes -->
+    <div class="code-panes @(_viewMode == "split" ? "is-split" : "")">
+        @if (_viewMode == "bas" || _viewMode == "split")
+        {
+            <div class="code-pane bas-pane" aria-label="QBasic Source Code">
+                <div class="pane-caption">
+                    <span>@Session.CurrentProgram?.Name</span>
+                    <span>@(Session.CurrentProgram?.SourceLines.Length ?? 0) lines · @(Session.CurrentProgram?.Procedures.Count ?? 0) SUB/FUNCTIONs</span>
+                </div>
+                <div class="code-scroll" id="bas-code-scroll">
+                    @if (Session.CurrentProgram != null)
+                    {
+                        var bpSet = Session.Interpreter?.Breakpoints?.ToHashSet() ?? new HashSet<int>();
+                        for (int idx = 0; idx < Session.CurrentProgram.SourceLines.Length; idx++)
+                        {
+                            int lineNo = idx + 1;
+                            string lineText = Session.CurrentProgram.SourceLines[idx];
+                            if (!string.IsNullOrWhiteSpace(_filterText) &&
+                                !lineText.Contains(_filterText, StringComparison.OrdinalIgnoreCase) &&
+                                lineNo != ActiveBasLine)
+                            {
+                                continue;
+                            }
+
+                            bool isActive = lineNo == ActiveBasLine;
+                            bool hasBp = bpSet.Contains(lineNo);
+                            bool isMappedHover = _hoveredMappedBasLine == lineNo;
+
+                            <div id="bas-line-@lineNo"
+                                 class="code-line @(isActive ? "line-active" : "") @(isMappedHover ? "line-mapped" : "")"
+                                 @onmouseenter="() => OnBasLineHover(lineNo)">
+                                <button type="button"
+                                        class="line-gutter @(hasBp ? "has-bp" : "")"
+                                        title="Click to toggle breakpoint on line @lineNo"
+                                        @onclick="() => ToggleBreakpoint(lineNo)">
+                                    <span class="bp-dot"></span>
+                                    <span class="line-num">@lineNo</span>
+                                </button>
+                                <span class="line-content">@RenderBasLineTokens(lineText, lineNo)</span>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
+
+        @if (_viewMode == "cs" || _viewMode == "split")
+        {
+            <div class="code-pane cs-pane" aria-label="Transpiled C# Code">
+                <div class="pane-caption">
+                    <span>@(Session.CurrentTranspile?.ProgramClassName).cs (.NET 8.0)</span>
+                    <span>@(Session.CurrentTranspile?.CSharpLines.Length ?? 0) lines</span>
+                </div>
+                <div class="code-scroll" id="cs-code-scroll">
+                    @if (Session.CurrentTranspile != null)
+                    {
+                        var mappedCsLines = GetMappedCSharpLinesForBas(_hoveredBasLine);
+                        for (int idx = 0; idx < Session.CurrentTranspile.CSharpLines.Length; idx++)
+                        {
+                            int csLineNo = idx + 1;
+                            string lineText = Session.CurrentTranspile.CSharpLines[idx];
+                            if (!string.IsNullOrWhiteSpace(_filterText) &&
+                                !lineText.Contains(_filterText, StringComparison.OrdinalIgnoreCase) &&
+                                csLineNo != ActiveCSharpLine)
+                            {
+                                continue;
+                            }
+
+                            bool isActive = csLineNo == ActiveCSharpLine && ActiveBasLine > 0;
+                            bool isMappedHover = mappedCsLines.Contains(csLineNo);
+                            int? originBas = Session.CurrentTranspile.CSharpToBasLineMap.TryGetValue(csLineNo, out int b) ? b : null;
+
+                            <div id="cs-line-@csLineNo"
+                                 class="code-line @(isActive ? "line-active" : "") @(isMappedHover ? "line-mapped" : "")"
+                                 @onmouseenter="() => _hoveredMappedBasLine = originBas ?? 0">
+                                <span class="line-gutter cs-gutter" title="@(originBas.HasValue ? $"Transpiled from BAS line {originBas}" : "Generated .NET wrapper")">
+                                    <span class="line-num">@csLineNo</span>
+                                </span>
+                                <span class="line-content cs-text">@lineText</span>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
+    [Parameter] public MachineTelemetrySnapshot Telemetry { get; set; }
+    [Parameter] public int ActiveBasLine { get; set; }
+    [Parameter] public int ActiveCSharpLine { get; set; }
+
+    private string _viewMode = "bas";
+    private string _filterText = string.Empty;
+    private QBasicHelpEntry _selectedHelp;
+    private bool _helpPinned;
+    private int _hoveredBasLine;
+    private int _hoveredMappedBasLine;
+    private int _lastAutoScrolledLine;
+    private bool _scrollAfterRender;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Telemetry?.Status == ExecutionStatus.Paused && ActiveBasLine > 0 && ActiveBasLine != _lastAutoScrolledLine)
+        {
+            _lastAutoScrolledLine = ActiveBasLine;
+            _scrollAfterRender = true;
+        }
+        await Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_scrollAfterRender)
+        {
+            _scrollAfterRender = false;
+            await ScrollToActiveLineAsync();
+        }
+    }
+
+    private void SetViewMode(string mode)
+    {
+        _viewMode = mode;
+        if (ActiveBasLine > 0)
+        {
+            _scrollAfterRender = true;
+        }
+    }
+
+    private void ToggleBreakpoint(int lineNo)
+    {
+        Session.Interpreter?.ToggleBreakpoint(lineNo);
+    }
+
+    private void OnBasLineHover(int lineNo)
+    {
+        _hoveredBasLine = lineNo;
+    }
+
+    private HashSet<int> GetMappedCSharpLinesForBas(int basLine)
+    {
+        if (basLine > 0 && Session.CurrentTranspile != null &&
+            Session.CurrentTranspile.BasToCSharpLineMap.TryGetValue(basLine, out var list))
+        {
+            return list.ToHashSet();
+        }
+        return new HashSet<int>();
+    }
+
+    private void InspectToken(QBasicToken tok, bool pin)
+    {
+        if (!pin && _helpPinned) return;
+        if (pin) _helpPinned = true;
+        _selectedHelp = QBasicHelpCatalog.DescribeToken(tok, Session.CurrentProgram, Telemetry);
+    }
+
+    private void ClearHelp()
+    {
+        _helpPinned = false;
+        _selectedHelp = null;
+    }
+
+    private async Task ScrollToActiveLineAsync()
+    {
+        try
+        {
+            if ((_viewMode == "bas" || _viewMode == "split") && ActiveBasLine > 0)
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.scrollLineIntoView", $"bas-line-{ActiveBasLine}");
+            }
+            if ((_viewMode == "cs" || _viewMode == "split") && ActiveCSharpLine > 0)
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.scrollLineIntoView", $"cs-line-{ActiveCSharpLine}");
+            }
+        }
+        catch { }
+    }
+
+    private RenderFragment RenderBasLineTokens(string lineText, int lineNo) => builder =>
+    {
+        int seq = 0;
+        var tokens = QBasicLexer.TokenizeLine(lineText, lineNo);
+        int cursor = 0;
+
+        foreach (var tok in tokens)
+        {
+            int start = tok.Column - 1;
+            if (start > cursor && start <= lineText.Length)
+            {
+                builder.AddContent(seq++, lineText.Substring(cursor, start - cursor));
+            }
+
+            string css = tok.Kind switch
+            {
+                QBasicTokenKind.Keyword => "tok tok-kw",
+                QBasicTokenKind.BuiltInFunction => "tok tok-fn",
+                QBasicTokenKind.StringLiteral => "tok tok-str",
+                QBasicTokenKind.Number => "tok tok-num",
+                QBasicTokenKind.Comment => "tok tok-cmt",
+                QBasicTokenKind.Operator => "tok tok-op",
+                QBasicTokenKind.Identifier => "tok tok-id",
+                _ => "tok tok-punc"
+            };
+
+            var captured = tok;
+            builder.OpenElement(seq++, "span");
+            builder.AddAttribute(seq++, "class", css);
+            builder.AddAttribute(seq++, "onmouseenter", EventCallback.Factory.Create(this, () => InspectToken(captured, pin: false)));
+            builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => InspectToken(captured, pin: true)));
+            builder.AddContent(seq++, tok.Text);
+            builder.CloseElement();
+
+            cursor = start + tok.Length;
+        }
+
+        if (cursor < lineText.Length)
+        {
+            builder.AddContent(seq++, lineText.Substring(cursor));
+        }
+        if (lineText.Length == 0)
+        {
+            builder.AddContent(seq++, " ");
+        }
+    };
+}

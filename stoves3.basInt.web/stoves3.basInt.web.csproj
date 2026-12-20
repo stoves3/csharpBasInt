@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>stoves3.basInt.web</RootNamespace>
+    <AssemblyName>stoves3.basInt.web</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\stoves3.basInt.csharp.core\stoves3.basInt.csharp.core.csproj" />
+    <ProjectReference Include="..\stoves3.basInt.csharp.basFuncs\stoves3.basInt.csharp.basFuncs.csproj" />
+    <ProjectReference Include="..\stoves3.basInt.csharp.conversion\stoves3.basInt.csharp.conversion.csproj" />
+    <ProjectReference Include="..\stoves3.basInt.sourceSample\stoves3.basInt.sourceSample.csproj" />
+  </ItemGroup>
+
+</Project>

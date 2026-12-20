@@ -1,0 +1,518 @@
+using System;
+using System.Collections.Generic;
+using stoves3.basInt.csharp.basFuncs;
+using stoves3.basInt.csharp.core;
+
+namespace stoves3.basInt.csharp.conversion
+{
+    public class QBasicHelpEntry
+    {
+        public string Term { get; init; }
+        public string Category { get; init; }
+        public string Syntax { get; init; }
+        public string Summary { get; init; }
+        public string DotNetMapping { get; init; }
+        public string Example { get; init; }
+        public string RuntimeHint { get; set; }
+    }
+
+    /// <summary>
+    /// Built-in QBasic 1.1 / QuickBasic 4.5 interactive language reference and .NET interpreter guide.
+    /// Powers token hover &amp; click inspection in the BAS code viewer.
+    /// </summary>
+    public static class QBasicHelpCatalog
+    {
+        private static readonly Dictionary<string, QBasicHelpEntry> Entries = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["DECLARE"] = new QBasicHelpEntry
+            {
+                Term = "DECLARE SUB / FUNCTION",
+                Category = "Procedure Declaration",
+                Syntax = "DECLARE SUB name [([parameterlist])]",
+                Summary = "Forward-declares a SUB or FUNCTION procedure so QBasic can verify calls and allow calling procedures before their definition appears in the file.",
+                DotNetMapping = "Parsed into the program symbol table so bare procedure calls (like MAINMENU) are distinguished from GOTO labels and lowered to private C# methods.",
+                Example = "DECLARE SUB MAINMENU ()"
+            },
+            ["SUB"] = new QBasicHelpEntry
+            {
+                Term = "SUB ... END SUB",
+                Category = "Structured Procedure",
+                Syntax = "SUB name [(params)] ... END SUB",
+                Summary = "Defines a reusable subroutine with its own local variable scope. Unlike GOSUB, variables inside a SUB are local unless explicitly linked with SHARED.",
+                DotNetMapping = "Transpiled to a private C# void method (e.g., private void MAINMENU()) with isolated local variables.",
+                Example = "SUB SCOREPRINT\n  SHARED S\n  LOCATE 23, 5: PRINT \"SCORE = \"; S\nEND SUB"
+            },
+            ["FUNCTION"] = new QBasicHelpEntry
+            {
+                Term = "FUNCTION ... END FUNCTION",
+                Category = "Structured Procedure",
+                Syntax = "FUNCTION name [(params)] ... name = value ... END FUNCTION",
+                Summary = "Defines a procedure that returns a value by assigning to the function's own name before exiting.",
+                DotNetMapping = "Transpiled to a value-returning C# method with an implicit return variable matching the QBasic function name.",
+                Example = "FUNCTION DoubleIt(x)\n  DoubleIt = x * 2\nEND FUNCTION"
+            },
+            ["SHARED"] = new QBasicHelpEntry
+            {
+                Term = "SHARED",
+                Category = "Variable Scoping",
+                Syntax = "SHARED variable [, variable2 ...]",
+                Summary = "Allows a SUB or FUNCTION to read and modify module-level variables from the main program instead of creating separate local variables.",
+                DotNetMapping = "Binds identifiers inside the SUB to private class fields on the transpiled C# class.",
+                Example = "SHARED GB, S"
+            },
+            ["CLS"] = new QBasicHelpEntry
+            {
+                Term = "CLS",
+                Category = "Screen & Video",
+                Syntax = "CLS [0 | 1 | 2]",
+                Summary = "Clears the active video display page (fills all 80x25 cells with spaces in the current background color) and homes the cursor to row 1, column 1.",
+                DotNetMapping = "Calls VirtualScreenBuffer.Cls() in the Web CRT viewer or Console.Clear() in the exported .NET Console app.",
+                Example = "CLS"
+            },
+            ["SCREEN"] = new QBasicHelpEntry
+            {
+                Term = "SCREEN",
+                Category = "Screen & Video",
+                Syntax = "SCREEN [mode] [, colorswitch] [, activepage] [, visualpage]",
+                Summary = "Sets the PC video adapter display mode. SCREEN 0 is 80x25 16-color text mode (4 KB/page at B800:0000); SCREEN 1-13 select CGA/Hercules/EGA/VGA graphics modes.",
+                DotNetMapping = "Reconfigures VirtualScreenBuffer dimensions, palette, and Video RAM telemetry according to the selected monitor hardware.",
+                Example = "SCREEN 0, 0"
+            },
+            ["COLOR"] = new QBasicHelpEntry
+            {
+                Term = "COLOR",
+                Category = "Screen & Video",
+                Syntax = "COLOR [foreground] [, background] [, border]",
+                Summary = "Sets active text drawing colors in SCREEN 0. Colors 0-15 are standard IBM CGA/VGA colors; adding 16 (values 16-31) enables hardware text blinking (e.g. COLOR 20 = blinking red, COLOR 26 = blinking light green).",
+                DotNetMapping = "Updates active foreground/background palette indices and blink attribute bit on VirtualScreenBuffer.",
+                Example = "COLOR 26  ' Blinking Light Green (10 + 16)"
+            },
+            ["LOCATE"] = new QBasicHelpEntry
+            {
+                Term = "LOCATE",
+                Category = "Screen & Video",
+                Syntax = "LOCATE [row] [, col] [, cursor] [, start] [, stop]",
+                Summary = "Moves the hardware text cursor to a 1-based row (1-25) and column (1-80) on the screen. Omitting either row or column preserves its current coordinate.",
+                DotNetMapping = "Calls VirtualScreenBuffer.Locate(row, col) or Console.SetCursorPosition(col - 1, row - 1).",
+                Example = "LOCATE 10, 20"
+            },
+            ["PRINT"] = new QBasicHelpEntry
+            {
+                Term = "PRINT",
+                Category = "Screen & File Output",
+                Syntax = "PRINT [#filenum,] [expr] [, | ;] ...",
+                Summary = "Writes text or numbers to the screen (or a file #). Commas (,) advance to the next 14-column print zone; semicolons (;) concatenate directly and suppress the trailing newline; bare PRINT outputs a blank line.",
+                DotNetMapping = "Maps to PRINT_VAL(), PRINT_ZONE() (14-col tab), and PRINT_LINE() on the QBasic .NET runtime.",
+                Example = "PRINT , \"SCORE = \"; S"
+            },
+            ["INPUT"] = new QBasicHelpEntry
+            {
+                Term = "INPUT",
+                Category = "Keyboard & File Input",
+                Syntax = "INPUT [\"prompt\" ; | ,] var1 [, var2 ...]",
+                Summary = "Pauses program execution, displays the optional prompt (adding '? ' when followed by ';'), and reads a line from the keyboard into one or more variables.",
+                DotNetMapping = "Awaits IQBasicHost.ReadLineAsync() in Blazor (without blocking the browser) or Console.ReadLine() in Console apps.",
+                Example = "INPUT \"WHAT IS YOUR NAME, BRAVE KNIGHT\"; N$"
+            },
+            ["INKEY$"] = new QBasicHelpEntry
+            {
+                Term = "INKEY$",
+                Category = "Keyboard Input",
+                Syntax = "k$ = INKEY$",
+                Summary = "Non-blocking keyboard poll! Returns a 1-character string if a key is waiting in the BIOS keyboard buffer, or an empty string \"\" immediately if no key was pressed.",
+                DotNetMapping = "Polls IQBasicHost.PollKey() (browser keyboard queue or Console.KeyAvailable) so menus & games stay responsive.",
+                Example = "A$ = INKEY$"
+            },
+            ["SLEEP"] = new QBasicHelpEntry
+            {
+                Term = "SLEEP",
+                Category = "Timing & Control",
+                Syntax = "SLEEP [seconds]",
+                Summary = "Suspends execution for the given number of seconds — OR wakes up immediately if the user presses any key. With no argument, waits indefinitely for a keypress.",
+                DotNetMapping = "Async interruptible delay that honors Pause/Resume, breakpoints, and the CPU/Sleep timing toggle.",
+                Example = "SLEEP 2"
+            },
+            ["PLAY"] = new QBasicHelpEntry
+            {
+                Term = "PLAY",
+                Category = "PC Speaker Audio",
+                Syntax = "PLAY commandstring$",
+                Summary = "Plays music on the IBM PC internal speaker using QBasic Music Macro Language (MML): notes A-G, sharps #/+, flats -, octave O0-O6, length L1-L64, tempo T32-T255, and rests P1-P64.",
+                DotNetMapping = "Parsed by MmlParser into frequency/duration events synthesized via Web Audio API square-wave oscillator in the Web viewer.",
+                Example = "PLAY \"O2B-3B-16B-16P8\""
+            },
+            ["SOUND"] = new QBasicHelpEntry
+            {
+                Term = "SOUND",
+                Category = "PC Speaker Audio",
+                Syntax = "SOUND frequency, duration",
+                Summary = "Generates a square-wave tone on the PC speaker at frequency (37-32767 Hz) for duration clock ticks (18.2 ticks = 1 second).",
+                DotNetMapping = "Emits a SpeakerToneEvent to the Web Audio PC Speaker synthesizer.",
+                Example = "SOUND 440, 9.1"
+            },
+            ["BEEP"] = new QBasicHelpEntry
+            {
+                Term = "BEEP",
+                Category = "PC Speaker Audio",
+                Syntax = "BEEP",
+                Summary = "Sounds the classic 800 Hz IBM PC speaker beep for ~200ms.",
+                DotNetMapping = "Emits an 800 Hz SpeakerToneEvent.",
+                Example = "BEEP"
+            },
+            ["VAL"] = new QBasicHelpEntry
+            {
+                Term = "VAL",
+                Category = "Conversion Function",
+                Syntax = "VAL(stringexpression$)",
+                Summary = "Converts the leading numeric characters of a string into a number. Returns 0 cleanly for empty or non-numeric strings (critical when combined with INKEY$).",
+                DotNetMapping = "Handled by QBasicLibrary.Val() with safe non-throwing QBasic parsing.",
+                Example = "A = VAL(A$)"
+            },
+            ["UCASE$"] = new QBasicHelpEntry
+            {
+                Term = "UCASE$",
+                Category = "String Function",
+                Syntax = "UCASE$(stringexpression$)",
+                Summary = "Returns a copy of the string with all lowercase ASCII letters converted to uppercase.",
+                DotNetMapping = "Maps to string.ToUpperInvariant() via UCASE_STR().",
+                Example = "N$ = UCASE$(N$)"
+            },
+            ["LCASE$"] = new QBasicHelpEntry
+            {
+                Term = "LCASE$",
+                Category = "String Function",
+                Syntax = "LCASE$(stringexpression$)",
+                Summary = "Returns a copy of the string with all uppercase ASCII letters converted to lowercase.",
+                DotNetMapping = "Maps to string.ToLowerInvariant() via LCASE_STR().",
+                Example = "s$ = LCASE$(s$)"
+            },
+            ["GOTO"] = new QBasicHelpEntry
+            {
+                Term = "GOTO",
+                Category = "Control Flow",
+                Syntax = "GOTO label | linenumber",
+                Summary = "Unconditionally transfers execution to a named label (e.g. GAME:) or line number within the same module or SUB.",
+                DotNetMapping = "Lowers directly to C# goto LBL_NAME; inside the transpiled method.",
+                Example = "GOTO CHOICE1"
+            },
+            ["GOSUB"] = new QBasicHelpEntry
+            {
+                Term = "GOSUB ... RETURN",
+                Category = "Control Flow",
+                Syntax = "GOSUB label ... label: ... RETURN",
+                Summary = "Legacy BASIC subroutine jump: pushes the current return location onto the call stack and jumps to label until RETURN pops back. Shares all local variables of its enclosing block.",
+                DotNetMapping = "Transpiled cleanly into C# local functions (e.g. void GOSUB_LEFTPICTURE1()) so variable sharing is preserved!",
+                Example = "GOSUB LEFTPICTURE1"
+            },
+            ["RETURN"] = new QBasicHelpEntry
+            {
+                Term = "RETURN",
+                Category = "Control Flow",
+                Syntax = "RETURN [label]",
+                Summary = "Returns control from a GOSUB subroutine to the statement immediately following the GOSUB call.",
+                DotNetMapping = "Maps to C# return; inside the generated local GOSUB function.",
+                Example = "RETURN"
+            },
+            ["IF"] = new QBasicHelpEntry
+            {
+                Term = "IF ... THEN ... [ELSE]",
+                Category = "Conditional Branching",
+                Syntax = "IF condition THEN stmt1 [: stmt2] [ELSE stmt3]",
+                Summary = "Evaluates a condition (0 = false, non-zero = true). In single-line QBasic IF statements, ALL colon-separated statements after THEN are executed only when the condition is true!",
+                DotNetMapping = "Transpiled to C# if (...) { ... } else { ... } blocks.",
+                Example = "IF A = 1 THEN WARNING: GOTO GAME"
+            },
+            ["THEN"] = new QBasicHelpEntry
+            {
+                Term = "THEN",
+                Category = "Conditional Branching",
+                Syntax = "IF condition THEN ...",
+                Summary = "Introduces the true branch of an IF or ELSEIF statement.",
+                DotNetMapping = "Maps to the opening block of a C# if statement.",
+                Example = "IF SW <> 1 THEN PRINT \"Sword!\""
+            },
+            ["SELECT"] = new QBasicHelpEntry
+            {
+                Term = "SELECT CASE ... END SELECT",
+                Category = "Conditional Branching",
+                Syntax = "SELECT CASE expr\n  CASE val | IS op val | a TO b\n  CASE ELSE\nEND SELECT",
+                Summary = "Multi-way conditional dispatch supporting exact matches, ranges (1 TO 5), relational comparisons (CASE IS = \"Y\"), and fallback CASE ELSE.",
+                DotNetMapping = "Transpiled to a structured C# if / else if / else chain evaluating the test expression once.",
+                Example = "SELECT CASE D\n  CASE 1: WIMPEND\n  CASE ELSE: GOTO CHOICE1\nEND SELECT"
+            },
+            ["CASE"] = new QBasicHelpEntry
+            {
+                Term = "CASE / CASE IS / CASE ELSE",
+                Category = "Conditional Branching",
+                Syntax = "CASE expr [, expr2] | CASE IS = expr | CASE ELSE",
+                Summary = "Defines a branch inside a SELECT CASE block.",
+                DotNetMapping = "Lowers to C# equality/range comparison against the cached SELECT test variable.",
+                Example = "CASE IS = \"N\""
+            },
+            ["END"] = new QBasicHelpEntry
+            {
+                Term = "END",
+                Category = "Control Flow & Program Exit",
+                Syntax = "END | END SUB | END FUNCTION | END IF | END SELECT",
+                Summary = "Standalone END immediately terminates the entire QBasic program (even when called inside a SUB!) and closes all files. Paired with SUB/IF/SELECT it closes that block.",
+                DotNetMapping = "Standalone END raises QBasicProgramEndedException / FlowSignal.EndProgram to halt cleanly.",
+                Example = "END"
+            },
+            ["FOR"] = new QBasicHelpEntry
+            {
+                Term = "FOR ... TO ... [STEP] ... NEXT",
+                Category = "Loops",
+                Syntax = "FOR counter = start TO end [STEP increment] ... NEXT",
+                Summary = "Counted loop repeating while counter is within [start, end].",
+                DotNetMapping = "Transpiled to a standard C# for loop.",
+                Example = "FOR I = 1 TO 10: PRINT I: NEXT I"
+            },
+            ["DO"] = new QBasicHelpEntry
+            {
+                Term = "DO ... LOOP [WHILE | UNTIL]",
+                Category = "Loops",
+                Syntax = "DO [WHILE|UNTIL cond] ... LOOP [WHILE|UNTIL cond]",
+                Summary = "General pre-test or post-test loop; can be exited early with EXIT DO.",
+                DotNetMapping = "Transpiled to C# while / do-while loops.",
+                Example = "DO: K$ = INKEY$: LOOP UNTIL K$ <> \"\""
+            },
+            ["DIM"] = new QBasicHelpEntry
+            {
+                Term = "DIM [SHARED]",
+                Category = "Memory & Arrays",
+                Syntax = "DIM [SHARED] name[(bounds)] [AS type]",
+                Summary = "Declares variables or allocates arrays in DGROUP / heap memory. DIM SHARED makes variables visible across all SUBs and FUNCTIONs.",
+                DotNetMapping = "Allocates typed variables or dictionary-backed multi-dimensional arrays in .NET.",
+                Example = "DIM SHARED Inventory$(10)"
+            },
+            ["OPEN"] = new QBasicHelpEntry
+            {
+                Term = "OPEN",
+                Category = "Disk & File I/O",
+                Syntax = "OPEN filename$ FOR INPUT|OUTPUT|APPEND|BINARY AS #n",
+                Summary = "Opens a file on the simulated DOS filesystem (e.g. C:\\DATA\\SCORES.DAT) and binds it to file handle #n.",
+                DotNetMapping = "Wired to VirtualFileSystem in Web Studio (respecting configured drive letters) or System.IO.File in exported console apps.",
+                Example = "OPEN \"C:\\SCORES.DAT\" FOR INPUT AS #1"
+            },
+            ["CLOSE"] = new QBasicHelpEntry
+            {
+                Term = "CLOSE",
+                Category = "Disk & File I/O",
+                Syntax = "CLOSE [#n [, #m ...]]",
+                Summary = "Flushes buffers and closes one or more open file handles (or all open files if no handle is given).",
+                DotNetMapping = "Flushes written bytes back to VirtualFileSystem and releases the handle.",
+                Example = "CLOSE #1"
+            },
+            ["AND"] = new QBasicHelpEntry
+            {
+                Term = "AND",
+                Category = "Logical / Bitwise Operator",
+                Syntax = "expr1 AND expr2",
+                Summary = "Logical/bitwise conjunction. Because QBasic represents True as -1 (all 1-bits) and False as 0, bitwise AND acts identically to boolean AND on comparisons.",
+                DotNetMapping = "Transpiled to C# && in boolean conditions and bitwise & in numeric expressions.",
+                Example = "IF E = 5 AND GB = 1 AND SW <> 1 THEN ROCKGOBOOM"
+            },
+            ["OR"] = new QBasicHelpEntry
+            {
+                Term = "OR",
+                Category = "Logical / Bitwise Operator",
+                Syntax = "expr1 OR expr2",
+                Summary = "Logical/bitwise disjunction returning true (-1) if either operand is non-zero.",
+                DotNetMapping = "Transpiled to C# || in boolean conditions.",
+                Example = "IF A = 1 OR A = 2 THEN GOTO MENU"
+            },
+            ["<>"] = new QBasicHelpEntry
+            {
+                Term = "<> (Not Equal)",
+                Category = "Comparison Operator",
+                Syntax = "expr1 <> expr2",
+                Summary = "Tests inequality between two numbers or strings, returning -1 (True) if different or 0 (False) if equal.",
+                DotNetMapping = "Transpiled directly to C# !=.",
+                Example = "IF SW <> 1 THEN PRINT \"Sword is still in stone\""
+            },
+            ["="] = new QBasicHelpEntry
+            {
+                Term = "= (Assign or Equal)",
+                Category = "Operator",
+                Syntax = "var = expr   OR   IF a = b THEN ...",
+                Summary = "Dual-purpose in QBasic: performs variable assignment at statement level, and equality testing inside expressions/conditions.",
+                DotNetMapping = "Parser disambiguates into C# = (assignment) vs == (equality comparison).",
+                Example = "S = S + 10"
+            },
+            [","] = new QBasicHelpEntry
+            {
+                Term = ", (Comma / Print Zone)",
+                Category = "Separator",
+                Syntax = "PRINT , \"Indented text\"",
+                Summary = "In PRINT statements, each comma advances the cursor to the next 14-column print zone (columns 1, 15, 29, 43, 57...). Elsewhere, separates arguments or variables.",
+                DotNetMapping = "Calls VirtualScreenBuffer.PrintZoneAdvance() (PRINT_ZONE()).",
+                Example = "PRINT , , \"WELCOME, SIR \"; N$"
+            },
+            [";"] = new QBasicHelpEntry
+            {
+                Term = "; (Semicolon)",
+                Category = "Separator",
+                Syntax = "PRINT \"SCORE = \"; S",
+                Summary = "In PRINT, concatenates items immediately without moving to the next print zone, and when placed at the end suppresses the newline. In INPUT, appends '? ' to the prompt.",
+                DotNetMapping = "Keeps cursor on the same line without advancing print zones.",
+                Example = "PRINT \"SCORE = \"; S"
+            },
+            [":"] = new QBasicHelpEntry
+            {
+                Term = ": (Statement Separator / Label)",
+                Category = "Syntax Punctuation",
+                Syntax = "stmt1 : stmt2   OR   LABEL:",
+                Summary = "Allows multiple QBasic statements on a single line (e.g., CLS : COLOR 11), or marks a jump target label at the start of a line (e.g., CHOICE1:).",
+                DotNetMapping = "Splits statements into individual C# statements or C# goto labels.",
+                Example = "PRINT \"WELCOME\": SLEEP 2: CLS"
+            },
+            ["LEFT$"] = new QBasicHelpEntry { Term = "LEFT$", Category = "String Function", Syntax = "LEFT$(s$, n)", Summary = "Returns the leftmost n characters of s$.", DotNetMapping = "Maps to s.Substring(0, n) via LEFT_STR().", Example = "LEFT$(\"KNIGHT\", 3) ' \"KNI\"" },
+            ["RIGHT$"] = new QBasicHelpEntry { Term = "RIGHT$", Category = "String Function", Syntax = "RIGHT$(s$, n)", Summary = "Returns the rightmost n characters of s$.", DotNetMapping = "Maps to RIGHT_STR(s, n).", Example = "RIGHT$(\"KNIGHT\", 3) ' \"GHT\"" },
+            ["MID$"] = new QBasicHelpEntry { Term = "MID$", Category = "String Function", Syntax = "MID$(s$, start [, length])", Summary = "Extracts a substring starting at 1-based position start.", DotNetMapping = "Maps to MID_STR(s, start, len).", Example = "MID$(\"QBASIC\", 2, 5) ' \"BASIC\"" },
+            ["LEN"] = new QBasicHelpEntry { Term = "LEN", Category = "String Function", Syntax = "LEN(s$)", Summary = "Returns the character length of a string.", DotNetMapping = "Maps to s.Length.", Example = "LEN(N$)" },
+            ["CHR$"] = new QBasicHelpEntry { Term = "CHR$", Category = "String / CP437 Function", Syntax = "CHR$(code)", Summary = "Returns the 1-character IBM CP437 glyph for ASCII code 0-255 (e.g. CHR$(219) = █).", DotNetMapping = "Uses Cp437.ByteToUnicode((byte)code).", Example = "PRINT CHR$(218); CHR$(196); CHR$(191)" },
+            ["ASC"] = new QBasicHelpEntry { Term = "ASC", Category = "String / CP437 Function", Syntax = "ASC(s$)", Summary = "Returns the CP437 byte code (0-255) of the first character of s$.", DotNetMapping = "Uses Cp437.UnicodeToCp437Byte(s[0]).", Example = "ASC(\"A\") ' 65" },
+            ["RND"] = new QBasicHelpEntry { Term = "RND", Category = "Math Function", Syntax = "RND[(n)]", Summary = "Returns a pseudo-random single-precision number in [0, 1).", DotNetMapping = "Maps to System.Random.NextDouble().", Example = "INT(RND * 6) + 1" },
+            ["INT"] = new QBasicHelpEntry { Term = "INT", Category = "Math Function", Syntax = "INT(x)", Summary = "Returns the largest integer less than or equal to x (floor).", DotNetMapping = "Maps to Math.Floor(x).", Example = "INT(3.7) ' 3" },
+            ["TIMER"] = new QBasicHelpEntry { Term = "TIMER", Category = "System Function", Syntax = "TIMER", Summary = "Returns the number of seconds elapsed since midnight.", DotNetMapping = "Maps to DateTime.Now.TimeOfDay.TotalSeconds.", Example = "RANDOMIZE TIMER" }
+        };
+
+        /// <summary>
+        /// Resolves contextual QBasic documentation and .NET interpretation info for ANY token
+        /// hovered or clicked in the BAS source code viewer — including variables, labels, SUB calls,
+        /// string/CP437 literals, numbers, and keywords.
+        /// </summary>
+        public static QBasicHelpEntry DescribeToken(QBasicToken token, QBasicProgram program, MachineTelemetrySnapshot telemetry = null)
+        {
+            if (token == null) return null;
+
+            // Direct catalog match (keywords, built-ins, operators, punctuation)
+            if (Entries.TryGetValue(token.UpperText, out var direct))
+            {
+                return new QBasicHelpEntry
+                {
+                    Term = direct.Term,
+                    Category = direct.Category,
+                    Syntax = direct.Syntax,
+                    Summary = direct.Summary,
+                    DotNetMapping = direct.DotNetMapping,
+                    Example = direct.Example
+                };
+            }
+
+            // String literal
+            if (token.Kind == QBasicTokenKind.StringLiteral)
+            {
+                bool hasBoxArt = false;
+                foreach (char ch in token.Text)
+                {
+                    if (ch >= 128) { hasBoxArt = true; break; }
+                }
+                return new QBasicHelpEntry
+                {
+                    Term = "String Literal",
+                    Category = hasBoxArt ? "CP437 Box-Drawing / Text Data" : "String Data",
+                    Syntax = token.Text.Length > 48 ? token.Text.Substring(0, 45) + "...\"" : token.Text,
+                    Summary = hasBoxArt
+                        ? "Contains IBM PC Code Page 437 extended characters (box-drawing lines, shading blocks, arrows) rendered natively by DOS VGA ROM fonts."
+                        : "Fixed text string literal stored in the program's constant pool.",
+                    DotNetMapping = "Decoded via Cp437.ToDisplayUnicode() and emitted as a C# string literal.",
+                    Example = "PRINT \"HELLO, KNIGHT!\""
+                };
+            }
+
+            // Numeric literal
+            if (token.Kind == QBasicTokenKind.Number)
+            {
+                return new QBasicHelpEntry
+                {
+                    Term = $"Numeric Constant ({token.Text})",
+                    Category = "Numeric Data",
+                    Syntax = token.Text,
+                    Summary = "Numeric literal value. In QBasic, numbers can also carry type suffixes: % (Integer), & (Long), ! (Single), # (Double), or &H / &O prefixes for hex/octal.",
+                    DotNetMapping = "Evaluated as a .NET double / int numeric constant.",
+                    Example = "COLOR 14  ' Yellow (palette index 14)"
+                };
+            }
+
+            // Comment
+            if (token.Kind == QBasicTokenKind.Comment)
+            {
+                return new QBasicHelpEntry
+                {
+                    Term = "Comment (' or REM)",
+                    Category = "Documentation",
+                    Syntax = "' comment text   OR   REM comment text",
+                    Summary = "Ignored at runtime by QBasic. Used to annotate program logic.",
+                    DotNetMapping = "Preserved as a C# // comment or skipped during tokenization.",
+                    Example = "' Initialize score"
+                };
+            }
+
+            // Procedure call / declaration
+            if (program != null && program.Procedures.TryGetValue(token.UpperText, out var proc))
+            {
+                return new QBasicHelpEntry
+                {
+                    Term = $"{(proc.IsFunction ? "FUNCTION" : "SUB")} {proc.Name}",
+                    Category = "Program Procedure",
+                    Syntax = $"{(proc.IsFunction ? "FUNCTION" : "SUB")} {proc.Name}({string.Join(", ", proc.Parameters)})",
+                    Summary = $"User-defined QBasic {(proc.IsFunction ? "FUNCTION" : "SUB")} declared at lines {proc.StartLine}-{proc.EndLine} in {program.Name}.",
+                    DotNetMapping = $"Transpiled into private {(proc.IsFunction ? "double/string" : "void")} {proc.Name}() in C#.",
+                    Example = $"CALL {proc.Name}"
+                };
+            }
+
+            // Variable or Label identifier
+            if (token.Kind == QBasicTokenKind.Identifier)
+            {
+                var qType = QBasicValue.InferTypeFromName(token.UpperText);
+                string suffixInfo = token.UpperText[^1] switch
+                {
+                    '$' => "The '$' sigil marks this as a variable-length STRING variable.",
+                    '%' => "The '%' sigil marks this as a 16-bit INTEGER variable (-32,768 to 32,767).",
+                    '&' => "The '&' sigil marks this as a 32-bit LONG integer variable.",
+                    '#' => "The '#' sigil marks this as a 64-bit DOUBLE precision float.",
+                    '!' => "The '!' sigil marks this as a 32-bit SINGLE precision float.",
+                    _ => "No type suffix: defaults to SINGLE numeric in QBasic (unless DEFINT/DEFSTR is active), or may be a GOTO/GOSUB label."
+                };
+
+                string liveVal = null;
+                if (telemetry != null)
+                {
+                    foreach (var v in telemetry.Variables)
+                    {
+                        if (v.Name.Equals(token.UpperText, StringComparison.OrdinalIgnoreCase))
+                        {
+                            liveVal = $"Live Value: {v.ValueDisplay} ({v.Scope}, {v.VirtualOffset})";
+                            break;
+                        }
+                    }
+                }
+
+                return new QBasicHelpEntry
+                {
+                    Term = $"Identifier: {token.Text}",
+                    Category = $"Variable ({QBasicValue.TypeDisplayName(qType)}) / Label",
+                    Syntax = token.Text,
+                    Summary = suffixInfo,
+                    DotNetMapping = qType == QBasicDataType.String
+                        ? $"Maps to C# string variable (e.g. {token.Text.TrimEnd('$')}_str)."
+                        : $"Maps to C# numeric field/local (double {token.Text}) or C# goto label LBL_{token.Text}.",
+                    Example = qType == QBasicDataType.String ? $"{token.Text} = \"ARTHUR\"" : $"{token.Text} = 1",
+                    RuntimeHint = liveVal
+                };
+            }
+
+            return new QBasicHelpEntry
+            {
+                Term = token.Text,
+                Category = token.Kind.ToString(),
+                Syntax = token.Text,
+                Summary = "QBasic syntax token.",
+                DotNetMapping = "Parsed into the QBasic AST and lowered to C#.",
+                Example = ""
+            };
+        }
+    }
+}

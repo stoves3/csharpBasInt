@@ -1,0 +1,417 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using stoves3.basInt.csharp.core;
+
+namespace stoves3.basInt.csharp.conversion
+{
+    /// <summary>
+    /// Exports a transpiled QBasic program + self-contained .NET 8.0 Console Runtime + virtual drive dependencies
+    /// as a standalone, ready-to-compile .NET Console App (.zip archive or directory).
+    /// </summary>
+    public static class ConsoleAppExporter
+    {
+        public static byte[] ExportAsZip(QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null)
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                string cls = transpiled.ProgramClassName;
+
+                AddTextEntry(zip, $"{cls}.csproj", GenerateCsproj(cls));
+                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(cls, program.Name));
+                AddTextEntry(zip, $"{cls}.cs", transpiled.CSharpCode);
+                AddTextEntry(zip, "QBasicProgramBase.cs", GenerateRuntimeBase());
+                AddTextEntry(zip, "README.md", GenerateReadme(cls, program.Name));
+
+                // Include original .BAS source for reference
+                AddTextEntry(zip, $"source/{program.Name}", program.SourceText ?? string.Empty);
+
+                // Include all non-program virtual disk dependencies in their configured drive layout
+                if (vfs != null)
+                {
+                    foreach (var file in vfs.GetAllFiles())
+                    {
+                        string relDir = file.Directory.Trim('\\').Replace('\\', '/');
+                        string path = string.IsNullOrEmpty(relDir)
+                            ? $"drives/{file.DriveLetter}/{file.FileName}"
+                            : $"drives/{file.DriveLetter}/{relDir}/{file.FileName}";
+                        var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
+                        using var es = entry.Open();
+                        es.Write(file.Content, 0, file.Content.Length);
+                    }
+                }
+            }
+            return ms.ToArray();
+        }
+
+        public static void ExportToDirectory(string outputDirectory, QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null)
+        {
+            Directory.CreateDirectory(outputDirectory);
+            byte[] zipBytes = ExportAsZip(program, transpiled, vfs);
+            using var ms = new MemoryStream(zipBytes);
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+            zip.ExtractToDirectory(outputDirectory, overwriteFiles: true);
+        }
+
+        private static void AddTextEntry(ZipArchive zip, string path, string content)
+        {
+            var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
+            using var sw = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+            sw.Write(content);
+        }
+
+        private static string GenerateCsproj(string className) =>
+$@"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>{className}</AssemblyName>
+    <RootNamespace>GeneratedQBasicApp</RootNamespace>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+</Project>
+";
+
+        private static string GenerateEntryPoint(string className, string basName) =>
+$@"using System;
+
+namespace GeneratedQBasicApp
+{{
+    internal static class Program
+    {{
+        static void Main(string[] args)
+        {{
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Console.Title = ""{basName} — Transpiled by csharpBasInt"";
+            try
+            {{
+                var app = new {className}();
+                app.Run();
+            }}
+            catch (QBasicProgramEndedException)
+            {{
+                // Normal QBasic END termination
+            }}
+            finally
+            {{
+                Console.ResetColor();
+            }}
+        }}
+    }}
+}}
+";
+
+        private static string GenerateReadme(string className, string basName) =>
+$@"# {basName} (.NET Console App)
+
+Generated automatically by **csharpBasInt** from `{basName}`.
+
+## Build & Run
+
+Requires [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+
+```bash
+dotnet run
+```
+
+## Contents
+- `{className}.cs` — Transpiled C# source code
+- `QBasicProgramBase.cs` — Self-contained QBasic .NET console runtime
+- `Program.cs` — Console entry point
+- `source/{basName}` — Original QBasic source
+- `drives/` — Exported virtual DOS drive assets (if any)
+";
+
+        private static string GenerateRuntimeBase() =>
+@"using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+namespace GeneratedQBasicApp
+{
+    public sealed class QBasicProgramEndedException : Exception { }
+
+    /// <summary>
+    /// Self-contained .NET 8.0 QBasic Console Runtime generated by csharpBasInt.
+    /// </summary>
+    public abstract class QBasicProgramBase
+    {
+        private readonly Dictionary<string, Dictionary<string, object>> _arrays = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, Stream> _openFiles = new();
+        private Random _rng = new();
+        private double _lastRnd = 0.5;
+        private int _col = 1;
+
+        public abstract void Run();
+
+        protected void CLS()
+        {
+            try { Console.Clear(); } catch { }
+            _col = 1;
+        }
+
+        protected void SCREEN(double mode, double colorSwitch = 0)
+        {
+            CLS();
+        }
+
+        protected void WIDTH(double cols, double rows = 25)
+        {
+            // Console resize is optional / platform dependent
+        }
+
+        protected void VIEW_PRINT(double top, double bottom) { }
+
+        protected void COLOR(double? fg, double? bg = null)
+        {
+            if (fg.HasValue)
+            {
+                int idx = (((int)fg.Value % 16) + 16) % 16;
+                Console.ForegroundColor = MapQBasicColor(idx);
+            }
+            if (bg.HasValue && bg.Value >= 0)
+            {
+                int idx = (((int)bg.Value % 8) + 8) % 8;
+                Console.BackgroundColor = MapQBasicColor(idx);
+            }
+        }
+
+        protected void LOCATE(double? row, double? col = null)
+        {
+            try
+            {
+                int r = row.HasValue ? Math.Max(0, (int)row.Value - 1) : Console.CursorTop;
+                int c = col.HasValue ? Math.Max(0, (int)col.Value - 1) : Console.CursorLeft;
+                int maxW = Math.Max(1, Console.BufferWidth - 1);
+                int maxH = Math.Max(1, Console.BufferHeight - 1);
+                Console.SetCursorPosition(Math.Min(c, maxW), Math.Min(r, maxH));
+                _col = c + 1;
+            }
+            catch { }
+        }
+
+        protected void PRINT_VAL(object value)
+        {
+            string text;
+            if (value is string s) text = s;
+            else if (value is double d)
+            {
+                string raw = Math.Abs(d - Math.Truncate(d)) < 1e-10
+                    ? ((long)Math.Truncate(d)).ToString(CultureInfo.InvariantCulture)
+                    : d.ToString(""G7"", CultureInfo.InvariantCulture);
+                text = d >= 0 ? $"" {raw} "" : $""{raw} "";
+            }
+            else text = value?.ToString() ?? string.Empty;
+
+            Console.Write(text);
+            _col += text.Length;
+        }
+
+        protected void PRINT_RAW(string text)
+        {
+            Console.Write(text);
+            _col += text.Length;
+        }
+
+        protected void PRINT_ZONE()
+        {
+            int nextZone = (((_col - 1) / 14) + 1) * 14 + 1;
+            int spaces = Math.Max(1, nextZone - _col);
+            Console.Write(new string(' ', spaces));
+            _col += spaces;
+        }
+
+        protected void PRINT_TAB(int column)
+        {
+            if (column > _col)
+            {
+                int spaces = column - _col;
+                Console.Write(new string(' ', spaces));
+                _col = column;
+            }
+        }
+
+        protected void PRINT_LINE()
+        {
+            Console.WriteLine();
+            _col = 1;
+        }
+
+        protected string INKEY_STR()
+        {
+            try
+            {
+                if (Console.KeyAvailable)
+                {
+                    var key = Console.ReadKey(intercept: true);
+                    if (key.KeyChar != '\0') return key.KeyChar.ToString();
+                }
+                else
+                {
+                    Thread.Sleep(10);
+                }
+            }
+            catch
+            {
+                Thread.Sleep(15);
+            }
+            return string.Empty;
+        }
+
+        protected string INPUT_STR(string prompt, bool showQuestionMark)
+        {
+            if (!string.IsNullOrEmpty(prompt)) Console.Write(prompt);
+            if (showQuestionMark) Console.Write(""? "");
+            string res = Console.ReadLine() ?? string.Empty;
+            _col = 1;
+            return res;
+        }
+
+        protected double INPUT_NUM(string prompt, bool showQuestionMark) => VAL(INPUT_STR(prompt, showQuestionMark));
+
+        protected void SLEEP(double seconds)
+        {
+            if (seconds <= 0)
+            {
+                try { Console.ReadKey(true); } catch { }
+                return;
+            }
+            int remaining = (int)(seconds * 1000);
+            while (remaining > 0)
+            {
+                try
+                {
+                    if (Console.KeyAvailable)
+                    {
+                        Console.ReadKey(true);
+                        break;
+                    }
+                }
+                catch { }
+                int chunk = Math.Min(40, remaining);
+                Thread.Sleep(chunk);
+                remaining -= chunk;
+            }
+        }
+
+        protected void PLAY(string mml)
+        {
+            if (string.IsNullOrWhiteSpace(mml)) return;
+            // Approximate MML duration in console mode (pauses & notes)
+            string u = mml.ToUpperInvariant();
+            if (u.Contains(""P8"")) { Thread.Sleep(180); return; }
+            int noteCount = 0;
+            foreach (char c in u) if (c >= 'A' && c <= 'G') noteCount++;
+            Thread.Sleep(Math.Clamp(noteCount * 110, 120, 4000));
+        }
+
+        protected void SOUND(double freq, double ticks)
+        {
+            int ms = Math.Max(20, (int)(ticks * 1000.0 / 18.2));
+            Thread.Sleep(ms);
+        }
+
+        protected void BEEP() => Console.Write('\a');
+
+        protected void END_PROGRAM() => throw new QBasicProgramEndedException();
+
+        protected bool IS_TRUE(object val) => val switch
+        {
+            bool b => b,
+            double d => Math.Abs(d) > 1e-12,
+            int i => i != 0,
+            string s => !string.IsNullOrEmpty(s),
+            _ => false
+        };
+
+        protected double VAL(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return 0;
+            s = s.TrimStart();
+            var sb = new StringBuilder();
+            bool dot = false;
+            foreach (char c in s)
+            {
+                if (char.IsDigit(c) || ((c == '+' || c == '-') && sb.Length == 0)) sb.Append(c);
+                else if (c == '.' && !dot) { dot = true; sb.Append(c); }
+                else break;
+            }
+            return double.TryParse(sb.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : 0;
+        }
+
+        protected string UCASE_STR(string s) => (s ?? string.Empty).ToUpperInvariant();
+        protected string LCASE_STR(string s) => (s ?? string.Empty).ToLowerInvariant();
+        protected double LEN(string s) => (s ?? string.Empty).Length;
+        protected string LEFT_STR(string s, double n) => (s ?? string.Empty)[..Math.Clamp((int)n, 0, (s ?? string.Empty).Length)];
+        protected string RIGHT_STR(string s, double n) { s ??= string.Empty; int k = Math.Clamp((int)n, 0, s.Length); return s.Substring(s.Length - k, k); }
+        protected string MID_STR(string s, double start, double? len = null)
+        {
+            s ??= string.Empty;
+            int idx = Math.Max(0, (int)start - 1);
+            if (idx >= s.Length) return string.Empty;
+            int count = len.HasValue ? Math.Clamp((int)len.Value, 0, s.Length - idx) : s.Length - idx;
+            return s.Substring(idx, count);
+        }
+        protected string CHR_STR(double code) => ((char)(((int)code % 256 + 256) % 256)).ToString();
+        protected double ASC(string s) => string.IsNullOrEmpty(s) ? 0 : s[0];
+        protected string STR_STR(double n) => n >= 0 ? "" "" + n.ToString(CultureInfo.InvariantCulture) : n.ToString(CultureInfo.InvariantCulture);
+        protected double INT(double n) => Math.Floor(n);
+        protected double FIX(double n) => Math.Truncate(n);
+        protected double ABS(double n) => Math.Abs(n);
+        protected double SQR(double n) => Math.Sqrt(Math.Max(0, n));
+        protected double RND(double arg = 1) { if (arg > 0) _lastRnd = _rng.NextDouble(); return _lastRnd; }
+        protected void RANDOMIZE(double? seed) => _rng = seed.HasValue ? new Random((int)seed.Value) : new Random();
+        protected double TIMER() => DateTime.Now.TimeOfDay.TotalSeconds;
+
+        protected void SET_ARRAY(string name, object val, params double[] idx)
+        {
+            if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
+            map[string.Join("","", idx)] = val;
+        }
+
+        protected void OPEN(string fileName, string mode, int handle)
+        {
+            FileMode fm = mode.ToUpperInvariant() switch
+            {
+                ""OUTPUT"" => FileMode.Create,
+                ""APPEND"" => FileMode.Append,
+                _ => FileMode.OpenOrCreate
+            };
+            _openFiles[handle] = File.Open(fileName, fm, FileAccess.ReadWrite);
+        }
+
+        protected void CLOSE(int? handle = null)
+        {
+            if (handle.HasValue && _openFiles.Remove(handle.Value, out var st)) st.Dispose();
+            else { foreach (var s in _openFiles.Values) s.Dispose(); _openFiles.Clear(); }
+        }
+
+        private static ConsoleColor MapQBasicColor(int idx) => idx switch
+        {
+            0 => ConsoleColor.Black,
+            1 => ConsoleColor.DarkBlue,
+            2 => ConsoleColor.DarkGreen,
+            3 => ConsoleColor.DarkCyan,
+            4 => ConsoleColor.DarkRed,
+            5 => ConsoleColor.DarkMagenta,
+            6 => ConsoleColor.DarkYellow,
+            7 => ConsoleColor.Gray,
+            8 => ConsoleColor.DarkGray,
+            9 => ConsoleColor.Blue,
+            10 => ConsoleColor.Green,
+            11 => ConsoleColor.Cyan,
+            12 => ConsoleColor.Red,
+            13 => ConsoleColor.Magenta,
+            14 => ConsoleColor.Yellow,
+            _ => ConsoleColor.White
+        };
+    }
+}
+";
+    }
+}

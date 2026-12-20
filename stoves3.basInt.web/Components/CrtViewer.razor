@@ -1,0 +1,181 @@
+@inject IJSRuntime JS
+
+<section class="crt-stage" aria-label="QBasic Program Display">
+    <div class="crt-bezel @GetMonitorClass()">
+        <div class="crt-bezel-header">
+            <div class="bezel-brand">
+                <span class="power-led @(Status == ExecutionStatus.Running ? "led-on" : Status == ExecutionStatus.Paused ? "led-paused" : Status == ExecutionStatus.WaitingForInput ? "led-input" : "led-idle")"></span>
+                <span class="bezel-model">@Session.Config.ActiveMonitor.Name</span>
+            </div>
+            <div class="bezel-meta">
+                <span>SCREEN @Session.Screen.ScreenModeNumber</span>
+                <span>@(Session.Screen.Columns)×@(Session.Screen.Rows)</span>
+                <span>@Session.Config.ActiveMonitor.SegmentAddress</span>
+                @if (Session.Config.PcSpeakerEnabled && Session.Speaker.LastTone != null && !Session.Speaker.LastTone.IsPause)
+                {
+                    <span class="speaker-pill" title="Last PC Speaker tone">SPK @(Session.Speaker.LastTone.FrequencyHz.ToString("F0"))Hz</span>
+                }
+            </div>
+        </div>
+
+        <div id="qbasic-crt-screen"
+             class="crt-screen @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
+             style="background-color: @Session.Config.ActiveMonitor.BackgroundHex;"
+             tabindex="0"
+             @onclick="FocusScreenAsync"
+             @onkeydown="HandleKeyDown"
+             @onkeydown:preventDefault="@_preventDefaultKey">
+            @{
+                var cells = Session.Screen.SnapshotCells();
+                int rows = cells.GetLength(0);
+                int cols = cells.GetLength(1);
+                int curR = Session.Screen.CursorRow - 1;
+                int curC = Session.Screen.CursorCol - 1;
+                bool showCursor = Session.Screen.CursorVisible && (Status == ExecutionStatus.Running || Status == ExecutionStatus.WaitingForInput);
+            }
+            <div class="crt-grid" style="--crt-cols: @cols;">
+                @for (int r = 0; r < rows; r++)
+                {
+                    <div class="crt-row">@RenderRowRuns(cells, r, cols, curR, curC, showCursor)</div>
+                }
+            </div>
+
+            @if (Status == ExecutionStatus.Paused)
+            {
+                <div class="crt-paused-ribbon">
+                    PAUSED — BAS Line @Session.Interpreter?.CurrentBasLine (C# Line @Session.Interpreter?.CurrentCSharpLine)
+                </div>
+            }
+        </div>
+
+        <div class="crt-controls-bar">
+            <div class="input-bar">
+                @if (Session.IsWaitingForLineInput)
+                {
+                    <form class="line-input-form" @onsubmit="SubmitQuickInput" @onsubmit:preventDefault="true">
+                        <label for="crt-line-input" class="input-badge">INPUT READY</label>
+                        <input id="crt-line-input"
+                               type="text"
+                               class="line-input-field"
+                               placeholder="Type response (e.g. ARTHUR) and press Enter..."
+                               @bind="_lineInputBox"
+                               @bind:event="oninput" />
+                        <button type="submit" id="btn-submit-input" class="btn btn-primary btn-sm">Send</button>
+                    </form>
+                }
+                else
+                {
+                    <div class="quick-keys" aria-label="Quick keyboard controls">
+                        <span class="quick-keys-hint">Click screen to type directly, or press:</span>
+                        <button type="button" id="qkey-1" class="qkey-btn" @onclick='() => SendQuickKey("1")'>1</button>
+                        <button type="button" id="qkey-2" class="qkey-btn" @onclick='() => SendQuickKey("2")'>2</button>
+                        <button type="button" id="qkey-3" class="qkey-btn" @onclick='() => SendQuickKey("3")'>3</button>
+                        <button type="button" id="qkey-4" class="qkey-btn" @onclick='() => SendQuickKey("4")'>4</button>
+                        <button type="button" id="qkey-5" class="qkey-btn" @onclick='() => SendQuickKey("5")'>5</button>
+                        <button type="button" id="qkey-6" class="qkey-btn" @onclick='() => SendQuickKey("6")'>6</button>
+                        <span class="qkey-sep"></span>
+                        <button type="button" id="qkey-y" class="qkey-btn" @onclick='() => SendQuickKey("Y")'>Y</button>
+                        <button type="button" id="qkey-n" class="qkey-btn" @onclick='() => SendQuickKey("N")'>N</button>
+                        <button type="button" id="qkey-space" class="qkey-btn qkey-wide" @onclick='() => SendQuickKey(" ")'>SPACE</button>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
+    [Parameter] public ExecutionStatus Status { get; set; }
+
+    private string _lineInputBox = string.Empty;
+    private bool _preventDefaultKey;
+
+    private string GetMonitorClass() => Session.Config.MonitorProfileId switch
+    {
+        MonitorProfileId.HerculesGreen => "monitor-hercules",
+        MonitorProfileId.MdaAmber => "monitor-amber",
+        MonitorProfileId.CgaColor => "monitor-cga",
+        MonitorProfileId.EgaColor => "monitor-ega",
+        _ => "monitor-vga"
+    };
+
+    private RenderFragment RenderRowRuns(ScreenCell[,] cells, int r, int cols, int curR, int curC, bool showCursor) => builder =>
+    {
+        int seq = 0;
+        int c = 0;
+        while (c < cols)
+        {
+            var startCell = cells[r, c];
+            bool isCur = showCursor && r == curR && c == curC;
+            int fg = startCell.Foreground;
+            int bg = startCell.Background;
+            bool blink = startCell.Blink;
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append(startCell.Character == '\0' ? ' ' : startCell.Character);
+            c++;
+
+            if (!isCur)
+            {
+                while (c < cols)
+                {
+                    if (showCursor && r == curR && c == curC) break;
+                    var next = cells[r, c];
+                    if (next.Foreground != fg || next.Background != bg || next.Blink != blink) break;
+                    sb.Append(next.Character == '\0' ? ' ' : next.Character);
+                    c++;
+                }
+            }
+
+            string fgHex = Session.Config.ResolveColorHex(fg, isBackground: false);
+            string bgHex = bg == 0 ? "transparent" : Session.Config.ResolveColorHex(bg, isBackground: true);
+
+            builder.OpenElement(seq++, "span");
+            string css = (blink ? "crt-blink " : "") + (isCur ? "crt-cursor" : "");
+            if (!string.IsNullOrEmpty(css)) builder.AddAttribute(seq++, "class", css.Trim());
+            builder.AddAttribute(seq++, "style", $"color:{fgHex};background-color:{bgHex};");
+            builder.AddContent(seq++, sb.ToString());
+            builder.CloseElement();
+        }
+    };
+
+    private async Task FocusScreenAsync()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private void HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.CtrlKey || e.AltKey || e.MetaKey)
+        {
+            _preventDefaultKey = false;
+            return;
+        }
+
+        if (e.Key == " " || e.Key == "Enter" || e.Key == "Backspace" || e.Key.Length == 1)
+        {
+            _preventDefaultKey = true;
+            Session.SendKey(e.Key == " " ? " " : e.Key);
+        }
+        else
+        {
+            _preventDefaultKey = false;
+        }
+    }
+
+    private async Task SendQuickKey(string key)
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        Session.SendKey(key);
+    }
+
+    private async Task SubmitQuickInput()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        string val = _lineInputBox;
+        _lineInputBox = string.Empty;
+        Session.SubmitLineInput(val);
+    }
+}

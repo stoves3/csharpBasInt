@@ -1,0 +1,70 @@
+<div class="hw-config-bar" aria-label="Virtual PC Hardware Configuration">
+    <div class="hw-group">
+        <label for="cpu-preset-select" class="hw-label">CPU Speed</label>
+        <select id="cpu-preset-select" class="hw-select" @bind="SelectedCpu" @bind:after="OnConfigUpdated">
+            @foreach (var cpu in SystemConfig.CpuPresets.Values)
+            {
+                <option value="@cpu.Id">@cpu.Name</option>
+            }
+        </select>
+    </div>
+
+    <div class="hw-group">
+        <label for="monitor-preset-select" class="hw-label">Monitor / Adapter</label>
+        <select id="monitor-preset-select" class="hw-select" @bind="SelectedMonitor" @bind:after="OnConfigUpdated">
+            @foreach (var mon in SystemConfig.MonitorPresets.Values)
+            {
+                <option value="@mon.Id">@mon.Name</option>
+            }
+        </select>
+    </div>
+
+    <div class="hw-group hw-toggles">
+        <label class="hw-check" title="Authentic QBasic SLEEP durations vs fast accelerated pauses">
+            <input id="chk-authentic-sleep" type="checkbox" @bind="Session.Config.AuthenticSleepTiming" @bind:after="OnConfigUpdated" />
+            <span>Real-Time SLEEP</span>
+        </label>
+
+        <label class="hw-check" title="Toggle subtle CRT scanlines on the monitor">
+            <input id="chk-scanlines" type="checkbox" @bind="Session.Config.CrtScanlines" @bind:after="OnConfigUpdated" />
+            <span>Scanlines</span>
+        </label>
+
+        <label class="hw-check" title="Enable IBM PC Speaker square-wave synthesis via Web Audio API">
+            <input id="chk-pc-speaker" type="checkbox" @bind="Session.Config.PcSpeakerEnabled" @bind:after="OnConfigUpdated" />
+            <span>PC Speaker</span>
+        </label>
+    </div>
+
+    @if (Session.Config.PcSpeakerEnabled)
+    {
+        <div class="hw-group hw-volume">
+            <label for="speaker-vol-slider" class="hw-label">Vol @((int)(Session.Config.PcSpeakerVolume * 100))%</label>
+            <input id="speaker-vol-slider" type="range" min="0.05" max="0.50" step="0.05"
+                   @bind="Session.Config.PcSpeakerVolume" @bind:after="OnConfigUpdated" />
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
+    [Parameter] public EventCallback ConfigChanged { get; set; }
+
+    private CpuProfileId SelectedCpu
+    {
+        get => Session.Config.CpuProfileId;
+        set => Session.Config.CpuProfileId = value;
+    }
+
+    private MonitorProfileId SelectedMonitor
+    {
+        get => Session.Config.MonitorProfileId;
+        set => Session.Config.MonitorProfileId = value;
+    }
+
+    private async Task OnConfigUpdated()
+    {
+        Session.NotifyChanged();
+        await ConfigChanged.InvokeAsync();
+    }
+}

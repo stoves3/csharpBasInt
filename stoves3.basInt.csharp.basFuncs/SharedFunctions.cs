@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using stoves3.basInt.csharp.core;
 
@@ -82,12 +82,12 @@ namespace stoves3.basInt.csharp.basFuncs
 
         public static int Val(string text)
         {
-            return int.Parse(text);
+            return (int)QBasicLibrary.Val(text);
         }
 
         public static string Ucase(string text)
         {
-            return text.ToUpper();
+            return (text ?? string.Empty).ToUpper();
         }
 
         #endregion
