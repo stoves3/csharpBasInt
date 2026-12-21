@@ -458,6 +458,8 @@ namespace GeneratedQBasicApp
         protected void GET_SPRITE(double x1, double y1, double x2, double y2, string arrayName) { }
         protected void PUT_SPRITE(double x, double y, string arrayName, string action = ""XOR"") { }
         protected void DEF_SEG(double? seg = null) { }
+        protected void POKE(double addr, double val) { }
+        protected void OUT(double port, double val) { }
         protected void BSAVE(string fileName, double offset, double length) { }
         protected void BLOAD(string fileName, double offset = 0) { }
         protected void RUN_PROGRAM(string fileName) { }

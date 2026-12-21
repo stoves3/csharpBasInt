@@ -78,39 +78,69 @@ namespace stoves3.basInt.csharp.conversion
             public byte[] BinaryBuffer { get; set; }
             public bool BinaryBufferDirty { get; set; } = true;
 
+            public int ElementByteSize => ElementType switch
+            {
+                QBasicDataType.Integer => 2,
+                QBasicDataType.Long => 4,
+                QBasicDataType.Single => 4,
+                QBasicDataType.Double => 8,
+                _ => 2
+            };
+
+            public int DeclaredByteCapacity
+            {
+                get
+                {
+                    if (LowerBounds == null || UpperBounds == null || LowerBounds.Length == 0) return 0;
+                    int count = Math.Max(1, UpperBounds[0] - LowerBounds[0] + 1);
+                    return count * ElementByteSize;
+                }
+            }
+
+            public int GetByteOffsetForIndex(int index)
+            {
+                int lb = (LowerBounds != null && LowerBounds.Length > 0) ? LowerBounds[0] : 0;
+                return Math.Max(0, index - lb) * ElementByteSize;
+            }
+
             /// <summary>
-            /// Returns raw little-endian sprite/image bytes for PUT and BSAVE.
-            /// Uses BinaryBuffer directly if populated by GET/BLOAD and unmodified;
+            /// Returns raw little-endian sprite/image bytes for PUT, PEEK, and BSAVE.
+            /// Uses BinaryBuffer directly if populated by GET/BLOAD/POKE and unmodified;
             /// otherwise packs numeric array elements (e.g. loaded via DATA/READ) into authentic
             /// QBasic memory layout (2 B/INTEGER, 4 B/LONG or SINGLE, 8 B/DOUBLE).
             /// </summary>
             public byte[] GetOrPackSpriteBytes()
             {
-                if (BinaryBuffer != null && !BinaryBufferDirty && BinaryBuffer.Length >= 4)
+                if (BinaryBuffer != null && !BinaryBufferDirty && BinaryBuffer.Length > 0)
                     return BinaryBuffer;
 
                 if (Cells.Count == 0 || LowerBounds == null || UpperBounds == null || LowerBounds.Length == 0)
+                {
+                    if (BinaryBuffer == null && DeclaredByteCapacity > 0)
+                    {
+                        BinaryBuffer = new byte[DeclaredByteCapacity];
+                        BinaryBufferDirty = false;
+                    }
                     return BinaryBuffer;
+                }
 
                 int lb = LowerBounds[0];
                 int ub = UpperBounds[0];
                 int count = Math.Max(0, ub - lb + 1);
                 if (count == 0) return BinaryBuffer;
 
-                int elemSize = ElementType switch
+                int elemSize = ElementByteSize;
+                byte[] packed = new byte[Math.Max(count * elemSize, BinaryBuffer?.Length ?? 0)];
+                if (BinaryBuffer != null && BinaryBuffer.Length > 0)
                 {
-                    QBasicDataType.Integer => 2,
-                    QBasicDataType.Long => 4,
-                    QBasicDataType.Single => 4,
-                    QBasicDataType.Double => 8,
-                    _ => 2
-                };
+                    Array.Copy(BinaryBuffer, packed, Math.Min(BinaryBuffer.Length, packed.Length));
+                }
 
-                byte[] packed = new byte[count * elemSize];
                 for (int i = 0; i < count; i++)
                 {
                     int idx = lb + i;
-                    double num = Cells.TryGetValue(idx.ToString(), out var v) ? v.AsDouble() : 0.0;
+                    if (!Cells.TryGetValue(idx.ToString(), out var v)) continue;
+                    double num = v.AsDouble();
                     int off = i * elemSize;
                     switch (ElementType)
                     {
@@ -156,6 +186,87 @@ namespace stoves3.basInt.csharp.conversion
                 BinaryBufferDirty = false;
                 return packed;
             }
+
+            public void WriteSpriteAtIndex(int? startIndex, byte[] spriteBytes)
+            {
+                if (spriteBytes == null || spriteBytes.Length == 0) return;
+                int byteOff = startIndex.HasValue ? GetByteOffsetForIndex(startIndex.Value) : 0;
+                int needed = byteOff + spriteBytes.Length;
+
+                if (BinaryBuffer == null || BinaryBuffer.Length < needed)
+                {
+                    byte[] grown = new byte[Math.Max(DeclaredByteCapacity, needed)];
+                    if (BinaryBuffer != null) Array.Copy(BinaryBuffer, grown, BinaryBuffer.Length);
+                    BinaryBuffer = grown;
+                }
+                Array.Copy(spriteBytes, 0, BinaryBuffer, byteOff, spriteBytes.Length);
+                BinaryBufferDirty = false;
+
+                // Sync written bytes back into numeric array elements (so loops like oldback(i) = back(i) preserve sprite bytes)
+                SyncRangeToCells(byteOff, spriteBytes.Length);
+            }
+
+            public byte[] ReadSpriteAtIndex(int? startIndex)
+            {
+                byte[] buf = GetOrPackSpriteBytes();
+                if (buf == null || buf.Length < 4) return null;
+                if (!startIndex.HasValue) return buf;
+
+                int byteOff = GetByteOffsetForIndex(startIndex.Value);
+                if (byteOff <= 0) return buf;
+                if (byteOff + 4 > buf.Length) return null;
+
+                byte[] slice = new byte[buf.Length - byteOff];
+                Array.Copy(buf, byteOff, slice, 0, slice.Length);
+                return slice;
+            }
+
+            public byte ReadRawByte(int byteOffset)
+            {
+                var buf = GetOrPackSpriteBytes();
+                if (buf == null || (uint)byteOffset >= (uint)buf.Length) return 0;
+                return buf[byteOffset];
+            }
+
+            public void WriteRawByte(int byteOffset, byte value)
+            {
+                if (byteOffset < 0) return;
+                var buf = GetOrPackSpriteBytes();
+                if (buf == null || byteOffset >= buf.Length)
+                {
+                    int newLen = Math.Max(DeclaredByteCapacity, byteOffset + 16);
+                    byte[] grown = new byte[newLen];
+                    if (buf != null) Array.Copy(buf, grown, buf.Length);
+                    BinaryBuffer = grown;
+                    buf = grown;
+                }
+                buf[byteOffset] = value;
+                BinaryBufferDirty = false;
+                SyncRangeToCells(byteOffset, 1);
+            }
+
+            private void SyncRangeToCells(int byteOff, int byteLen)
+            {
+                if (BinaryBuffer == null || LowerBounds == null || LowerBounds.Length == 0) return;
+                int elemSize = ElementByteSize;
+                int lb = LowerBounds[0];
+                int firstElem = byteOff / elemSize;
+                int lastElem = (byteOff + Math.Max(0, byteLen - 1)) / elemSize;
+                for (int e = firstElem; e <= lastElem; e++)
+                {
+                    int off = e * elemSize;
+                    if (off + elemSize > BinaryBuffer.Length) break;
+                    double val = ElementType switch
+                    {
+                        QBasicDataType.Integer => BitConverter.ToInt16(BinaryBuffer, off),
+                        QBasicDataType.Long => BitConverter.ToInt32(BinaryBuffer, off),
+                        QBasicDataType.Single => BitConverter.ToSingle(BinaryBuffer, off),
+                        QBasicDataType.Double => BitConverter.ToDouble(BinaryBuffer, off),
+                        _ => BitConverter.ToInt16(BinaryBuffer, off)
+                    };
+                    Cells[(lb + e).ToString()] = QBasicValue.FromNumber(val, ElementType);
+                }
+            }
         }
 
         private class ExecutionFrame
@@ -174,6 +285,7 @@ namespace stoves3.basInt.csharp.conversion
 
         private QBasicProgram _program;
         private readonly IQBasicHost _host;
+        private readonly PcMemoryMap _memory;
         private readonly QBasicLibrary _lib = new QBasicLibrary();
         private readonly QBasicFileManager _fileManager;
         private IReadOnlyDictionary<int, List<int>> _basToCSharpLineMap;
@@ -215,6 +327,7 @@ namespace stoves3.basInt.csharp.conversion
         public int CurrentCSharpLine => MapBasToCSharpLine(_currentBasLine);
         public string ErrorMessage => _errorMessage;
         public QBasicProgram ActiveProgram => _program;
+        public PcMemoryMap Memory => _memory;
         public IReadOnlyCollection<int> Breakpoints { get { lock (_stateLock) return _breakpoints.ToList(); } }
 
         public event Action StateChanged;
@@ -226,6 +339,7 @@ namespace stoves3.basInt.csharp.conversion
         {
             _program = program ?? throw new ArgumentNullException(nameof(program));
             _host = host ?? throw new ArgumentNullException(nameof(host));
+            _memory = host.Memory ?? new PcMemoryMap();
             _fileManager = new QBasicFileManager(host.FileSystem);
             _basToCSharpLineMap = basToCSharpLineMap;
         }
@@ -416,6 +530,7 @@ namespace stoves3.basInt.csharp.conversion
                 _cpuDebtMs = 0;
                 _pollEmptyCounter = 0;
             }
+            _memory.Reset();
             _host.Speaker.Reset();
             _host.Screen.SetScreenMode(0, forceReset: true);
         }
@@ -674,7 +789,15 @@ namespace stoves3.basInt.csharp.conversion
                     return FlowSignal.None;
 
                 case ConstStmt c:
-                    _constants[c.Name] = EvalExpr(c.Value, frame);
+                    if (c.Definitions.Count > 0)
+                    {
+                        foreach (var (cName, cVal) in c.Definitions)
+                            _constants[cName] = EvalExpr(cVal, frame);
+                    }
+                    else
+                    {
+                        _constants[c.Name] = EvalExpr(c.Value, frame);
+                    }
                     return FlowSignal.None;
 
                 case AssignStmt assign:
@@ -1039,8 +1162,16 @@ namespace stoves3.basInt.csharp.conversion
                     int y2 = EvalExpr(getGfx.Y2, frame).AsInt();
                     byte[] sprite = _host.Screen.CaptureSpriteBytes(x1, y1, x2, y2);
                     var arr = GetOrCreateArray(getGfx.ArrayName);
-                    arr.BinaryBuffer = sprite;
-                    arr.BinaryBufferDirty = false;
+                    int? startIdx = getGfx.IndexExpr != null ? EvalExpr(getGfx.IndexExpr, frame).AsInt() : null;
+
+                    // Authentic QBasic check: if ON ERROR is installed and the array is too small for GET (e.g. ANIMATE.BAS REDIM loop), raise error 5
+                    if (startIdx == null && !string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0" &&
+                        arr.DeclaredByteCapacity > 0 && arr.DeclaredByteCapacity < sprite.Length)
+                    {
+                        throw new InvalidOperationException($"Illegal function call: array '{arr.Name}' ({arr.DeclaredByteCapacity} B) is too small for GET sprite ({sprite.Length} B).");
+                    }
+
+                    arr.WriteSpriteAtIndex(startIdx, sprite);
                     return FlowSignal.None;
                 }
 
@@ -1049,6 +1180,7 @@ namespace stoves3.basInt.csharp.conversion
                     int x = EvalExpr(putGfx.X, frame).AsInt();
                     int y = EvalExpr(putGfx.Y, frame).AsInt();
                     var arr = GetOrCreateArray(putGfx.ArrayName);
+                    int? startIdx = putGfx.IndexExpr != null ? EvalExpr(putGfx.IndexExpr, frame).AsInt() : null;
                     var action = (putGfx.Action ?? "XOR").ToUpperInvariant() switch
                     {
                         "PSET" => PutAction.Pset,
@@ -1057,7 +1189,7 @@ namespace stoves3.basInt.csharp.conversion
                         "OR" => PutAction.Or,
                         _ => PutAction.Xor
                     };
-                    byte[] spriteBytes = arr.GetOrPackSpriteBytes();
+                    byte[] spriteBytes = arr.ReadSpriteAtIndex(startIdx);
                     if (spriteBytes != null && spriteBytes.Length >= 4)
                     {
                         _host.Screen.BlitSpriteBytes(x, y, spriteBytes, action);
@@ -1090,8 +1222,22 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     int addr = EvalExpr(poke.AddressExpr, frame).AsInt();
                     byte val = (byte)(EvalExpr(poke.ValueExpr, frame).AsInt() & 0xFF);
-                    if (_currentDefSeg == 0xA000)
-                        _host.Screen.WriteVideoMemory(addr, new[] { val });
+                    if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+                    {
+                        arr.WriteRawByte(addr, val);
+                    }
+                    else
+                    {
+                        _memory.WriteByte(_currentDefSeg, addr, val, _host);
+                    }
+                    return FlowSignal.None;
+                }
+
+                case OutStmt outStmt:
+                {
+                    int port = EvalExpr(outStmt.PortExpr, frame).AsInt();
+                    byte val = (byte)(EvalExpr(outStmt.ValueExpr, frame).AsInt() & 0xFF);
+                    _memory.HandleOutPort(port, val, _host.Screen);
                     return FlowSignal.None;
                 }
 
@@ -1106,6 +1252,10 @@ namespace stoves3.basInt.csharp.conversion
                         byte g = (byte)Math.Min(255, ((packed >> 8) & 0x3F) * 4);
                         byte b = (byte)Math.Min(255, ((packed >> 16) & 0x3F) * 4);
                         _host.Screen.SetPaletteColor(attr, r, g, b);
+                    }
+                    else if (pal.AttributeExpr == null && pal.ColorExpr == null)
+                    {
+                        _host.Screen.ResetDefaultPalette();
                     }
                     return FlowSignal.None;
                 }
@@ -1450,6 +1600,10 @@ namespace stoves3.basInt.csharp.conversion
             StateChanged?.Invoke();
 
             string line = await _host.ReadLineAsync(ct);
+            if (_memory.IsCapsLockOn && !string.IsNullOrEmpty(line))
+            {
+                line = line.ToUpperInvariant();
+            }
 
             if (_pauseRequested)
             {
@@ -1771,7 +1925,22 @@ namespace stoves3.basInt.csharp.conversion
                     }
                     if (upper == "VARPTR")
                     {
+                        if (call.Arguments.Count >= 1 && call.Arguments[0] is CallOrArrayExpr arrRef)
+                        {
+                            var arr = GetOrCreateArray(arrRef.Name);
+                            int idx = arrRef.Arguments.Count >= 1 ? EvalExpr(arrRef.Arguments[0], frame).AsInt() : (arr.LowerBounds.Length > 0 ? arr.LowerBounds[0] : 0);
+                            return QBasicValue.FromInt(arr.GetByteOffsetForIndex(idx));
+                        }
                         return QBasicValue.FromInt(0);
+                    }
+                    if (upper == "PEEK")
+                    {
+                        int addr = call.Arguments.Count >= 1 ? EvalExpr(call.Arguments[0], frame).AsInt() : 0;
+                        if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+                        {
+                            return QBasicValue.FromInt(arr.ReadRawByte(addr));
+                        }
+                        return QBasicValue.FromInt(_memory.ReadByte(_currentDefSeg, addr, _host));
                     }
                     if (upper == "ERR") return QBasicValue.FromInt(_lastErrorCode);
                     if (upper == "ERL") return QBasicValue.FromInt(_lastErrorLine);

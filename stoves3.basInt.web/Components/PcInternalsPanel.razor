@@ -29,100 +29,159 @@
     <div class="internals-body">
         @if (_activeTab == "memory" && Telemetry != null)
         {
-            <div class="internals-grid-2">
+            <div class="memory-tab-stack">
                 <div class="int-section">
-                    <h3 class="int-heading">IBM PC 1 MB Real-Mode Memory Map</h3>
-                    <div class="mem-bar-visual" title="Conventional 640 KB + Upper/Video 384 KB">
-                        @foreach (var seg in Telemetry.MemorySegments)
-                        {
-                            double pct = Math.Max(3.5, seg.SizeBytes / 1048576.0 * 100.0);
-                            <div class="mem-seg seg-@seg.Category.ToLowerInvariant()"
-                                 style="width: @pct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)%;"
-                                 title="@seg.Name (@seg.AddressRange): @(seg.SizeBytes / 1024) KB">
-                                <span>@(seg.SizeBytes >= 65536 ? seg.Category : "")</span>
-                            </div>
-                        }
-                    </div>
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Segment</th>
-                                <th>Address</th>
-                                <th>Allocated</th>
-                                <th>Details</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var seg in Telemetry.MemorySegments)
-                            {
-                                <tr>
-                                    <td><span class="seg-dot seg-@seg.Category.ToLowerInvariant()"></span>@seg.Name</td>
-                                    <td class="mono">@seg.AddressRange</td>
-                                    <td class="mono">@(seg.SizeBytes / 1024) KB</td>
-                                    <td class="muted">@seg.Detail</td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
+                    <h3 class="int-heading">Live Variables &amp; DGROUP (@Telemetry.Variables.Count)</h3>
+                    @if (Telemetry.Variables.Count == 0)
+                    {
+                        <p class="empty-note">Run the program to observe live QBasic variables, string descriptors, and memory offsets.</p>
+                    }
+                    else
+                    {
+                        <div class="vars-table-wrap">
+                            <table class="data-table compact vars-table" id="live-variables-table">
+                                <thead>
+                                    <tr>
+                                        <th class="col-var">Var</th>
+                                        <th class="col-type">Type</th>
+                                        <th class="col-val">Value</th>
+                                        <th class="col-scope">Scope</th>
+                                        <th class="col-offset">Offset</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var v in Telemetry.Variables)
+                                    {
+                                        <tr>
+                                            <td class="mono strong col-nowrap" title="@v.Name">@v.Name</td>
+                                            <td class="mono muted col-nowrap" title="@v.BasicType">@v.BasicType</td>
+                                            <td class="mono val-cell val-ellipsis" title="@v.ValueDisplay">@v.ValueDisplay</td>
+                                            <td class="muted col-nowrap" title="@v.Scope">@v.Scope</td>
+                                            <td class="mono muted col-nowrap" title="@v.VirtualOffset">@v.VirtualOffset</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
                 </div>
 
-                <div class="int-section">
-                    <div class="split-sub">
-                        <div>
-                            <h3 class="int-heading">Live Variables &amp; DGROUP (@Telemetry.Variables.Count)</h3>
-                            @if (Telemetry.Variables.Count == 0)
+                <div class="internals-grid-2">
+                    <div class="int-section">
+                        <h3 class="int-heading">IBM PC 1 MB Real-Mode Memory Map</h3>
+                        <div class="mem-bar-visual" title="Conventional 640 KB + Upper/Video 384 KB">
+                            @foreach (var seg in Telemetry.MemorySegments)
                             {
-                                <p class="empty-note">Run the program to observe live QBasic variables, string descriptors, and memory offsets.</p>
-                            }
-                            else
-                            {
-                                <table class="data-table compact">
-                                    <thead>
-                                        <tr>
-                                            <th>Var</th>
-                                            <th>Type</th>
-                                            <th>Value</th>
-                                            <th>Scope</th>
-                                            <th>Offset</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var v in Telemetry.Variables)
-                                        {
-                                            <tr>
-                                                <td class="mono strong">@v.Name</td>
-                                                <td class="mono muted">@v.BasicType</td>
-                                                <td class="mono val-cell">@v.ValueDisplay</td>
-                                                <td class="muted">@v.Scope</td>
-                                                <td class="mono muted">@v.VirtualOffset</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
+                                double pct = Math.Max(3.5, seg.SizeBytes / 1048576.0 * 100.0);
+                                <div class="mem-seg seg-@seg.Category.ToLowerInvariant()"
+                                     style="width: @pct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)%;"
+                                     title="@seg.Name (@seg.AddressRange): @(seg.SizeBytes / 1024) KB">
+                                    <span>@(seg.SizeBytes >= 65536 ? seg.Category : "")</span>
+                                </div>
                             }
                         </div>
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Segment</th>
+                                    <th>Address</th>
+                                    <th>Allocated</th>
+                                    <th>Details</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var seg in Telemetry.MemorySegments)
+                                {
+                                    <tr>
+                                        <td class="col-nowrap"><span class="seg-dot seg-@seg.Category.ToLowerInvariant()"></span>@seg.Name</td>
+                                        <td class="mono col-nowrap">@seg.AddressRange</td>
+                                        <td class="mono col-nowrap">@(seg.SizeBytes / 1024) KB</td>
+                                        <td class="muted">@seg.Detail</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
 
-                        <div>
-                            <h3 class="int-heading">Call Stack (@Telemetry.CallStack.Count frames)</h3>
-                            @if (Telemetry.CallStack.Count == 0)
-                            {
-                                <p class="empty-note">Program idle.</p>
-                            }
-                            else
-                            {
-                                <ul class="stack-list">
-                                    @foreach (var frame in Telemetry.CallStack)
-                                    {
-                                        <li class="stack-item">
-                                            <span class="stack-kind">@frame.Kind</span>
-                                            <span class="mono strong">@frame.ProcedureName</span>
-                                            <span class="muted">at BAS line @frame.CurrentBasLine</span>
-                                        </li>
-                                    }
-                                </ul>
-                            }
+                    <div class="int-section">
+                        <h3 class="int-heading">Call Stack (@Telemetry.CallStack.Count frames)</h3>
+                        @if (Telemetry.CallStack.Count == 0)
+                        {
+                            <p class="empty-note">Program idle.</p>
+                        }
+                        else
+                        {
+                            <ul class="stack-list">
+                                @foreach (var frame in Telemetry.CallStack)
+                                {
+                                    <li class="stack-item">
+                                        <span class="stack-kind">@frame.Kind</span>
+                                        <span class="mono strong">@frame.ProcedureName</span>
+                                        <span class="muted">at BAS line @frame.CurrentBasLine</span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </div>
+
+                <!-- Popular BIOS & MS-DOS Kernel Memory Address Dictionary -->
+                <div class="int-section bios-dict-panel" id="bios-memory-dictionary">
+                    <div class="bios-dict-header">
+                        <h3 class="int-heading" style="margin:0;">BIOS &amp; MS-DOS Kernel Memory Address Dictionary (@PcMemoryMap.KnownAddresses.Count)</h3>
+                        <div class="bios-dict-controls">
+                            <input id="bios-dict-filter"
+                                   type="search"
+                                   class="mini-input bios-dict-search"
+                                   placeholder="Filter address or name (e.g. 0040:006C, Caps, mode)..."
+                                   @bind="_biosFilter"
+                                   @bind:event="oninput" />
+                            <button type="button" id="btn-toggle-bios-dict" class="btn btn-ghost btn-xs" @onclick="() => _showBiosDict = !_showBiosDict">
+                                @(_showBiosDict ? "Collapse" : "Expand")
+                            </button>
                         </div>
                     </div>
+                    @if (_showBiosDict)
+                    {
+                        var liveEntries = Session.Memory.CaptureKnownAddressSnapshots(Session);
+                        <div class="bios-dict-table-wrap">
+                            <table class="data-table compact bios-dict-table">
+                                <thead>
+                                    <tr>
+                                        <th class="col-nowrap">Address</th>
+                                        <th class="col-nowrap">Register / Location</th>
+                                        <th class="col-nowrap">Live Value</th>
+                                        <th>Purpose &amp; QBasic Usage</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in liveEntries)
+                                    {
+                                        var e = item.Entry;
+                                        if (!string.IsNullOrWhiteSpace(_biosFilter) &&
+                                            !e.SegmentOffset.Contains(_biosFilter, StringComparison.OrdinalIgnoreCase) &&
+                                            !e.Name.Contains(_biosFilter, StringComparison.OrdinalIgnoreCase) &&
+                                            !e.Category.Contains(_biosFilter, StringComparison.OrdinalIgnoreCase) &&
+                                            !e.Summary.Contains(_biosFilter, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            continue;
+                                        }
+                                        <tr>
+                                            <td class="mono strong col-nowrap" title="Physical 0x@(e.PhysicalAddress.ToString("X5"))">@e.SegmentOffset</td>
+                                            <td class="col-nowrap">
+                                                <span>@e.Name</span>
+                                                <span class="bios-cat-pill">@e.Category</span>
+                                            </td>
+                                            <td class="mono val-cell col-nowrap" title="@item.LiveDecoded">
+                                                <strong>@item.LiveHex</strong> <span class="muted">· @item.LiveDecoded</span>
+                                            </td>
+                                            <td class="muted" title="@e.QBasicExample">@e.Summary</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
                 </div>
             </div>
         }
@@ -416,6 +475,8 @@
     [Parameter] public EventCallback<ImportProgressReport> UploadProgressChanged { get; set; }
 
     private string _activeTab = "memory";
+    private string _biosFilter = string.Empty;
+    private bool _showBiosDict = true;
     private char _newDriveLetter = 'E';
     private string _newDriveLabel = "DATA_VOL";
     private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;

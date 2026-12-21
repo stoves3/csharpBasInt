@@ -18,6 +18,7 @@ namespace stoves3.basInt.csharp.conversion
         private readonly string[] _sourceLines;
         private readonly QBasicProgram _program;
         private int _pos;
+        private int _pendingNextCount;
 
         private QBasicParser(string sourceText, string programName)
         {
@@ -390,6 +391,8 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     target.Add(stmt);
                 }
+
+                if (_pendingNextCount > 0) return;
 
                 if (_pos == beforePos && !IsLineEnd)
                 {
@@ -780,9 +783,17 @@ namespace stoves3.basInt.csharp.conversion
                         return new NoOpStmt { Note = "OPTION", SourceLine = line, SourcePreview = preview };
                     }
 
+                    case "OUT":
+                    {
+                        Advance(); // OUT
+                        var port = ParseExpression();
+                        MatchKind(QBasicTokenKind.Comma);
+                        var val = ParseExpression();
+                        return new OutStmt { PortExpr = port, ValueExpr = val, SourceLine = line, SourcePreview = preview };
+                    }
+
                     case "CLEAR":
                     case "WINDOW":
-                    case "OUT":
                     case "WAIT":
                     case "DRAW":
                     case "SEEK":
@@ -800,6 +811,14 @@ namespace stoves3.basInt.csharp.conversion
             if (Current.Text == "?")
             {
                 return ParsePrintStmt(line, preview);
+            }
+
+            // Handle event-trapping commands like TIMER ON / TIMER OFF / TIMER STOP (e.g., WETSPOT.BAS)
+            if (Current.UpperText == "TIMER" && Peek().UpperText is "ON" or "OFF" or "STOP")
+            {
+                Advance();
+                Advance();
+                return new NoOpStmt { Note = "TIMER", SourceLine = line, SourcePreview = preview };
             }
 
             if (Current.Kind == QBasicTokenKind.Identifier || Current.Kind == QBasicTokenKind.BuiltInFunction)
@@ -961,13 +980,28 @@ namespace stoves3.basInt.csharp.conversion
             MatchKind(QBasicTokenKind.RParen);
             MatchKind(QBasicTokenKind.Comma);
             string arrName = (!IsStatementBoundary && !CheckKeyword("ELSE")) ? Advance().UpperText : "SPRITE";
-            // Optional index like PICTURE(1)
+            // Optional array index expression like PICTURE(1) or Crab&((2000 * i) + (100 * ii))
+            BasExpr indexExpr = null;
             if (MatchKind(QBasicTokenKind.LParen))
             {
-                while (!IsStatementBoundary && Current.Kind != QBasicTokenKind.RParen) Advance();
-                MatchKind(QBasicTokenKind.RParen);
+                if (!IsStatementBoundary && Current.Kind != QBasicTokenKind.RParen)
+                {
+                    indexExpr = ParseExpression();
+                    // Consume any additional dimensions / balanced tokens before matching ')'
+                    int depth = 1;
+                    while (!IsStatementBoundary && depth > 0)
+                    {
+                        if (Current.Kind == QBasicTokenKind.LParen) { depth++; Advance(); }
+                        else if (Current.Kind == QBasicTokenKind.RParen) { depth--; Advance(); }
+                        else Advance();
+                    }
+                }
+                else
+                {
+                    MatchKind(QBasicTokenKind.RParen);
+                }
             }
-            return new GetGraphicsStmt { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, ArrayName = arrName, SourceLine = line, SourcePreview = preview };
+            return new GetGraphicsStmt { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, ArrayName = arrName, IndexExpr = indexExpr, SourceLine = line, SourcePreview = preview };
         }
 
         private BasStatement ParsePutStmt(int line, string preview)
@@ -987,17 +1021,31 @@ namespace stoves3.basInt.csharp.conversion
             MatchKind(QBasicTokenKind.RParen);
             MatchKind(QBasicTokenKind.Comma);
             string arrName = (!IsStatementBoundary && !CheckKeyword("ELSE")) ? Advance().UpperText : "SPRITE";
+            BasExpr indexExpr = null;
             if (MatchKind(QBasicTokenKind.LParen))
             {
-                while (!IsStatementBoundary && Current.Kind != QBasicTokenKind.RParen) Advance();
-                MatchKind(QBasicTokenKind.RParen);
+                if (!IsStatementBoundary && Current.Kind != QBasicTokenKind.RParen)
+                {
+                    indexExpr = ParseExpression();
+                    int depth = 1;
+                    while (!IsStatementBoundary && depth > 0)
+                    {
+                        if (Current.Kind == QBasicTokenKind.LParen) { depth++; Advance(); }
+                        else if (Current.Kind == QBasicTokenKind.RParen) { depth--; Advance(); }
+                        else Advance();
+                    }
+                }
+                else
+                {
+                    MatchKind(QBasicTokenKind.RParen);
+                }
             }
             string action = "XOR"; // QBasic default for PUT is XOR
             if (MatchKind(QBasicTokenKind.Comma) && !IsStatementBoundary && !CheckKeyword("ELSE"))
             {
                 action = Advance().UpperText;
             }
-            return new PutGraphicsStmt { X = x, Y = y, ArrayName = arrName, Action = action, SourceLine = line, SourcePreview = preview };
+            return new PutGraphicsStmt { X = x, Y = y, ArrayName = arrName, IndexExpr = indexExpr, Action = action, SourceLine = line, SourcePreview = preview };
         }
 
         private BasStatement ParsePaintStmt(int line, string preview)
@@ -1547,6 +1595,12 @@ namespace stoves3.basInt.csharp.conversion
 
             while (!IsAtEnd)
             {
+                if (_pendingNextCount > 0)
+                {
+                    _pendingNextCount--;
+                    break;
+                }
+
                 SkipEmptyLinesAndColons();
                 if (IsAtEnd || IsProcedureStart()) break;
 
@@ -1554,10 +1608,20 @@ namespace stoves3.basInt.csharp.conversion
                 if (CheckKeyword("NEXT"))
                 {
                     Advance();
+                    int closedCount = 1;
                     if (!IsStatementBoundary && Current.Kind == QBasicTokenKind.Identifier)
                     {
                         Advance();
-                        // Handle NEXT j, i (multi-var NEXT) cleanly by stopping at comma if present
+                        while (MatchKind(QBasicTokenKind.Comma))
+                        {
+                            closedCount++;
+                            if (!IsStatementBoundary && Current.Kind == QBasicTokenKind.Identifier)
+                                Advance();
+                        }
+                    }
+                    if (closedCount > 1)
+                    {
+                        _pendingNextCount += closedCount - 1;
                     }
                     break;
                 }
@@ -1747,10 +1811,21 @@ namespace stoves3.basInt.csharp.conversion
         private BasStatement ParseConstStmt(int line, string preview)
         {
             Advance(); // CONST
-            string name = Advance().UpperText;
-            if (Current.Text == "=") Advance();
-            var val = ParseExpression();
-            return new ConstStmt { Name = name, Value = val, SourceLine = line, SourcePreview = preview };
+            var defs = new List<(string Name, BasExpr Value)>();
+            while (!IsStatementBoundary && !CheckKeyword("ELSE"))
+            {
+                int b = _pos;
+                string name = Advance().UpperText;
+                if (Current.Text == "=") Advance();
+                var val = ParseExpression();
+                defs.Add((name, val));
+                if (!MatchKind(QBasicTokenKind.Comma)) break;
+                if (_pos == b) Advance();
+            }
+            var first = defs.Count > 0 ? defs[0] : ("CONST_VAL", new NumberLiteralExpr { Value = 0, RawText = "0" });
+            var stmt = new ConstStmt { Name = first.Name, Value = first.Value, SourceLine = line, SourcePreview = preview };
+            stmt.Definitions.AddRange(defs);
+            return stmt;
         }
 
         private BasStatement ParseExplicitCall(int line, string preview)

@@ -23,6 +23,11 @@
                 {
                     <span class="speaker-pill" title="Last PC Speaker tone">SPK @(Session.Speaker.LastTone.FrequencyHz.ToString("F0"))Hz</span>
                 }
+                <div class="crt-scale-group" role="group" aria-label="CRT Display Scale">
+                    <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => _crtScale = 1" title="1x compact CRT scale (320×240)">1x</button>
+                    <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => _crtScale = 2" title="2x standard CRT scale (580×435)">2x</button>
+                    <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => _crtScale = 3" title="3x large CRT scale (840×630)">3x</button>
+                </div>
             </div>
         </div>
 
@@ -35,9 +40,9 @@
                               || Session.IsWaitingForLineInput;
         }
 
-        <div class="crt-tube-frame">
+        <div class="crt-tube-frame crt-tube-scale-@_crtScale">
             <div id="qbasic-crt-screen"
-                 class="crt-screen @(Session.Screen.IsGraphicsMode ? "is-graphics-mode" : "is-text-mode") @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
+                 class="crt-screen crt-scale-@_crtScale @(Session.Screen.IsGraphicsMode ? "is-graphics-mode" : "is-text-mode") @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
                  style="background-color: @Session.Config.ActiveMonitor.BackgroundHex;"
                  tabindex="0"
                  @onclick="FocusScreenAsync"
@@ -133,6 +138,7 @@
     [Parameter] public ExecutionStatus Status { get; set; }
 
     private string _lineInputBox = string.Empty;
+    private int _crtScale = 2;
     private long _lastRenderedPixelVersion = -1;
     private int _lastRenderedScreenMode = -1;
     private MonitorProfileId _lastMonitorProfile;

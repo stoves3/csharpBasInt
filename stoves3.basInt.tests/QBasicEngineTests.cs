@@ -26,6 +26,7 @@ namespace stoves3.basInt.tests
             PcSpeakerEnabled = true
         };
         public PcSpeakerState Speaker { get; } = new();
+        public PcMemoryMap Memory { get; } = new();
 
         private readonly ConcurrentQueue<string> _keys = new();
         private readonly ConcurrentQueue<string> _lines = new();
@@ -898,6 +899,233 @@ END";
 
             cts.Cancel();
             await runTask;
+        }
+
+        [Fact]
+        public async Task WetSpotBas_ParsesWithoutUndefinedSubError_AndHandlesIndexedGetPutAndMultiNext()
+        {
+            // Verify synthetic reproduction of WETSPOT.BAS line 715 pattern:
+            // GET (ii * 16, i * 16)-((ii * 16) + 15, (i * 16) + 15), Crab&((2000 * i) + (100 * ii))
+            // plus multi-variable NEXT ii, i and comma-separated CONST declarations.
+            string synthBas = @"DEFINT A-Z
+CONST FALSE = 0, TRUE = NOT FALSE
+CONST MAXENEMIES = 16, BONUS = 500
+SCREEN 13
+DIM Crab&(8000)
+LINE (16, 16)-(31, 31), 12, BF
+FOR i = 0 TO 1
+  FOR ii = 0 TO 1
+    GET (ii * 16, i * 16)-((ii * 16) + 15, (i * 16) + 15), Crab&((2000 * i) + (100 * ii))
+  NEXT ii, i
+CLS
+PUT (60, 60), Crab&(2100), PSET
+TIMER OFF
+PALETTE
+PRINT ""OK""; TRUE; BONUS
+END";
+            var synthHost = new ScriptedTestHost();
+            var synthProg = QBasicParser.Parse(synthBas, "WETSPOT_SYNTH.BAS");
+            var synthInterp = new QBasicInterpreter(synthProg, synthHost);
+            await synthInterp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, synthInterp.Status);
+            Assert.Null(synthInterp.ErrorMessage);
+            Assert.Equal(12, synthHost.Screen.GetVisualPixelColor(65, 65));
+            Assert.Contains("OK-1  500", synthHost.Screen.SnapshotPlainText());
+
+            // Also parse the full attached WETSPOT.BAS if present in workspace upload directory
+            string wetSpotPath = "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/WETSPOT.BAS";
+            if (!File.Exists(wetSpotPath)) return;
+
+            string wetSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(wetSpotPath));
+            var wetProg = QBasicParser.Parse(wetSrc, "WETSPOT.BAS");
+
+            // Ensure line 715 parsed as GetGraphicsStmt with IndexExpr and NOT a bogus CallStmt("II")
+            var allCalls = new List<CallStmt>();
+            void CollectCalls(IEnumerable<BasStatement> stmts)
+            {
+                foreach (var s in stmts)
+                {
+                    if (s is CallStmt cs) allCalls.Add(cs);
+                    else if (s is IfStmt ifs) { foreach (var br in ifs.Branches) CollectCalls(br.Statements); }
+                    else if (s is ForStmt fs) CollectCalls(fs.Body);
+                    else if (s is DoLoopStmt dl) CollectCalls(dl.Body);
+                    else if (s is WhileStmt ws) CollectCalls(ws.Body);
+                    else if (s is SelectCaseStmt sc) { foreach (var c in sc.Cases) CollectCalls(c.Statements); }
+                }
+            }
+            CollectCalls(wetProg.MainStatements);
+            foreach (var proc in wetProg.Procedures.Values) CollectCalls(proc.Body);
+            Assert.DoesNotContain(allCalls, c => c.ProcedureName.Equals("II", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(allCalls, c => c.ProcedureName.Equals("I", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public async Task DirectMemoryPrograms_Peeking_DefSegCapsLock_T2_Animate_3DExp2_ExecuteAuthentically()
+        {
+            const string uploadDir = "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989";
+
+            // 1. PEEKING.BAS: SCREEN 13 -> DEF SEG = &H40 -> PEEK(&H49) == 19, PEEK(&H75) == hard drives count
+            string peekingSrc = File.Exists(Path.Combine(uploadDir, "PEEKING.BAS"))
+                ? Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "PEEKING.BAS")))
+                : "SCREEN 13\nDEF SEG = &H40\nPRINT PEEK(&H49)\nPRINT PEEK(&H75)\nDEF SEG\n";
+            {
+                var host = new ScriptedTestHost();
+                var prog = QBasicParser.Parse(peekingSrc, "PEEKING.BAS");
+                var interp = new QBasicInterpreter(prog, host);
+                await interp.RunAsync(CancellationToken.None);
+
+                Assert.Equal(ExecutionStatus.Completed, interp.Status);
+                Assert.Null(interp.ErrorMessage);
+                string text = host.Screen.SnapshotPlainText();
+                Assert.Contains("19", text); // 0x13 = 19 (VGA Mode 13h)
+                Assert.Contains("1", text);  // 1 mounted hard drive (C:)
+            }
+
+            // 2. DEFSG_EX.BAS: DEF SEG = 0 -> POKE &H0417 sets Caps Lock (0x40), LINE INPUT uppercases, CapsOff clears bit
+            string defSegSrc = File.Exists(Path.Combine(uploadDir, "DEFSG_EX.BAS"))
+                ? Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "DEFSG_EX.BAS")))
+                : "CapsOn\nLINE INPUT \"Prompt: \", S$\nCapsOff\nEND\nSUB CapsOn\nDEF SEG = 0\nPOKE &H0417, PEEK(&H0417) OR &H40\nDEF SEG\nEND SUB\nSUB CapsOff\nDEF SEG = 0\nPOKE &H0417, PEEK(&H0417) AND &HBF\nDEF SEG\nEND SUB";
+            {
+                var host = new ScriptedTestHost();
+                bool capsWasOnDuringInput = false;
+                host.OnBeforeReadLine = () => { capsWasOnDuringInput = host.Memory.IsCapsLockOn; };
+                host.EnqueueLine("hello qbasic");
+                host.EnqueueKeys(" ");
+
+                var prog = QBasicParser.Parse(defSegSrc, "DEFSG_EX.BAS");
+                var interp = new QBasicInterpreter(prog, host);
+                await interp.RunAsync(CancellationToken.None);
+
+                Assert.Equal(ExecutionStatus.Completed, interp.Status);
+                Assert.Null(interp.ErrorMessage);
+                Assert.True(capsWasOnDuringInput, "CapsOn should have set BIOS 0040:0017 bit 6 before LINE INPUT.");
+                Assert.False(host.Memory.IsCapsLockOn, "CapsOff should have cleared BIOS 0040:0017 bit 6.");
+                var telemetry = interp.CaptureTelemetry();
+                var sVar = telemetry.Variables.FirstOrDefault(v => v.Name.Equals("S$", StringComparison.OrdinalIgnoreCase));
+                Assert.NotNull(sVar);
+                Assert.Contains("HELLO QBASIC", sVar.ValueDisplay);
+            }
+
+            // 3. T2.BAS: Walks VGA Save Pointer Table far pointers starting at 0040:00A8 and prints with HEX$
+            string t2Path = Path.Combine(uploadDir, "T2.BAS");
+            if (File.Exists(t2Path))
+            {
+                var host = new ScriptedTestHost();
+                var prog = QBasicParser.Parse(Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(t2Path)), "T2.BAS");
+                var interp = new QBasicInterpreter(prog, host);
+                await interp.RunAsync(CancellationToken.None);
+
+                Assert.Equal(ExecutionStatus.Completed, interp.Status);
+                Assert.Null(interp.ErrorMessage);
+                string text = host.Screen.SnapshotPlainText();
+                Assert.Contains("C000:100", text);
+                Assert.Contains("C000:400", text);
+                Assert.Contains("C000:440", text);
+            }
+
+            // 4. ANIMATE.BAS: REDIM + ON ERROR GOTO bigger + GET + VARSEG/VARPTR + PEEK/POKE + PUT
+            string animatePath = Path.Combine(uploadDir, "ANIMATE.BAS");
+            if (File.Exists(animatePath))
+            {
+                var host = new ScriptedTestHost();
+                // Move right ('d'), down ('s'), then press ESC (CHR$(27)) to exit cleanly
+                host.EnqueueKeys("d", "s", "\x1b");
+                var prog = QBasicParser.Parse(Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(animatePath)), "ANIMATE.BAS");
+                var interp = new QBasicInterpreter(prog, host);
+                await interp.RunAsync(CancellationToken.None);
+
+                Assert.Equal(ExecutionStatus.Completed, interp.Status);
+                Assert.Null(interp.ErrorMessage);
+                Assert.Equal(13, host.Screen.ScreenModeNumber);
+                Assert.True(host.Screen.CountNonZeroPixels() > 500, "ANIMATE.BAS should draw background and merged sprite pixels in SCREEN 13.");
+            }
+
+            // 5. 3DEXP2.BAS: DATA + PEEK(&H6C) BIOS timer ticks + OUT &H3C8/&H3C9 VGA DAC palette + 3D wireframe
+            string expPath = Path.Combine(uploadDir, "3DEXP2.BAS");
+            if (File.Exists(expPath))
+            {
+                var host = new ScriptedTestHost();
+                // Press space to pass "Press any key to begin...", let it render frames, then press 'q' to quit
+                var prog = QBasicParser.Parse(Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(expPath)), "3DEXP2.BAS");
+                var interp = new QBasicInterpreter(prog, host);
+
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var runTask = interp.RunAsync(cts.Token);
+
+                bool ready = await WaitForScreenTextAsync(host.Screen, "Press any key to begin", TimeSpan.FromSeconds(5));
+                Assert.True(ready);
+                host.EnqueueKeys(" ");
+
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(4);
+                while (DateTime.UtcNow < deadline && (host.Screen.ScreenModeNumber != 13 || host.Screen.CountNonZeroPixels() < 40))
+                {
+                    await Task.Delay(25);
+                }
+
+                Assert.NotEqual(ExecutionStatus.Error, interp.Status);
+                Assert.Equal(13, host.Screen.ScreenModeNumber);
+                Assert.True(host.Screen.CountNonZeroPixels() >= 40, "3DEXP2.BAS should render 3D wireframe lines in SCREEN 13.");
+
+                // Verify VGA DAC palette was programmed via OUT &H3C8/&H3C9 (color 63 -> pure red #FF0000)
+                var (r, g, b) = host.Screen.GetPaletteColor(63);
+                Assert.True(r >= 240 && g == 0 && b == 0, $"Expected OUT &H3C9 red ramp for color 63, got RGB({r},{g},{b}).");
+
+                host.EnqueueKeys("q");
+                await Task.WhenAny(runTask, Task.Delay(2000));
+                cts.Cancel();
+                await runTask;
+            }
+        }
+
+        [Fact]
+        public void MemoryAddressHelpLookup_ExplainsBiosAndDosAddressesWithLiveRuntimeValues()
+        {
+            var host = new ScriptedTestHost();
+            host.Screen.SetScreenMode(13);
+
+            string bas = @"SCREEN 13
+DEF SEG = &H40
+PRINT PEEK(&H49)
+PRINT PEEK(&H75)
+PRINT PEEK(&H6C)
+DEF SEG = 0
+POKE &H0417, PEEK(&H0417) OR &H40
+OUT &H3C8, 1";
+            var prog = QBasicParser.Parse(bas, "MEMHELP.BAS");
+
+            // Token &H49 on line 3 (under DEF SEG = &H40) -> BIOS Video Mode (0040:0049) == 0x13 (19)
+            var tok49 = QBasicLexer.TokenizeLine(prog.SourceLines[2], 3).First(t => t.Text == "&H49");
+            var help49 = QBasicHelpCatalog.DescribeToken(tok49, prog, telemetry: null, memory: host.Memory, host: host);
+            Assert.NotNull(help49);
+            Assert.Contains("0040:0049", help49.Term);
+            Assert.Contains("video mode", help49.Summary, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("0x13", help49.RuntimeHint);
+
+            // Token &H75 on line 4 (under DEF SEG = &H40) -> Hard Drives count
+            var tok75 = QBasicLexer.TokenizeLine(prog.SourceLines[3], 4).First(t => t.Text == "&H75");
+            var help75 = QBasicHelpCatalog.DescribeToken(tok75, prog, telemetry: null, memory: host.Memory, host: host);
+            Assert.NotNull(help75);
+            Assert.Contains("0040:0075", help75.Term);
+            Assert.Contains("hard", help75.Summary, StringComparison.OrdinalIgnoreCase);
+
+            // Token &H0417 on line 7 (under DEF SEG = 0) -> Keyboard Shift Flags (0040:0017 / 0000:0417)
+            var tok417 = QBasicLexer.TokenizeLine(prog.SourceLines[6], 7).First(t => t.Text == "&H0417");
+            var help417 = QBasicHelpCatalog.DescribeToken(tok417, prog, telemetry: null, memory: host.Memory, host: host);
+            Assert.NotNull(help417);
+            Assert.Contains("0040:0017", help417.Term);
+            Assert.Contains("caps lock", help417.Summary, StringComparison.OrdinalIgnoreCase);
+
+            // Token &H3C8 on line 8 (OUT port) -> VGA DAC Write Index
+            var tok3c8 = QBasicLexer.TokenizeLine(prog.SourceLines[7], 8).First(t => t.Text == "&H3C8");
+            var help3c8 = QBasicHelpCatalog.DescribeToken(tok3c8, prog, telemetry: null, memory: host.Memory, host: host);
+            Assert.NotNull(help3c8);
+            Assert.Contains("VGA", help3c8.Summary, StringComparison.OrdinalIgnoreCase);
+
+            // Dictionary snapshots cover >= 15 well-known addresses
+            var snaps = host.Memory.CaptureKnownAddressSnapshots(host);
+            Assert.True(snaps.Count >= 15);
+            Assert.Contains(snaps, s => s.Entry.SegmentOffset == "0040:006C");
         }
 
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)

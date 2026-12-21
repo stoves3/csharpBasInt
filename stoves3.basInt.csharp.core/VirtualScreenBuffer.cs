@@ -318,6 +318,64 @@ namespace stoves3.basInt.csharp.core
             Changed?.Invoke();
         }
 
+        public void ResetDefaultPalette()
+        {
+            lock (_lock)
+            {
+                InitDefaultPalette();
+                PixelVersion++;
+                Version++;
+            }
+            Changed?.Invoke();
+        }
+
+        /// <summary>Reads a byte from simulated B800:0000 text VRAM (even offset = CP437 char, odd = attribute).</summary>
+        public byte ReadTextMemoryByte(int offset)
+        {
+            lock (_lock)
+            {
+                if (offset < 0 || Columns <= 0 || Rows <= 0) return 0;
+                int cellIndex = offset / 2;
+                int r = cellIndex / Columns;
+                int c = cellIndex % Columns;
+                if (r < 0 || r >= Rows || c < 0 || c >= Columns) return 0;
+                var cell = ActiveCells[r, c];
+                if ((offset & 1) == 0)
+                    return (byte)Cp437.UnicodeToCp437Byte(cell.Character);
+                return (byte)((cell.Blink ? 0x80 : 0) | ((cell.Background & 0x07) << 4) | (cell.Foreground & 0x0F));
+            }
+        }
+
+        /// <summary>Writes a byte into simulated B800:0000 text VRAM (even offset = CP437 char, odd = attribute).</summary>
+        public void WriteTextMemoryByte(int offset, byte value)
+        {
+            bool notify = false;
+            lock (_lock)
+            {
+                if (offset < 0 || Columns <= 0 || Rows <= 0) return;
+                int cellIndex = offset / 2;
+                int r = cellIndex / Columns;
+                int c = cellIndex % Columns;
+                if (r < 0 || r >= Rows || c < 0 || c >= Columns) return;
+                var cell = ActiveCells[r, c];
+                if ((offset & 1) == 0)
+                {
+                    cell.Character = Cp437.ByteToUnicode(value);
+                }
+                else
+                {
+                    cell.Foreground = value & 0x0F;
+                    cell.Background = (value >> 4) & 0x07;
+                    cell.Blink = (value & 0x80) != 0;
+                }
+                ActiveCells[r, c] = cell;
+                _pageDirty[ActivePage] = true;
+                Version++;
+                notify = ActivePage == VisualPage;
+            }
+            if (notify) Changed?.Invoke();
+        }
+
         public void SetScreenMode(int mode, int colorSwitch = 0, int activePage = 0, int visualPage = 0, bool forceReset = false)
         {
             bool notify = false;

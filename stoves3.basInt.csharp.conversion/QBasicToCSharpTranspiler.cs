@@ -269,7 +269,15 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case ConstStmt c:
-                    EmitLine($"var {SanitizeVar(c.Name)} = {EmitExpr(c.Value)};", line);
+                    if (c.Definitions.Count > 0)
+                    {
+                        foreach (var (cName, cVal) in c.Definitions)
+                            EmitLine($"var {SanitizeVar(cName)} = {EmitExpr(cVal)};", line);
+                    }
+                    else
+                    {
+                        EmitLine($"var {SanitizeVar(c.Name)} = {EmitExpr(c.Value)};", line);
+                    }
                     break;
 
                 case AssignStmt a:
@@ -531,6 +539,14 @@ namespace stoves3.basInt.csharp.conversion
 
                 case BloadStmt bl:
                     EmitLine($"BLOAD({EmitExpr(bl.FileName)}, {(bl.OffsetExpr != null ? EmitExpr(bl.OffsetExpr) : "0")});", line);
+                    break;
+
+                case PokeStmt pk:
+                    EmitLine($"POKE({EmitExpr(pk.AddressExpr)}, {EmitExpr(pk.ValueExpr)});", line);
+                    break;
+
+                case OutStmt oStmt:
+                    EmitLine($"OUT({EmitExpr(oStmt.PortExpr)}, {EmitExpr(oStmt.ValueExpr)});", line);
                     break;
 
                 case ReadStmt r:

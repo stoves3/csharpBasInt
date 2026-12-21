@@ -111,6 +111,7 @@ namespace stoves3.basInt.csharp.conversion
     {
         public string Name { get; init; }
         public BasExpr Value { get; init; }
+        public List<(string Name, BasExpr Value)> Definitions { get; } = new List<(string Name, BasExpr Value)>();
     }
 
     public class AssignStmt : BasStatement
@@ -372,6 +373,7 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr X2 { get; init; }
         public BasExpr Y2 { get; init; }
         public string ArrayName { get; init; }
+        public BasExpr IndexExpr { get; init; }
     }
 
     public class PutGraphicsStmt : BasStatement
@@ -379,6 +381,7 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr X { get; init; }
         public BasExpr Y { get; init; }
         public string ArrayName { get; init; }
+        public BasExpr IndexExpr { get; init; }
         public string Action { get; init; } // XOR, PSET, PRESET, AND, OR
     }
 
@@ -403,6 +406,12 @@ namespace stoves3.basInt.csharp.conversion
     public class PokeStmt : BasStatement
     {
         public BasExpr AddressExpr { get; init; }
+        public BasExpr ValueExpr { get; init; }
+    }
+
+    public class OutStmt : BasStatement
+    {
+        public BasExpr PortExpr { get; init; }
         public BasExpr ValueExpr { get; init; }
     }
 

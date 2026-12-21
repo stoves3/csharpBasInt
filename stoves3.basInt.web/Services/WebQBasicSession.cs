@@ -60,6 +60,7 @@ namespace stoves3.basInt.web.Services
         public VirtualFileSystem FileSystem { get; } = new();
         public SystemConfig Config { get; } = new();
         public PcSpeakerState Speaker { get; } = new();
+        public PcMemoryMap Memory { get; } = new();
 
         public List<ConvertedProgramEntry> ProgramCatalog { get; } = new();
         public ConvertedProgramEntry ActiveCatalogEntry { get; private set; }
@@ -190,6 +191,41 @@ namespace stoves3.basInt.web.Services
 
             RegisterOrUpdateCatalogEntry(entry);
             ActivateCatalogEntry(entry, mountToDrive: false);
+        }
+
+        /// <summary>
+        /// Applies user edits to the active .BAS source (e.g. edited literal strings in the BAS code viewer),
+        /// re-parses the AST, re-transpiles to .NET C#, updates the active catalog entry and virtual disk file,
+        /// and prepares a fresh interpreter ready to run.
+        /// </summary>
+        public void ApplyEditedSourceAndRetranspile(string updatedSourceText)
+        {
+            if (ActiveCatalogEntry == null || updatedSourceText == null) return;
+            StopExecution();
+
+            string fileName = ActiveCatalogEntry.FileName;
+            var parsed = QBasicParser.Parse(updatedSourceText, fileName);
+            var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
+
+            var updatedEntry = new ConvertedProgramEntry
+            {
+                Id = ActiveCatalogEntry.Id,
+                FileName = fileName,
+                Title = ActiveCatalogEntry.Title.Contains("(Edited)") ? ActiveCatalogEntry.Title : $"{ActiveCatalogEntry.Title} (Edited)",
+                SourceOrigin = ActiveCatalogEntry.SourceOrigin,
+                DosPath = ActiveCatalogEntry.DosPath,
+                SourceCode = updatedSourceText,
+                Program = parsed,
+                Transpiled = transpiled
+            };
+
+            RegisterOrUpdateCatalogEntry(updatedEntry);
+            if (!string.IsNullOrEmpty(updatedEntry.DosPath))
+            {
+                FileSystem.WriteTextFile(updatedEntry.DosPath, updatedSourceText, "Program");
+            }
+            ActivateCatalogEntry(updatedEntry, mountToDrive: false);
+            LogEvent($"Re-transpiled {fileName} ({parsed.SourceLines.Length} BAS -> {transpiled.CSharpLines.Length} C# lines).");
         }
 
         /// <summary>
@@ -406,8 +442,9 @@ namespace stoves3.basInt.web.Services
                     }
                     if (key.Length == 1 && !char.IsControl(key[0]))
                     {
-                        _currentInputLine.Append(key);
-                        Screen.WriteText(key, appendNewLine: false);
+                        string effective = Memory.IsCapsLockOn ? key.ToUpperInvariant() : key;
+                        _currentInputLine.Append(effective);
+                        Screen.WriteText(effective, appendNewLine: false);
                         NotifyChanged();
                     }
                     return;
@@ -532,21 +569,24 @@ namespace stoves3.basInt.web.Services
 
         public void SubmitLineInput(string line)
         {
+            string effectiveLine = Memory.IsCapsLockOn && !string.IsNullOrEmpty(line)
+                ? line.ToUpperInvariant()
+                : (line ?? string.Empty);
             lock (_inputLock)
             {
                 if (_pendingLineTcs != null)
                 {
-                    Screen.WriteText(line ?? string.Empty, appendNewLine: true);
+                    Screen.WriteText(effectiveLine, appendNewLine: true);
                     _currentInputLine.Clear();
                     var tcs = _pendingLineTcs;
                     _pendingLineTcs = null;
-                    tcs.TrySetResult(line ?? string.Empty);
+                    tcs.TrySetResult(effectiveLine);
                     NotifyChanged();
                     return;
                 }
             }
 
-            foreach (char ch in line ?? string.Empty)
+            foreach (char ch in effectiveLine)
             {
                 _keyQueue.Enqueue(ch.ToString());
             }

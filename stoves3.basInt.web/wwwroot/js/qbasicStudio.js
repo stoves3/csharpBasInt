@@ -103,5 +103,48 @@ window.qbasicStudio = {
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+    },
+
+    initSplitter: function (handleId, containerId, cssVarName, minPct, maxPct, defaultPct) {
+        const handle = document.getElementById(handleId);
+        const container = document.getElementById(containerId);
+        if (!handle || !container || handle.dataset.qbSplitterBound === '1') return;
+        handle.dataset.qbSplitterBound = '1';
+
+        let dragging = false;
+
+        handle.addEventListener('pointerdown', function (e) {
+            dragging = true;
+            handle.setPointerCapture(e.pointerId);
+            handle.classList.add('is-dragging');
+            document.body.style.userSelect = 'none';
+            document.body.style.cursor = 'col-resize';
+            e.preventDefault();
+        });
+
+        handle.addEventListener('pointermove', function (e) {
+            if (!dragging) return;
+            const rect = container.getBoundingClientRect();
+            if (rect.width <= 0) return;
+            const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
+            const clamped = Math.max(minPct || 25, Math.min(maxPct || 75, rawPct));
+            container.style.setProperty(cssVarName, clamped.toFixed(2) + '%');
+        });
+
+        const endDrag = function (e) {
+            if (!dragging) return;
+            dragging = false;
+            try { handle.releasePointerCapture(e.pointerId); } catch (_) { }
+            handle.classList.remove('is-dragging');
+            document.body.style.userSelect = '';
+            document.body.style.cursor = '';
+        };
+
+        handle.addEventListener('pointerup', endDrag);
+        handle.addEventListener('pointercancel', endDrag);
+
+        handle.addEventListener('dblclick', function () {
+            container.style.setProperty(cssVarName, (defaultPct || 50) + '%');
+        });
     }
 };

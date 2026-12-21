@@ -443,7 +443,12 @@ namespace stoves3.basInt.csharp.conversion
             },
             ["VARSEG"] = new QBasicHelpEntry { Term = "VARSEG", Category = "Memory Function", Syntax = "seg = VARSEG(variable)", Summary = "Returns the memory segment address of a variable or array element, paired with DEF SEG for BSAVE/BLOAD.", DotNetMapping = "Returns the array's virtual segment handle inside QBasicInterpreter.", Example = "DEF SEG = VARSEG(PICTURE(1))" },
             ["VARPTR"] = new QBasicHelpEntry { Term = "VARPTR", Category = "Memory Function", Syntax = "off = VARPTR(variable)", Summary = "Returns the byte offset of a variable or array element within its memory segment.", DotNetMapping = "Returns the byte offset within the virtual array buffer.", Example = "BLOAD file$, VARPTR(tile(1))" },
-            ["PEEK"] = new QBasicHelpEntry { Term = "PEEK", Category = "Memory Function", Syntax = "b = PEEK(offset)", Summary = "Reads a single byte from the current DEF SEG memory segment (e.g. DEF SEG = 0 : PEEK(&H417) checks Shift/Ctrl/Alt keys in the BIOS Data Area).", DotNetMapping = "Reads live BIOS keyboard modifier flags (0x0417) or virtual memory.", Example = "IF (PEEK(&H417) AND 8) = 8 THEN getColor" },
+            ["PEEK"] = new QBasicHelpEntry { Term = "PEEK", Category = "Memory Function", Syntax = "b = PEEK(offset)", Summary = "Reads a single byte from the active DEF SEG memory segment (20-bit real-mode address seg*16 + off, or an array's VARSEG buffer). Commonly used to inspect BIOS Data Area values like video mode (&H49), hard drives (&H75), timer ticks (&H6C), and keyboard flags (&H0417).", DotNetMapping = "Reads live PcMemoryMap real-mode RAM/BIOS/VRAM or array byte buffers inside QBasicInterpreter.", Example = "DEF SEG = &H40 : PRINT PEEK(&H49)" },
+            ["POKE"] = new QBasicHelpEntry { Term = "POKE", Category = "Direct Memory Write", Syntax = "POKE offset, byteValue", Summary = "Writes a single byte (0–255) directly to offset in the active DEF SEG memory segment—used to toggle BIOS Caps Lock (&H0417), write directly to VGA/text VRAM (&HA000/&HB800), or manipulate sprite arrays via VARSEG/VARPTR.", DotNetMapping = "Writes to PcMemoryMap real-mode RAM/BIOS/VRAM or directly mutates the target array's raw byte buffer.", Example = "DEF SEG = 0 : POKE &H0417, PEEK(&H0417) OR &H40" },
+            ["OUT"] = new QBasicHelpEntry { Term = "OUT", Category = "Hardware I/O Port", Syntax = "OUT port, byteValue", Summary = "Sends a byte directly to an x86 hardware I/O port—commonly used to program VGA DAC palette colors via ports &H3C8 (index) and &H3C9 (R, G, B 0–63).", DotNetMapping = "Handled by PcMemoryMap.HandleOutPort() to update the live VirtualScreenBuffer VGA palette.", Example = "OUT &H3C8, c : OUT &H3C9, r : OUT &H3C9, g : OUT &H3C9, b" },
+            ["WAIT"] = new QBasicHelpEntry { Term = "WAIT", Category = "Hardware I/O Port", Syntax = "WAIT port, andMask [, xorMask]", Summary = "Pauses execution until an x86 hardware port matches the bitmask—classically WAIT &H3DA, 8 to synchronize graphics drawing with VGA vertical retrace (VSync).", DotNetMapping = "Acknowledged cleanly as a VSync synchronization point during frame rendering.", Example = "WAIT &H3DA, 8" },
+            ["REDIM"] = new QBasicHelpEntry { Term = "REDIM", Category = "Memory & Arrays", Syntax = "REDIM [SHARED] array(bounds) [AS type]", Summary = "Dynamically allocates or resizes an array at runtime (often paired with ON ERROR GOTO to auto-size GET sprite buffers as in ANIMATE.BAS).", DotNetMapping = "Reallocates ArrayStorage bounds and binary sprite buffer inside QBasicInterpreter.", Example = "REDIM cir(sizer)" },
+            ["HEX$"] = new QBasicHelpEntry { Term = "HEX$", Category = "Conversion Function", Syntax = "h$ = HEX$(number)", Summary = "Converts an integer into an uppercase hexadecimal string (useful for displaying segment:offset memory addresses and raw byte dumps).", DotNetMapping = "Maps to long.ToString(\"X\") via HEX_STR().", Example = "PRINT HEX$(segment); \":\"; HEX$(offset)" },
             ["RUN"] = new QBasicHelpEntry { Term = "RUN", Category = "Program Chaining", Syntax = "RUN [filename$]", Summary = "Clears variables and immediately loads and runs another .BAS program (used by multi-module suites like LAUNCHER.BAS -> PIXPAINT.BAS / RUNRPG.BAS).", DotNetMapping = "Resolves the target .BAS from VirtualFileSystem or ProgramCatalog and seamlessly chains execution.", Example = "RUN \"pixpaint.bas\"" },
             ["SHELL"] = new QBasicHelpEntry { Term = "SHELL", Category = "MS-DOS Command", Syntax = "SHELL [command$]", Summary = "Executes an MS-DOS command such as listing sprite files (DIR /B *.SQR > flist.tmp) or deleting temporary files (ERASE flist.tmp).", DotNetMapping = "Emulated safely in-memory against VirtualFileSystem (DIR /B >, ERASE/DEL, COPY).", Example = "SHELL \"dir/b *.sqr > flist.tmp\"" },
             ["ON"] = new QBasicHelpEntry { Term = "ON ERROR GOTO", Category = "Error Handling", Syntax = "ON ERROR GOTO label | 0", Summary = "Installs a runtime error trap label (or disables trapping with 0) so missing files or I/O errors can be handled cleanly with RESUME.", DotNetMapping = "Installs an error jump label on QBasicInterpreter supporting ERR, ERL, and RESUME.", Example = "ON ERROR GOTO errorhandler" },
@@ -452,10 +457,15 @@ namespace stoves3.basInt.csharp.conversion
 
         /// <summary>
         /// Resolves contextual QBasic documentation and .NET interpretation info for ANY token
-        /// hovered or clicked in the BAS source code viewer — including variables, labels, SUB calls,
-        /// string/CP437 literals, numbers, and keywords.
+        /// hovered or clicked in the BAS source code viewer — including BIOS/MS-DOS memory addresses,
+        /// variables, labels, SUB calls, string/CP437 literals, numbers, and keywords.
         /// </summary>
-        public static QBasicHelpEntry DescribeToken(QBasicToken token, QBasicProgram program, MachineTelemetrySnapshot telemetry = null)
+        public static QBasicHelpEntry DescribeToken(
+            QBasicToken token,
+            QBasicProgram program,
+            MachineTelemetrySnapshot telemetry = null,
+            PcMemoryMap memory = null,
+            IQBasicHost host = null)
         {
             if (token == null) return null;
 
@@ -490,13 +500,20 @@ namespace stoves3.basInt.csharp.conversion
                         ? "Contains IBM PC Code Page 437 extended characters (box-drawing lines, shading blocks, arrows) rendered natively by DOS VGA ROM fonts."
                         : "Fixed text string literal stored in the program's constant pool.",
                     DotNetMapping = "Decoded via Cp437.ToDisplayUnicode() and emitted as a C# string literal.",
-                    Example = "PRINT \"HELLO, KNIGHT!\""
+                    Example = "PRINT \"HELLO, KNIGHT!\"",
+                    RuntimeHint = "Click this string literal to edit its text inline, then click Re-Transpile when ready."
                 };
             }
 
-            // Numeric literal
+            // Numeric literal — check if it represents a BIOS / MS-DOS / VGA memory address or I/O port!
             if (token.Kind == QBasicTokenKind.Number)
             {
+                if (TryParseIntToken(token.Text, out int numVal))
+                {
+                    var memHelp = TryDescribeMemoryAddress(token, numVal, program, memory, host);
+                    if (memHelp != null) return memHelp;
+                }
+
                 return new QBasicHelpEntry
                 {
                     Term = $"Numeric Constant ({token.Text})",
@@ -586,6 +603,148 @@ namespace stoves3.basInt.csharp.conversion
                 DotNetMapping = "Parsed into the QBasic AST and lowered to C#.",
                 Example = ""
             };
+        }
+
+        private static bool TryParseIntToken(string raw, out int value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim().TrimEnd('%', '&', '!', '#');
+            if (s.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
+            {
+                return int.TryParse(s.Substring(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out value);
+            }
+            if (s.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
+            {
+                try { value = Convert.ToInt32(s.Substring(2), 8); return true; } catch { return false; }
+            }
+            return int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        private static QBasicHelpEntry TryDescribeMemoryAddress(
+            QBasicToken token,
+            int numVal,
+            QBasicProgram program,
+            PcMemoryMap memory,
+            IQBasicHost host)
+        {
+            bool isHex = token.Text.StartsWith("&H", StringComparison.OrdinalIgnoreCase);
+            string lineText = (program?.SourceLines != null && token.Line >= 1 && token.Line <= program.SourceLines.Length)
+                ? program.SourceLines[token.Line - 1]
+                : string.Empty;
+            string upperLine = lineText.ToUpperInvariant();
+
+            bool isMemoryContext = isHex
+                || upperLine.Contains("DEF SEG")
+                || upperLine.Contains("PEEK")
+                || upperLine.Contains("POKE")
+                || upperLine.Contains("OUT ")
+                || upperLine.Contains("WAIT ")
+                || upperLine.Contains("SEGMENT")
+                || upperLine.Contains("OFFSET");
+
+            if (!isMemoryContext) return null;
+
+            // Special case: &H40 on DEF SEG = &H40 or segment = &H40 => BIOS Data Area segment!
+            if (numVal == 0x0040 && (upperLine.Contains("DEF SEG") || upperLine.Contains("SEGMENT")))
+            {
+                return new QBasicHelpEntry
+                {
+                    Term = "Segment 0040h — BIOS Data Area (BDA)",
+                    Category = "BIOS Memory Segment",
+                    Syntax = $"{token.Text} (Physical 0x00400–0x004FF)",
+                    Summary = "Standard IBM PC BIOS Data Area segment (identical to 0000:0400h). Holds live hardware & system state: video mode (&H49), timer ticks (&H6C), hard drive count (&H75), keyboard flags (&H17), and VGA Save Table pointer (&HA8).",
+                    DotNetMapping = "Mapped by PcMemoryMap to live virtual BIOS Data Area registers.",
+                    Example = "DEF SEG = &H40 : PRINT PEEK(&H49), PEEK(&H75)",
+                    RuntimeHint = "See the BIOS & MS-DOS Memory Address Dictionary in Memory & Variables for live values."
+                };
+            }
+
+            // Scan preceding lines (up to 40 lines back) for active DEF SEG = <segment>
+            int? activeSeg = InferActiveSegmentBeforeLine(program, token.Line);
+
+            // Only treat small non-hex integers as addresses if we're actually inside PEEK/POKE/OUT/WAIT/DEF SEG
+            if (!isHex && !(upperLine.Contains("PEEK") || upperLine.Contains("POKE") || upperLine.Contains("DEF SEG") || upperLine.Contains("OUT ") || upperLine.Contains("WAIT ")))
+                return null;
+
+            var entry = PcMemoryMap.LookupKnownAddress(numVal, activeSeg);
+            if (entry == null)
+            {
+                // Still give helpful hex / real-mode address info for other hex literals in memory statements
+                if (isHex && (upperLine.Contains("PEEK") || upperLine.Contains("POKE") || upperLine.Contains("DEF SEG")))
+                {
+                    int seg = activeSeg ?? 0x5000;
+                    int phys = PcMemoryMap.ToPhysicalAddress(seg, numVal);
+                    byte? liveByte = memory?.ReadByte(seg, numVal, host);
+                    return new QBasicHelpEntry
+                    {
+                        Term = $"Memory Address {token.Text} (Seg {seg:X4}h)",
+                        Category = "Real-Mode Memory Address",
+                        Syntax = $"{seg:X4}:{numVal & 0xFFFF:X4} (Physical 0x{phys:X5}, Decimal {numVal})",
+                        Summary = $"Hexadecimal memory offset/value {token.Text} evaluated in 20-bit real-mode addressing (segment * 16 + offset).",
+                        DotNetMapping = "Resolved by PcMemoryMap.ReadByte / WriteByte (or VARSEG array buffer).",
+                        Example = $"DEF SEG = &H{seg:X} : PRINT PEEK({token.Text})",
+                        RuntimeHint = liveByte.HasValue ? $"Live Byte at {seg:X4}:{numVal & 0xFFFF:X4} = 0x{liveByte.Value:X2} ({liveByte.Value})" : null
+                    };
+                }
+                return null;
+            }
+
+            string runtimeHint = null;
+            if (memory != null)
+            {
+                var snap = memory.CaptureSingleSnapshot(entry, host);
+                if (snap != null)
+                {
+                    runtimeHint = $"Live Runtime Value: {snap.LiveHex} — {snap.LiveDecoded}";
+                }
+            }
+
+            return new QBasicHelpEntry
+            {
+                Term = $"{entry.SegmentOffset} — {entry.Name}",
+                Category = entry.Category,
+                Syntax = entry.IsIoPort
+                    ? $"{token.Text} (x86 I/O Port 0x{entry.Offset:X3})"
+                    : $"{token.Text} ({entry.SegmentOffset}, Physical 0x{entry.PhysicalAddress:X5})",
+                Summary = entry.Summary,
+                DotNetMapping = "Simulated live in PcMemoryMap for QBasic DEF SEG / PEEK / POKE / OUT operations.",
+                Example = entry.QBasicExample,
+                RuntimeHint = runtimeHint
+            };
+        }
+
+        private static int? InferActiveSegmentBeforeLine(QBasicProgram program, int lineNumber)
+        {
+            if (program?.SourceLines == null || lineNumber <= 0) return null;
+            int start = Math.Min(lineNumber, program.SourceLines.Length);
+            int minLine = Math.Max(1, start - 40);
+            for (int l = start; l >= minLine; l--)
+            {
+                string text = program.SourceLines[l - 1];
+                int idx = text.IndexOf("DEF SEG", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    string after = text.Substring(idx + 7).Trim();
+                    int eq = after.IndexOf('=');
+                    if (eq < 0) return 0x5000; // bare DEF SEG resets to DGROUP
+                    string rhs = after.Substring(eq + 1).Trim();
+                    int sep = rhs.IndexOfAny(new[] { ':', '\'', ' ', '\t' });
+                    if (sep > 0) rhs = rhs.Substring(0, sep);
+                    if (TryParseIntToken(rhs, out int segVal)) return segVal;
+                    return null;
+                }
+                // Also detect `segment = &H40` style variable assignment (e.g. T2.BAS)
+                int segEq = text.IndexOf("segment", StringComparison.OrdinalIgnoreCase);
+                if (segEq >= 0 && text.IndexOf('=', segEq) > segEq)
+                {
+                    string rhs = text.Substring(text.IndexOf('=', segEq) + 1).Trim();
+                    int sep = rhs.IndexOfAny(new[] { ':', '\'', ' ', '\t' });
+                    if (sep > 0) rhs = rhs.Substring(0, sep);
+                    if (TryParseIntToken(rhs, out int segVal)) return segVal;
+                }
+            }
+            return null;
         }
     }
 }

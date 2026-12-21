@@ -14,6 +14,7 @@ namespace stoves3.basInt.csharp.core
         VirtualFileSystem FileSystem { get; }
         SystemConfig Config { get; }
         PcSpeakerState Speaker { get; }
+        PcMemoryMap Memory => null;
 
         /// <summary>
         /// Non-blocking check for the next keypress in the keyboard buffer (QBasic INKEY$).

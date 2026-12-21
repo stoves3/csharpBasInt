@@ -36,6 +36,46 @@
         </div>
     </div>
 
+    <!-- Inline String Literal Editor Bar (opens when clicking any string literal in BAS view) -->
+    @if (_editingStringToken != null)
+    {
+        <div class="string-editor-bar" id="string-editor-bar">
+            <div class="string-editor-meta">
+                <span class="help-badge">Edit Literal · Line @_editingStringToken.Line</span>
+                <span class="muted mono">@_editingStringToken.Text</span>
+            </div>
+            <form class="string-editor-form" @onsubmit="ApplyStringEdit" @onsubmit:preventDefault="true">
+                <input id="string-edit-input"
+                       type="text"
+                       class="string-edit-input"
+                       placeholder="Edit string literal text..."
+                       @bind="_editingStringValue"
+                       @bind:event="oninput"
+                       @onkeydown="OnStringEditKeyDown" />
+                <button type="submit" id="btn-apply-string-edit" class="btn btn-primary btn-xs">Apply Edit</button>
+                <button type="button" id="btn-cancel-string-edit" class="btn btn-ghost btn-xs" @onclick="CancelStringEdit">Cancel</button>
+            </form>
+        </div>
+    }
+
+    <!-- Pending Edits / On-Demand Re-Transpile Banner -->
+    @if (_pendingEditCount > 0)
+    {
+        <div class="retranspile-bar" id="retranspile-bar" role="status">
+            <span class="retranspile-info">
+                <strong>@_pendingEditCount string @(_pendingEditCount == 1 ? "edit" : "edits")</strong> applied to BAS draft — ready to re-compile whenever you're done editing.
+            </span>
+            <div class="retranspile-actions">
+                <button type="button" id="btn-retranspile" class="btn btn-warn btn-xs" @onclick="RetranspileDraft">
+                    Re-Transpile to .NET C#
+                </button>
+                <button type="button" id="btn-discard-edits" class="btn btn-ghost btn-xs" @onclick="DiscardDraftEdits">
+                    Discard
+                </button>
+            </div>
+        </div>
+    }
+
     <!-- Contextual QBasic Help & Interpretation Banner -->
     <div class="help-inspector @(_selectedHelp != null ? "has-help" : "")" id="qbasic-help-card">
         @if (_selectedHelp != null)
@@ -61,28 +101,29 @@
         {
             <div class="help-placeholder">
                 <span class="help-badge">QBasic 1.1 / 4.5 Reference</span>
-                <span>Hover or click any keyword, function, variable, operator, or CP437 string in the BAS source to inspect QBasic documentation and its .NET C# mapping. Click a line number to toggle a breakpoint.</span>
+                <span>Hover or click any keyword, function, variable, memory address (&amp;H49, &amp;H0417, &amp;H6C), or string in the BAS source to inspect live docs &amp; runtime data. Click any string literal to edit &amp; re-transpile.</span>
             </div>
         }
     </div>
 
     <!-- Code Panes -->
-    <div class="code-panes @(_viewMode == "split" ? "is-split" : "")">
+    <div class="code-panes @(_viewMode == "split" ? "is-split" : "")" id="code-panes-container">
         @if (_viewMode == "bas" || _viewMode == "split")
         {
+            var displayLines = GetDisplayBasLines();
             <div class="code-pane bas-pane" aria-label="QBasic Source Code">
                 <div class="pane-caption">
-                    <span>@Session.CurrentProgram?.Name</span>
-                    <span>@(Session.CurrentProgram?.SourceLines.Length ?? 0) lines · @(Session.CurrentProgram?.Procedures.Count ?? 0) SUB/FUNCTIONs</span>
+                    <span>@Session.CurrentProgram?.Name @(_pendingEditCount > 0 ? "(Modified)" : "")</span>
+                    <span>@displayLines.Length lines · @(Session.CurrentProgram?.Procedures.Count ?? 0) SUB/FUNCTIONs</span>
                 </div>
                 <div class="code-scroll" id="bas-code-scroll">
                     @if (Session.CurrentProgram != null)
                     {
                         var bpSet = Session.Interpreter?.Breakpoints?.ToHashSet() ?? new HashSet<int>();
-                        for (int idx = 0; idx < Session.CurrentProgram.SourceLines.Length; idx++)
+                        for (int idx = 0; idx < displayLines.Length; idx++)
                         {
                             int lineNo = idx + 1;
-                            string lineText = Session.CurrentProgram.SourceLines[idx];
+                            string lineText = displayLines[idx];
                             if (!string.IsNullOrWhiteSpace(_filterText) &&
                                 !lineText.Contains(_filterText, StringComparison.OrdinalIgnoreCase) &&
                                 lineNo != ActiveBasLine)
@@ -93,9 +134,10 @@
                             bool isActive = lineNo == ActiveBasLine;
                             bool hasBp = bpSet.Contains(lineNo);
                             bool isMappedHover = _hoveredMappedBasLine == lineNo;
+                            bool isEdited = _editedLineNumbers.Contains(lineNo);
 
                             <div id="bas-line-@lineNo"
-                                 class="code-line @(isActive ? "line-active" : "") @(isMappedHover ? "line-mapped" : "")"
+                                 class="code-line @(isActive ? "line-active" : "") @(isMappedHover ? "line-mapped" : "") @(isEdited ? "line-edited" : "")"
                                  @onmouseenter="() => OnBasLineHover(lineNo)">
                                 <button type="button"
                                         class="line-gutter @(hasBp ? "has-bp" : "")"
@@ -109,6 +151,17 @@
                         }
                     }
                 </div>
+            </div>
+        }
+
+        @if (_viewMode == "split")
+        {
+            <div class="split-handle code-split-handle"
+                 id="code-split-handle"
+                 role="separator"
+                 aria-orientation="vertical"
+                 title="Drag to resize QBasic (.BAS) and .NET C# panes (double-click to reset)">
+                <span class="split-grip"></span>
             </div>
         }
 
@@ -159,6 +212,7 @@
     [Parameter] public MachineTelemetrySnapshot Telemetry { get; set; }
     [Parameter] public int ActiveBasLine { get; set; }
     [Parameter] public int ActiveCSharpLine { get; set; }
+    [Parameter] public EventCallback<string> ProgramRetranspiled { get; set; }
 
     private string _viewMode = "bas";
     private string _filterText = string.Empty;
@@ -169,8 +223,26 @@
     private int _lastAutoScrolledLine;
     private bool _scrollAfterRender;
 
+    // Inline BAS string-literal editing state
+    private QBasicProgram _trackedProgram;
+    private string[] _draftLines;
+    private int _pendingEditCount;
+    private readonly HashSet<int> _editedLineNumbers = new();
+    private QBasicToken _editingStringToken;
+    private string _editingStringValue = string.Empty;
+
     protected override async Task OnParametersSetAsync()
     {
+        if (!ReferenceEquals(_trackedProgram, Session.CurrentProgram))
+        {
+            _trackedProgram = Session.CurrentProgram;
+            _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+            _pendingEditCount = 0;
+            _editedLineNumbers.Clear();
+            _editingStringToken = null;
+            _editingStringValue = string.Empty;
+        }
+
         if (Telemetry?.Status == ExecutionStatus.Paused && ActiveBasLine > 0 && ActiveBasLine != _lastAutoScrolledLine)
         {
             _lastAutoScrolledLine = ActiveBasLine;
@@ -181,11 +253,26 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_viewMode == "split")
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "code-split-handle", "code-panes-container", "--bas-split-pct", 20, 80, 50);
+            }
+            catch { }
+        }
+
         if (_scrollAfterRender)
         {
             _scrollAfterRender = false;
             await ScrollToActiveLineAsync();
         }
+    }
+
+    private string[] GetDisplayBasLines()
+    {
+        if (_draftLines != null) return _draftLines;
+        return Session.CurrentProgram?.SourceLines ?? Array.Empty<string>();
     }
 
     private void SetViewMode(string mode)
@@ -221,7 +308,82 @@
     {
         if (!pin && _helpPinned) return;
         if (pin) _helpPinned = true;
-        _selectedHelp = QBasicHelpCatalog.DescribeToken(tok, Session.CurrentProgram, Telemetry);
+        _selectedHelp = QBasicHelpCatalog.DescribeToken(tok, Session.CurrentProgram, Telemetry, Session.Memory, Session);
+
+        if (pin && tok.Kind == QBasicTokenKind.StringLiteral)
+        {
+            BeginStringEdit(tok);
+        }
+    }
+
+    private void BeginStringEdit(QBasicToken tok)
+    {
+        _editingStringToken = tok;
+        string raw = tok.Text ?? string.Empty;
+        if (raw.StartsWith("\"") && raw.EndsWith("\"") && raw.Length >= 2)
+            _editingStringValue = raw.Substring(1, raw.Length - 2);
+        else
+            _editingStringValue = raw.Trim('"');
+    }
+
+    private void CancelStringEdit()
+    {
+        _editingStringToken = null;
+        _editingStringValue = string.Empty;
+    }
+
+    private void OnStringEditKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CancelStringEdit();
+    }
+
+    private void ApplyStringEdit()
+    {
+        if (_editingStringToken == null) return;
+        var lines = GetDisplayBasLines();
+        int idx = _editingStringToken.Line - 1;
+        if (idx < 0 || idx >= lines.Length) { CancelStringEdit(); return; }
+
+        string line = lines[idx];
+        int start = _editingStringToken.Column - 1;
+        int len = _editingStringToken.Length;
+        if (start < 0 || start + len > line.Length) { CancelStringEdit(); return; }
+
+        string sanitized = (_editingStringValue ?? string.Empty).Replace("\"", "'");
+        string replacement = $"\"{sanitized}\"";
+
+        _draftLines ??= lines.ToArray();
+        _draftLines[idx] = line.Substring(0, start) + replacement + line.Substring(start + len);
+        _editedLineNumbers.Add(_editingStringToken.Line);
+        _pendingEditCount++;
+        CancelStringEdit();
+    }
+
+    private void DiscardDraftEdits()
+    {
+        _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+        _pendingEditCount = 0;
+        _editedLineNumbers.Clear();
+        CancelStringEdit();
+    }
+
+    private async Task RetranspileDraft()
+    {
+        if (_draftLines == null || _pendingEditCount == 0) return;
+        string updatedSource = string.Join("\n", _draftLines);
+        int editCount = _pendingEditCount;
+        Session.ApplyEditedSourceAndRetranspile(updatedSource);
+        _trackedProgram = Session.CurrentProgram;
+        _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+        _pendingEditCount = 0;
+        _editedLineNumbers.Clear();
+        CancelStringEdit();
+
+        if (ProgramRetranspiled.HasDelegate)
+        {
+            await ProgramRetranspiled.InvokeAsync(
+                $"Re-transpiled {Session.CurrentProgram?.Name} with {editCount} string {(editCount == 1 ? "edit" : "edits")} ({Session.CurrentProgram?.SourceLines.Length} BAS → {Session.CurrentTranspile?.CSharpLines.Length} C# lines).");
+        }
     }
 
     private void ClearHelp()
@@ -264,7 +426,7 @@
             {
                 QBasicTokenKind.Keyword => "tok tok-kw",
                 QBasicTokenKind.BuiltInFunction => "tok tok-fn",
-                QBasicTokenKind.StringLiteral => "tok tok-str",
+                QBasicTokenKind.StringLiteral => "tok tok-str tok-editable",
                 QBasicTokenKind.Number => "tok tok-num",
                 QBasicTokenKind.Comment => "tok tok-cmt",
                 QBasicTokenKind.Operator => "tok tok-op",
@@ -275,6 +437,10 @@
             var captured = tok;
             builder.OpenElement(seq++, "span");
             builder.AddAttribute(seq++, "class", css);
+            if (tok.Kind == QBasicTokenKind.StringLiteral)
+            {
+                builder.AddAttribute(seq++, "title", "Click to edit this string literal");
+            }
             builder.AddAttribute(seq++, "onmouseenter", EventCallback.Factory.Create(this, () => InspectToken(captured, pin: false)));
             builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => InspectToken(captured, pin: true)));
             builder.AddContent(seq++, tok.Text);

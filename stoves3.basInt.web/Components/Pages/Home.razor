@@ -110,8 +110,8 @@
         <div class="error-banner" role="alert">@_telemetry.ErrorMessage</div>
     }
 
-    <!-- Main Full-Height 2-Column Workspace: Left (CRT + Hardware Config + PC Internals) | Right (Full-Height Code Studio) -->
-    <main class="workspace-main">
+    <!-- Main Full-Height 2-Column Workspace: Left (CRT + Hardware Config + PC Internals) | Splitter | Right (Full-Height Code Studio) -->
+    <main class="workspace-main" id="workspace-main">
         <div class="left-column">
             <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
             <SystemConfigBar Session="Session" ConfigChanged="RefreshSnapshot" />
@@ -125,11 +125,20 @@
             }
         </div>
 
+        <div class="split-handle main-split-handle"
+             id="main-split-handle"
+             role="separator"
+             aria-orientation="vertical"
+             title="Drag to resize CRT / Internals and Code Studio panels (double-click to reset)">
+            <span class="split-grip"></span>
+        </div>
+
         <div class="right-column">
             <CodeStudio Session="Session"
                         Telemetry="_telemetry"
                         ActiveBasLine="@(_telemetry?.CurrentBasLine ?? 0)"
-                        ActiveCSharpLine="@(_telemetry?.CurrentCSharpLine ?? 0)" />
+                        ActiveCSharpLine="@(_telemetry?.CurrentCSharpLine ?? 0)"
+                        ProgramRetranspiled="OnProgramRetranspiled" />
         </div>
     </main>
 </div>
@@ -162,6 +171,24 @@
             catch { }
         };
         _uiRefreshTimer.Start();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "main-split-handle", "workspace-main", "--left-pane-pct", 28, 76, 52);
+            }
+            catch { }
+        }
+    }
+
+    private void OnProgramRetranspiled(string message)
+    {
+        _toastMessage = message;
+        RefreshSnapshot();
     }
 
     private void MarkDirty() => _dirty = true;
