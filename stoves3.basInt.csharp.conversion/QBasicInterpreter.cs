@@ -529,17 +529,18 @@ namespace stoves3.basInt.csharp.conversion
 
                 case SharedStmt shared:
                     foreach (var v in shared.VariableNames)
-                        frame.SharedBindings.Add(v);
+                        frame.SharedBindings.Add(CanonicalVarKey(v));
                     return FlowSignal.None;
 
                 case DimStmt dim:
                     foreach (var decl in dim.Declarations)
                     {
                         bool isUdt = !string.IsNullOrEmpty(decl.ExplicitType) && _program.UserTypes.ContainsKey(decl.ExplicitType);
+                        string canonName = CanonicalVarKey(decl.Name);
                         if (dim.IsShared)
                         {
-                            _dimSharedNames.Add(decl.Name);
-                            frame.SharedBindings.Add(decl.Name);
+                            _dimSharedNames.Add(canonName);
+                            frame.SharedBindings.Add(canonName);
                         }
 
                         if (decl.Dimensions.Count > 0)
@@ -630,8 +631,8 @@ namespace stoves3.basInt.csharp.conversion
 
                 case LocateStmt loc:
                 {
-                    int? r = loc.Row != null ? EvalExpr(loc.Row, frame).AsInt() : null;
-                    int? c = loc.Column != null ? EvalExpr(loc.Column, frame).AsInt() : null;
+                    int? r = loc.Row != null ? (int)Math.Round(EvalExpr(loc.Row, frame).AsDouble(), MidpointRounding.ToEven) : null;
+                    int? c = loc.Column != null ? (int)Math.Round(EvalExpr(loc.Column, frame).AsDouble(), MidpointRounding.ToEven) : null;
                     bool? cur = loc.Cursor != null ? EvalExpr(loc.Cursor, frame).AsInt() != 0 : null;
                     _host.Screen.Locate(r, c, cur);
                     return FlowSignal.None;
@@ -1484,7 +1485,8 @@ namespace stoves3.basInt.csharp.conversion
 
             for (int i = 0; i < proc.Parameters.Count; i++)
             {
-                string paramName = proc.Parameters[i];
+                string rawParamName = proc.Parameters[i];
+                string paramName = CanonicalVarKey(rawParamName);
                 if (i < argExprs.Count)
                 {
                     var argExpr = argExprs[i];
@@ -1513,7 +1515,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
                 else
                 {
-                    var defType = _program.ResolveDefaultType(paramName);
+                    var defType = _program.ResolveDefaultType(rawParamName);
                     subFrame.Locals[paramName] = defType == QBasicDataType.String
                         ? QBasicValue.FromString("")
                         : QBasicValue.FromNumber(0, defType);
@@ -1700,14 +1702,15 @@ namespace stoves3.basInt.csharp.conversion
                             IsMain = false
                         };
                         for (int i = 0; i < fn.Parameters.Count; i++)
-                            fnFrame.Locals[fn.Parameters[i]] = i < argVals.Count ? argVals[i] : QBasicValue.DefaultForVariableName(fn.Parameters[i]);
-                        fnFrame.Locals[fn.Name] = QBasicValue.DefaultForVariableName(fn.Name);
+                            fnFrame.Locals[CanonicalVarKey(fn.Parameters[i])] = i < argVals.Count ? argVals[i] : QBasicValue.DefaultForVariableName(fn.Parameters[i]);
+                        string fnRetKey = CanonicalVarKey(fn.Name);
+                        fnFrame.Locals[fnRetKey] = QBasicValue.DefaultForVariableName(fn.Name);
 
                         lock (_stateLock) _callStack.Push(fnFrame);
                         try
                         {
                             ExecuteStatementListAsync(fn.Body, fnFrame, CancellationToken.None).GetAwaiter().GetResult();
-                            return fnFrame.Locals[fn.Name];
+                            return fnFrame.Locals[fnRetKey];
                         }
                         finally
                         {
@@ -1811,15 +1814,48 @@ namespace stoves3.basInt.csharp.conversion
             return inst;
         }
 
+        private string CanonicalVarKey(string rawName)
+        {
+            if (string.IsNullOrEmpty(rawName)) return rawName;
+            char last = rawName[rawName.Length - 1];
+            bool hasSuffix = last is '$' or '%' or '&' or '!' or '#';
+            string baseName = hasSuffix ? rawName.Substring(0, rawName.Length - 1) : rawName;
+            if (string.IsNullOrEmpty(baseName)) return rawName.ToUpperInvariant();
+
+            var resolvedType = _program.ResolveDefaultType(rawName);
+            var defaultType = _program.ResolveDefaultType(baseName);
+            if (resolvedType == defaultType)
+                return baseName.ToUpperInvariant();
+
+            string suffix = resolvedType switch
+            {
+                QBasicDataType.String => "$",
+                QBasicDataType.Integer => "%",
+                QBasicDataType.Long => "&",
+                QBasicDataType.Single => "!",
+                QBasicDataType.Double => "#",
+                _ => ""
+            };
+            return baseName.ToUpperInvariant() + suffix;
+        }
+
+        private static string StripTypeSuffix(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return name;
+            char last = name[name.Length - 1];
+            return last is '$' or '%' or '&' or '!' or '#' ? name.Substring(0, name.Length - 1) : name;
+        }
+
         private bool TryGetUdtVariable(string name, ExecutionFrame frame, out UdtInstance udt)
         {
+            string key = CanonicalVarKey(name);
             lock (_stateLock)
             {
-                if (frame.LocalUdts.TryGetValue(name, out udt)) return true;
-                if ((frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name)) &&
-                    _globalUdts.TryGetValue(name, out udt))
+                if (frame.LocalUdts.TryGetValue(key, out udt) || frame.LocalUdts.TryGetValue(name, out udt)) return true;
+                if ((frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key)) &&
+                    (_globalUdts.TryGetValue(key, out udt) || _globalUdts.TryGetValue(name, out udt)))
                     return true;
-                if (_globalUdts.TryGetValue(name, out udt)) return true;
+                if (_globalUdts.TryGetValue(key, out udt) || _globalUdts.TryGetValue(name, out udt)) return true;
             }
             udt = null;
             return false;
@@ -1847,18 +1883,35 @@ namespace stoves3.basInt.csharp.conversion
         private QBasicValue GetUdtField(UdtInstance udt, string fieldName)
         {
             if (udt.Fields.TryGetValue(fieldName, out var val)) return val;
+            string stripped = StripTypeSuffix(fieldName);
+            if (!stripped.Equals(fieldName, StringComparison.OrdinalIgnoreCase) && udt.Fields.TryGetValue(stripped, out val))
+                return val;
             var dt = _program.ResolveDefaultType(fieldName);
             return dt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, dt);
         }
 
         private void SetUdtField(UdtInstance udt, string fieldName, QBasicValue val)
         {
+            string targetField = fieldName;
             QBasicDataType dt;
             if (udt.Fields.TryGetValue(fieldName, out var existing))
+            {
                 dt = existing.DataType;
+            }
             else
-                dt = _program.ResolveDefaultType(fieldName);
-            udt.Fields[fieldName] = val.CoerceTo(dt);
+            {
+                string stripped = StripTypeSuffix(fieldName);
+                if (!stripped.Equals(fieldName, StringComparison.OrdinalIgnoreCase) && udt.Fields.TryGetValue(stripped, out existing))
+                {
+                    targetField = stripped;
+                    dt = existing.DataType;
+                }
+                else
+                {
+                    dt = _program.ResolveDefaultType(fieldName);
+                }
+            }
+            udt.Fields[targetField] = val.CoerceTo(dt);
         }
 
         private QBasicDataType ResolveTargetType(AssignTarget target, ExecutionFrame frame)
@@ -1874,8 +1927,12 @@ namespace stoves3.basInt.csharp.conversion
             {
                 string root = target.VariableName.Substring(0, dotIdx);
                 string field = target.VariableName.Substring(dotIdx + 1);
-                if (TryGetUdtVariable(root, frame, out var udt) && udt.Fields.TryGetValue(field, out var existing))
-                    return existing.DataType;
+                if (TryGetUdtVariable(root, frame, out var udt))
+                {
+                    if (udt.Fields.TryGetValue(field, out var existing)) return existing.DataType;
+                    string stripped = StripTypeSuffix(field);
+                    if (udt.Fields.TryGetValue(stripped, out existing)) return existing.DataType;
+                }
                 return _program.ResolveDefaultType(field);
             }
 
@@ -1928,21 +1985,22 @@ namespace stoves3.basInt.csharp.conversion
                 }
             }
 
+            string key = CanonicalVarKey(name);
             lock (_stateLock)
             {
-                if (frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name))
+                if (frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key))
                 {
-                    if (_globalVars.TryGetValue(name, out var g)) return g;
+                    if (_globalVars.TryGetValue(key, out var g)) return g;
                     var dt = _program.ResolveDefaultType(name);
                     var def = dt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, dt);
-                    _globalVars[name] = def;
+                    _globalVars[key] = def;
                     return def;
                 }
 
-                if (frame.Locals.TryGetValue(name, out var l)) return l;
+                if (frame.Locals.TryGetValue(key, out var l)) return l;
                 var ldt = _program.ResolveDefaultType(name);
                 var localDef = ldt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, ldt);
-                frame.Locals[name] = localDef;
+                frame.Locals[key] = localDef;
                 return localDef;
             }
         }
@@ -1961,17 +2019,18 @@ namespace stoves3.basInt.csharp.conversion
                 }
             }
 
+            string key = CanonicalVarKey(name);
             var targetType = _program.ResolveDefaultType(name);
             var coerced = value.CoerceTo(targetType);
             lock (_stateLock)
             {
-                if (forceGlobal || frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name))
+                if (forceGlobal || frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key))
                 {
-                    _globalVars[name] = coerced;
+                    _globalVars[key] = coerced;
                 }
                 else
                 {
-                    frame.Locals[name] = coerced;
+                    frame.Locals[key] = coerced;
                 }
             }
         }
@@ -2230,6 +2289,7 @@ namespace stoves3.basInt.csharp.conversion
                 TextRows = _host.Screen.Rows,
                 CursorRow = _host.Screen.CursorRow,
                 CursorCol = _host.Screen.CursorCol,
+                CursorVisible = _host.Screen.CursorVisible,
                 ActivePage = _host.Screen.ActivePage,
                 VisualPage = _host.Screen.VisualPage,
                 ForegroundColor = _host.Screen.CurrentForeground,

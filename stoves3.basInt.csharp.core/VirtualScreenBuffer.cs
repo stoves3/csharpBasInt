@@ -193,7 +193,15 @@ namespace stoves3.basInt.csharp.core
         public int CursorRow { get; private set; } = 1;
         /// <summary>1-based cursor column (1..Columns).</summary>
         public int CursorCol { get; private set; } = 1;
-        public bool CursorVisible { get; private set; } = true;
+        /// <summary>
+        /// QBasic hides the text cursor by default during program execution unless explicitly
+        /// enabled with LOCATE ,,1 (or temporarily displayed while waiting on INPUT).
+        /// </summary>
+        public bool CursorVisible { get; private set; } = false;
+        private bool _pendingWrap = false;
+
+        public int CharCellPixelWidth => Columns > 0 ? Math.Max(1, PixelWidth / Columns) : 8;
+        public int CharCellPixelHeight => Rows > 0 ? Math.Max(1, PixelHeight / Rows) : 8;
 
         public int CurrentForeground { get; private set; } = 7;
         public int CurrentBackground { get; private set; } = 0;
@@ -238,6 +246,21 @@ namespace stoves3.basInt.csharp.core
                 _paletteRgb[i * 3 + 1] = c.G;
                 _paletteRgb[i * 3 + 2] = c.B;
             }
+
+            // Authentic 2-color graphics modes (SCREEN 2, 3, 4, 11): color 1 = bright white
+            if (ModeSpec.IsGraphics && ModeSpec.SimultaneousColors == 2)
+            {
+                _paletteRgb[1 * 3] = 255;
+                _paletteRgb[1 * 3 + 1] = 255;
+                _paletteRgb[1 * 3 + 2] = 255;
+            }
+            // Authentic CGA 4-color Palette 1 (SCREEN 1): 0=Black, 1=Cyan, 2=Magenta, 3=White
+            else if (ScreenModeNumber == 1)
+            {
+                _paletteRgb[1 * 3] = 85;  _paletteRgb[1 * 3 + 1] = 255; _paletteRgb[1 * 3 + 2] = 255;
+                _paletteRgb[2 * 3] = 255; _paletteRgb[2 * 3 + 1] = 85;  _paletteRgb[2 * 3 + 2] = 255;
+                _paletteRgb[3 * 3] = 255; _paletteRgb[3 * 3 + 1] = 255; _paletteRgb[3 * 3 + 2] = 255;
+            }
         }
 
         public (byte R, byte G, byte B) GetPaletteColor(int index)
@@ -280,6 +303,16 @@ namespace stoves3.basInt.csharp.core
                 ActivePage = Math.Clamp(activePage, 0, Math.Max(0, TotalPages - 1));
                 VisualPage = Math.Clamp(visualPage, 0, Math.Max(0, TotalPages - 1));
 
+                // Authentic QBasic defaults on SCREEN switch:
+                // cursor hidden, default foreground white (15 / max color in graphics, 7 in SCREEN 0)
+                CursorVisible = false;
+                _pendingWrap = false;
+                CurrentBlink = false;
+                CurrentBackground = 0;
+                CurrentForeground = spec.IsGraphics
+                    ? (spec.SimultaneousColors >= 16 ? 15 : Math.Max(1, spec.SimultaneousColors - 1))
+                    : 7;
+
                 ViewPrintTop = 1;
                 ViewPrintBottom = Rows;
                 _cells = new ScreenCell[Rows, Columns];
@@ -305,6 +338,11 @@ namespace stoves3.basInt.csharp.core
                 ViewPrintTop = 1;
                 ViewPrintBottom = Rows;
                 _cells = new ScreenCell[Rows, Columns];
+                if (IsGraphicsMode && _pixels.Length > 0)
+                {
+                    Array.Clear(_pixels, 0, _pixels.Length);
+                    PixelVersion++;
+                }
                 ClearInternal();
                 Version++;
             }
@@ -319,6 +357,7 @@ namespace stoves3.basInt.csharp.core
                 ViewPrintBottom = Math.Clamp(bottom, ViewPrintTop, Rows);
                 CursorRow = ViewPrintTop;
                 CursorCol = 1;
+                _pendingWrap = false;
                 Version++;
             }
             Changed?.Invoke();
@@ -364,6 +403,8 @@ namespace stoves3.basInt.csharp.core
                     CursorRow = Math.Clamp(row.Value, 1, Rows);
                 if (col.HasValue && col.Value > 0)
                     CursorCol = Math.Clamp(col.Value, 1, Columns);
+                if (row.HasValue || col.HasValue)
+                    _pendingWrap = false;
                 if (cursorVisible.HasValue)
                     CursorVisible = cursorVisible.Value;
                 Version++;
@@ -402,6 +443,7 @@ namespace stoves3.basInt.csharp.core
             }
             CursorRow = ViewPrintTop;
             CursorCol = 1;
+            _pendingWrap = false;
         }
 
         #region Pixel Graphics Primitives (PSET, PRESET, LINE, CIRCLE, PAINT, POINT, GET, PUT)
@@ -860,23 +902,37 @@ namespace stoves3.basInt.csharp.core
                 {
                     foreach (char rawCh in text)
                     {
+                        if (rawCh == '\0') continue;
                         char ch = (rawCh >= 1 && rawCh <= 31 && rawCh != '\r' && rawCh != '\n' && rawCh != '\b' && rawCh != '\t')
                             ? Cp437.ByteToUnicode((byte)rawCh)
                             : rawCh;
                         if (ch == '\r')
                         {
                             CursorCol = 1;
+                            _pendingWrap = false;
                         }
                         else if (ch == '\n')
                         {
                             NewLineInternal();
                         }
+                        else if (ch == '\t')
+                        {
+                            int spaces = 8 - ((CursorCol - 1) % 8);
+                            for (int s = 0; s < spaces; s++) WriteCharInternal(' ');
+                        }
                         else if (ch == '\b')
                         {
-                            if (CursorCol > 1)
+                            if (_pendingWrap)
+                            {
+                                _pendingWrap = false;
+                                _cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                                RasterizeCharToPixelsInternal(CursorRow - 1, CursorCol - 1, ' ', CurrentForeground);
+                            }
+                            else if (CursorCol > 1)
                             {
                                 CursorCol--;
                                 _cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                                RasterizeCharToPixelsInternal(CursorRow - 1, CursorCol - 1, ' ', CurrentForeground);
                             }
                         }
                         else
@@ -912,6 +968,11 @@ namespace stoves3.basInt.csharp.core
 
         private void WriteCharInternal(char ch)
         {
+            if (_pendingWrap)
+            {
+                NewLineInternal();
+            }
+
             if (CursorRow < 1) CursorRow = 1;
             if (CursorRow > Rows) CursorRow = Rows;
             if (CursorCol < 1) CursorCol = 1;
@@ -920,7 +981,9 @@ namespace stoves3.basInt.csharp.core
                 NewLineInternal();
             }
 
-            _cells[CursorRow - 1, CursorCol - 1] = new ScreenCell
+            int r0 = CursorRow - 1;
+            int c0 = CursorCol - 1;
+            _cells[r0, c0] = new ScreenCell
             {
                 Character = ch,
                 Foreground = CurrentForeground,
@@ -928,15 +991,79 @@ namespace stoves3.basInt.csharp.core
                 Blink = CurrentBlink
             };
 
-            CursorCol++;
-            if (CursorCol > Columns)
+            RasterizeCharToPixelsInternal(r0, c0, ch, CurrentForeground);
+
+            if (CursorCol < Columns)
             {
-                NewLineInternal();
+                CursorCol++;
             }
+            else
+            {
+                _pendingWrap = true;
+            }
+        }
+
+        private void RasterizeCharToPixelsInternal(int row0, int col0, char ch, int fgColor)
+        {
+            if (!IsGraphicsMode) return;
+            EnsurePixelBuffer();
+
+            int cw = CharCellPixelWidth;
+            int chH = CharCellPixelHeight;
+            int x0 = col0 * cw;
+            int y0 = row0 * chH;
+            if (x0 >= PixelWidth || y0 >= PixelHeight) return;
+
+            byte[] glyph = VgaBitmapFont.GetGlyph8x8(ch);
+            byte fg = ModeSpec.SimultaneousColors == 2
+                ? (byte)(fgColor == 0 ? 0 : 1)
+                : (byte)(fgColor & 0xFF);
+
+            for (int py = 0; py < chH; py++)
+            {
+                int dstY = y0 + py;
+                if ((uint)dstY >= (uint)PixelHeight) break;
+                int srcRow = chH == 8 ? py : (py * 8) / chH;
+                byte rowBits = glyph[srcRow];
+                int rowOff = dstY * PixelWidth;
+
+                for (int px = 0; px < cw; px++)
+                {
+                    int dstX = x0 + px;
+                    if ((uint)dstX >= (uint)PixelWidth) break;
+                    int srcCol = cw == 8 ? px : (px * 8) / cw;
+                    bool on = srcCol < 8 && (rowBits & (0x80 >> srcCol)) != 0;
+                    _pixels[rowOff + dstX] = on ? fg : (byte)0;
+                }
+            }
+            PixelVersion++;
+        }
+
+        private void ScrollGraphicsPixelsUpInternal(int topRow0, int botRow0)
+        {
+            if (!IsGraphicsMode || _pixels.Length == 0) return;
+            int chH = CharCellPixelHeight;
+            int topY = topRow0 * chH;
+            int botEndY = Math.Min(PixelHeight, (botRow0 + 1) * chH);
+            int shiftBytes = chH * PixelWidth;
+            int regionStart = topY * PixelWidth;
+            int regionEnd = botEndY * PixelWidth;
+            int copyLen = regionEnd - regionStart - shiftBytes;
+            if (copyLen > 0)
+            {
+                Array.Copy(_pixels, regionStart + shiftBytes, _pixels, regionStart, copyLen);
+                Array.Clear(_pixels, regionEnd - shiftBytes, shiftBytes);
+            }
+            else if (regionEnd > regionStart)
+            {
+                Array.Clear(_pixels, regionStart, regionEnd - regionStart);
+            }
+            PixelVersion++;
         }
 
         private void NewLineInternal()
         {
+            _pendingWrap = false;
             CursorCol = 1;
             if (CursorRow < ViewPrintBottom)
             {
@@ -957,6 +1084,7 @@ namespace stoves3.basInt.csharp.core
                 {
                     _cells[botIdx, c] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                 }
+                ScrollGraphicsPixelsUpInternal(topIdx, botIdx);
                 CursorRow = ViewPrintBottom;
             }
         }

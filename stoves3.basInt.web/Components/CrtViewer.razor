@@ -11,7 +11,7 @@
                 <span>SCREEN @Session.Screen.ScreenModeNumber</span>
                 @if (Session.Screen.IsGraphicsMode)
                 {
-                    <span>@(Session.Screen.PixelWidth)×@(Session.Screen.PixelHeight) · @(Session.Screen.ModeSpec.BitDepthBpp)bpp</span>
+                    <span>@(Session.Screen.PixelWidth)×@(Session.Screen.PixelHeight) · @(Session.Screen.Columns)×@(Session.Screen.Rows) · @(Session.Screen.ModeSpec.BitDepthBpp)bpp</span>
                     <span>@Session.Screen.ModeSpec.SegmentAddress</span>
                 }
                 else
@@ -26,44 +26,63 @@
             </div>
         </div>
 
-        <div id="qbasic-crt-screen"
-             class="crt-screen @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
-             style="background-color: @Session.Config.ActiveMonitor.BackgroundHex;"
-             tabindex="0"
-             @onclick="FocusScreenAsync"
-             @onkeydown="HandleKeyDown"
-             @onkeyup="HandleKeyUp"
-             @onkeydown:preventDefault="@_preventDefaultKey">
-            @if (Session.Screen.IsGraphicsMode)
-            {
-                <canvas id="qbasic-gfx-canvas"
-                        class="crt-gfx-canvas"
-                        width="@Session.Screen.PixelWidth"
-                        height="@Session.Screen.PixelHeight"
-                        aria-label="QBasic Graphics Framebuffer"></canvas>
-            }
+        @{
+            int rows = Session.Screen.Rows;
+            int cols = Session.Screen.Columns;
+            int curR = Math.Clamp(Session.Screen.CursorRow - 1, 0, Math.Max(0, rows - 1));
+            int curC = Math.Clamp(Session.Screen.CursorCol - 1, 0, Math.Max(0, cols - 1));
+            bool showCursor = (Session.Screen.CursorVisible && (Status == ExecutionStatus.Running || Status == ExecutionStatus.WaitingForInput))
+                              || Session.IsWaitingForLineInput;
+        }
 
-            @{
-                var cells = Session.Screen.SnapshotCells();
-                int rows = cells.GetLength(0);
-                int cols = cells.GetLength(1);
-                int curR = Session.Screen.CursorRow - 1;
-                int curC = Session.Screen.CursorCol - 1;
-                bool showCursor = Session.Screen.CursorVisible && (Status == ExecutionStatus.Running || Status == ExecutionStatus.WaitingForInput);
-            }
-            <div class="crt-grid" style="--crt-cols: @cols;">
-                @for (int r = 0; r < rows; r++)
+        <div class="crt-tube-frame">
+            <div id="qbasic-crt-screen"
+                 class="crt-screen @(Session.Screen.IsGraphicsMode ? "is-graphics-mode" : "is-text-mode") @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
+                 style="background-color: @Session.Config.ActiveMonitor.BackgroundHex;"
+                 tabindex="0"
+                 @onclick="FocusScreenAsync"
+                 @onkeydown="HandleKeyDown"
+                 @onkeyup="HandleKeyUp">
+                @if (Session.Screen.IsGraphicsMode)
                 {
-                    <div class="crt-row">@RenderRowRuns(cells, r, cols, curR, curC, showCursor)</div>
+                    <canvas id="qbasic-gfx-canvas"
+                            class="crt-gfx-canvas"
+                            width="@Session.Screen.PixelWidth"
+                            height="@Session.Screen.PixelHeight"
+                            aria-label="QBasic Graphics Framebuffer"></canvas>
+
+                    @if (showCursor)
+                    {
+                        string curLeft = (curC * 100.0 / Math.Max(1, cols)).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+                        string curTop = (curR * 100.0 / Math.Max(1, rows)).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+                        string curW = (100.0 / Math.Max(1, cols)).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+                        string curH = (100.0 / Math.Max(1, rows)).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+                        string curColor = Session.Config.ResolveColorHex(Session.Screen.CurrentForeground, isBackground: false);
+                        <div class="crt-gfx-cursor"
+                             style="left:@(curLeft)%;top:@(curTop)%;width:@(curW)%;height:@(curH)%;color:@curColor;"></div>
+                    }
+                }
+                else
+                {
+                    var cells = Session.Screen.SnapshotCells();
+                    int snapRows = cells.GetLength(0);
+                    int snapCols = cells.GetLength(1);
+                    <div class="crt-grid @(snapCols <= 40 ? "is-40col" : "is-80col")"
+                         style="--crt-cols: @snapCols; --crt-rows: @snapRows;">
+                        @for (int r = 0; r < snapRows; r++)
+                        {
+                            <div class="crt-row">@RenderRowRuns(cells, r, snapCols, curR, curC, showCursor)</div>
+                        }
+                    </div>
+                }
+
+                @if (Status == ExecutionStatus.Paused)
+                {
+                    <div class="crt-paused-ribbon">
+                        PAUSED — BAS Line @Session.Interpreter?.CurrentBasLine (C# Line @Session.Interpreter?.CurrentCSharpLine)
+                    </div>
                 }
             </div>
-
-            @if (Status == ExecutionStatus.Paused)
-            {
-                <div class="crt-paused-ribbon">
-                    PAUSED — BAS Line @Session.Interpreter?.CurrentBasLine (C# Line @Session.Interpreter?.CurrentCSharpLine)
-                </div>
-            }
         </div>
 
         <div class="crt-controls-bar">
@@ -75,7 +94,7 @@
                         <input id="crt-line-input"
                                type="text"
                                class="line-input-field"
-                               placeholder="Type response (e.g. ARTHUR) and press Enter..."
+                               placeholder="Type response (or press Enter for default)..."
                                @bind="_lineInputBox"
                                @bind:event="oninput" />
                         <button type="submit" id="btn-submit-input" class="btn btn-primary btn-sm">Send</button>
@@ -99,8 +118,9 @@
                         <span class="qkey-sep"></span>
                         <button type="button" id="qkey-y" class="qkey-btn" @onclick='() => SendQuickKey("Y")'>Y</button>
                         <button type="button" id="qkey-n" class="qkey-btn" @onclick='() => SendQuickKey("N")'>N</button>
-                        <button type="button" id="qkey-space" class="qkey-btn qkey-wide" @onclick='() => SendQuickKey(" ")'>SPACE</button>
-                        <button type="button" id="qkey-esc" class="qkey-btn qkey-wide" @onclick='() => SendQuickKey("Escape")'>ESC</button>
+                        <button type="button" id="qkey-enter" class="qkey-btn qkey-wide" title="Enter (CHR$(13))" @onclick='() => SendQuickKey("Enter")'>ENTER</button>
+                        <button type="button" id="qkey-space" class="qkey-btn qkey-wide" title="Space (CHR$(32))" @onclick='() => SendQuickKey(" ")'>SPACE</button>
+                        <button type="button" id="qkey-esc" class="qkey-btn qkey-wide" title="Escape (CHR$(27))" @onclick='() => SendQuickKey("Escape")'>ESC</button>
                     </div>
                 }
             </div>
@@ -113,18 +133,37 @@
     [Parameter] public ExecutionStatus Status { get; set; }
 
     private string _lineInputBox = string.Empty;
-    private bool _preventDefaultKey;
     private long _lastRenderedPixelVersion = -1;
+    private int _lastRenderedScreenMode = -1;
     private MonitorProfileId _lastMonitorProfile;
+    private bool _wasWaitingForLineInput;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            try { await JS.InvokeVoidAsync("qbasicStudio.attachCrtKeyGuard", "qbasic-crt-screen"); } catch { }
+        }
+
+        bool waiting = Session.IsWaitingForLineInput;
+        if (waiting != _wasWaitingForLineInput)
+        {
+            _wasWaitingForLineInput = waiting;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.focusElement", waiting ? "crt-line-input" : "qbasic-crt-screen");
+            }
+            catch { }
+        }
+
         if (Session.Screen.IsGraphicsMode)
         {
             long pv = Session.Screen.PixelVersion;
-            if (pv != _lastRenderedPixelVersion || _lastMonitorProfile != Session.Config.MonitorProfileId)
+            int mode = Session.Screen.ScreenModeNumber;
+            if (pv != _lastRenderedPixelVersion || mode != _lastRenderedScreenMode || _lastMonitorProfile != Session.Config.MonitorProfileId)
             {
                 _lastRenderedPixelVersion = pv;
+                _lastRenderedScreenMode = mode;
                 _lastMonitorProfile = Session.Config.MonitorProfileId;
                 byte[] rgba = Session.Screen.SnapshotRgbaPixels(Session.Config);
                 if (rgba.Length > 0)
@@ -144,6 +183,7 @@
         else if (_lastRenderedPixelVersion != -1)
         {
             _lastRenderedPixelVersion = -1;
+            _lastRenderedScreenMode = Session.Screen.ScreenModeNumber;
         }
     }
 
@@ -208,22 +248,16 @@
 
         if (e.CtrlKey || e.MetaKey)
         {
-            _preventDefaultKey = false;
             return;
         }
 
-        if (e.Key is " " or "Enter" or "Backspace" or "Escape" or "Tab"
-            or "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight"
-            or "Home" or "End" or "PageUp" or "PageDown" or "Delete" or "Insert"
+        if (e.Key is " " or "Spacebar" or "Enter" or "Return" or "Backspace" or "Escape" or "Esc" or "Tab"
+            or "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight" or "Up" or "Down" or "Left" or "Right"
+            or "Home" or "End" or "PageUp" or "PageDown" or "Delete" or "Del" or "Insert" or "Ins"
             or "F1" or "F2" or "F3" or "F4" or "F5" or "F6" or "F7" or "F8" or "F9" or "F10"
             || e.Key.Length == 1)
         {
-            _preventDefaultKey = true;
             Session.SendKey(e.Key);
-        }
-        else
-        {
-            _preventDefaultKey = false;
         }
     }
 
@@ -236,6 +270,7 @@
     {
         await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
         Session.SendKey(key);
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
     }
 
     private async Task SubmitQuickInput()
@@ -244,5 +279,6 @@
         string val = _lineInputBox;
         _lineInputBox = string.Empty;
         Session.SubmitLineInput(val);
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
     }
 }

@@ -436,12 +436,25 @@ html, body {
     border-radius: 3px;
 }
 
+.crt-tube-frame {
+    background: #0c0e12;
+    border-radius: 7px;
+    border: 1px solid #161a21;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
 .crt-screen {
     position: relative;
+    width: min(100%, 580px);
+    aspect-ratio: 4 / 3;
+    container-type: size;
     border-radius: 6px;
     border: 2px solid #090b0e;
-    padding: 10px 12px;
-    overflow-x: auto;
+    padding: 0;
+    overflow: hidden;
     outline: none;
     cursor: text;
     box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.65);
@@ -456,6 +469,7 @@ html, body {
     position: absolute;
     inset: 0;
     pointer-events: none;
+    z-index: 4;
     background: repeating-linear-gradient(
         to bottom,
         rgba(0, 0, 0, 0) 0px,
@@ -466,16 +480,34 @@ html, body {
 }
 
 .crt-grid {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    padding: 2% 1.8%;
+    display: grid;
+    grid-template-rows: repeat(var(--crt-rows, 25), minmax(0, 1fr));
     font-family: var(--font-mono);
-    font-size: clamp(10.5px, 0.92vw, 13.5px);
-    line-height: 1.24;
+    font-size: min(calc(96.4cqw / (var(--crt-cols, 80) * 0.602)), calc(96cqh / var(--crt-rows, 25)));
+    line-height: 1;
     white-space: pre;
     letter-spacing: 0;
     user-select: text;
 }
 
+.crt-grid.is-40col {
+    width: 50%;
+    font-size: min(calc(48.2cqw / (var(--crt-cols, 40) * 0.602)), calc(96cqh / var(--crt-rows, 25)));
+    transform: scaleX(2);
+    transform-origin: left top;
+}
+
 .crt-row {
-    min-height: 1.24em;
+    display: flex;
+    align-items: center;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
 }
 
 .crt-blink {
@@ -492,8 +524,17 @@ html, body {
     animation: qbasic-blink 0.7s steps(1, end) infinite;
 }
 
+.crt-gfx-cursor {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    box-shadow: inset 0 -3px 0 currentColor;
+    animation: qbasic-blink 0.7s steps(1, end) infinite;
+}
+
 .crt-paused-ribbon {
     position: absolute;
+    z-index: 5;
     bottom: 8px;
     right: 10px;
     background: rgba(217, 155, 38, 0.92);
@@ -930,21 +971,16 @@ html, body {
 .tok-id { color: #dce3ed; }
 .tok-punc { color: #8c99ab; }
 
-/* Pixel Graphics Framebuffer Canvas in CRT Screen */
+/* Pixel Graphics Framebuffer Canvas in 4:3 CRT Screen */
 .crt-gfx-canvas {
-    position: absolute;
-    inset: 10px 12px;
-    width: calc(100% - 24px);
-    height: calc(100% - 20px);
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
     pointer-events: none;
     z-index: 1;
-}
-
-.crt-grid {
-    position: relative;
-    z-index: 2;
 }
 
 /* PC Internals Panel (docked inside left column so right Code Studio spans 100% height) */

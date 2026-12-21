@@ -66,9 +66,27 @@ window.qbasicStudio = {
         } catch (e) { }
     },
 
+    attachCrtKeyGuard: function (elementId) {
+        const el = document.getElementById(elementId);
+        if (!el || el.dataset.qbKeyGuard === '1') return;
+        el.dataset.qbKeyGuard = '1';
+        const preventSet = new Set([
+            ' ', 'Spacebar', 'Enter', 'Return', 'Escape', 'Esc', 'Backspace', 'Tab',
+            'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Up', 'Down', 'Left', 'Right',
+            'Home', 'End', 'PageUp', 'PageDown', 'Delete', 'Del', 'Insert', 'Ins',
+            'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10'
+        ]);
+        el.addEventListener('keydown', function (e) {
+            if (e.ctrlKey || e.metaKey) return;
+            if (preventSet.has(e.key)) {
+                e.preventDefault();
+            }
+        });
+    },
+
     focusElement: function (elementId) {
         const el = document.getElementById(elementId);
-        if (el) el.focus();
+        if (el) el.focus({ preventScroll: true });
     },
 
     scrollLineIntoView: function (elementId) {

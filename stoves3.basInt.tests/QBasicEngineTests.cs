@@ -42,8 +42,11 @@ namespace stoves3.basInt.tests
         public string PollKey() => _keys.TryDequeue(out var k) ? k : string.Empty;
         public bool HasPendingKey() => !_keys.IsEmpty;
 
+        public Action OnBeforeReadLine { get; set; }
+
         public Task<string> ReadLineAsync(CancellationToken cancellationToken)
         {
+            OnBeforeReadLine?.Invoke();
             if (_lines.TryDequeue(out var line))
             {
                 Screen.WriteText(line, appendNewLine: true);
@@ -556,6 +559,195 @@ RESUME NEXT";
             }
             sw.Stop();
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"All 13 BAS programs should parse & transpile rapidly (took {sw.Elapsed}).");
+        }
+
+        [Fact]
+        public async Task InkeyAndChr_EnterEscapeArrowsAndBackspace_MatchQBasicCodes()
+        {
+            var host = new ScriptedTestHost();
+            string bas = @"DIM log$(1 TO 5)
+count = 0
+DO
+  k$ = INKEY$
+  IF k$ <> """" THEN
+    count = count + 1
+    SELECT CASE k$
+      CASE CHR$(13): log$(count) = ""ENTER""
+      CASE CHR$(27): log$(count) = ""ESC""
+      CASE CHR$(8):  log$(count) = ""BS""
+      CASE CHR$(0) + ""H"": log$(count) = ""UP""
+      CASE CHR$(0) + ""P"": log$(count) = ""DOWN""
+      CASE ELSE: log$(count) = ""OTHER:"" + STR$(ASC(k$))
+    END SELECT
+  END IF
+LOOP UNTIL count = 5
+FOR i = 1 TO 5
+  PRINT log$(i)
+NEXT
+END";
+            var prog = QBasicParser.Parse(bas, "INKEYTEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+
+            host.EnqueueKeys("\r", "\x1B", "\b", "\0H", "\0P");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await interp.RunAsync(cts.Token);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.Contains("ENTER", screen);
+            Assert.Contains("ESC", screen);
+            Assert.Contains("BS", screen);
+            Assert.Contains("UP", screen);
+            Assert.Contains("DOWN", screen);
+        }
+
+        [Fact]
+        public async Task Screen13TextRasterization_CursorVisibility_And_CanonicalSuffixVars_WorkAccurately()
+        {
+            var host = new ScriptedTestHost();
+            string bas = @"DECLARE SUB center (l!, c$)
+SCREEN 13
+CLS
+c0 = 0
+LOCATE 1, 1
+PRINT ""TOP""
+center 10, ""CENTERED""
+LOCATE ,, 1
+END
+
+SUB center (l!, c$)
+  LOCATE l, 20 - INT(LEN(c$) / 2)
+  PRINT c$
+END SUB";
+            var prog = QBasicParser.Parse(bas, "GFXTEXT.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Equal(13, host.Screen.ScreenModeNumber);
+            Assert.Equal(40, host.Screen.Columns);
+            Assert.Equal(25, host.Screen.Rows);
+            Assert.True(host.Screen.CursorVisible, "LOCATE ,,1 must set CursorVisible = true.");
+
+            // Row 1 ("TOP") must be on row 0 (pixels y = 0..7)
+            var cells = host.Screen.SnapshotCells();
+            Assert.Equal('T', cells[0, 0].Character);
+            Assert.Equal('O', cells[0, 1].Character);
+            Assert.Equal('P', cells[0, 2].Character);
+
+            bool topHasLitPixels = false;
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 24; x++)
+                    if (host.Screen.GetPixelColor(x, y) != 0) topHasLitPixels = true;
+            Assert.True(topHasLitPixels, "SCREEN 13 text on row 1 must rasterize directly into top 8px scanlines.");
+
+            // SUB center (l!, c$) with LOCATE l must place "CENTERED" on row 10 (index 9), NOT row 2!
+            string row10 = new string(Enumerable.Range(0, 40).Select(c => cells[9, c].Character).ToArray());
+            Assert.Contains("CENTERED", row10);
+
+            // LOCATE ,,0 hides cursor again
+            host.Screen.Locate(null, null, false);
+            Assert.False(host.Screen.CursorVisible);
+
+            // Verify 40-col pending wrap does not skip a line on exact 40-char PRINT
+            host.Screen.Cls();
+            host.Screen.Locate(1, 1);
+            host.Screen.WriteText(new string('A', 40), appendNewLine: true);
+            Assert.Equal(2, host.Screen.CursorRow);
+            Assert.Equal(1, host.Screen.CursorCol);
+
+            // Verify LINE ..., BF overwrites rasterized text pixels (like CLSBOX in PXPNTPLS.BAS)
+            host.Screen.DrawLine(0, 0, 319, 7, 0, isBox: true, filled: true);
+            bool anyLitAfterErase = false;
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 320; x++)
+                    if (host.Screen.GetPixelColor(x, y) != 0) anyLitAfterErase = true;
+            Assert.False(anyLitAfterErase, "LINE (0,0)-(319,7), 0, BF should overwrite printed text pixels cleanly.");
+        }
+
+        [Fact]
+        public void CpuPresets_IncludePentiumIIAndPentiumIII_233To450Mhz()
+        {
+            var expected = new[]
+            {
+                (CpuProfileId.PentiumII233, 233.0),
+                (CpuProfileId.PentiumII300, 300.0),
+                (CpuProfileId.PentiumII350, 350.0),
+                (CpuProfileId.PentiumII400, 400.0),
+                (CpuProfileId.PentiumIII450, 450.0)
+            };
+
+            int prevSpeed = SystemConfig.CpuPresets[CpuProfileId.Pentium133].StatementsPerSecond;
+            foreach (var (id, mhz) in expected)
+            {
+                Assert.True(SystemConfig.CpuPresets.ContainsKey(id), $"Missing CPU preset {id}");
+                var preset = SystemConfig.CpuPresets[id];
+                Assert.Equal(mhz, preset.ClockMhz);
+                Assert.True(preset.StatementsPerSecond > prevSpeed, $"{id} speed should exceed previous tier.");
+                prevSpeed = preset.StatementsPerSecond;
+            }
+        }
+
+        [Fact]
+        public async Task RunRpgBas_PrintsPromptAtTopRow1_And_RespondsToEscapeKey()
+        {
+            string uploadDir = "/home/antigravity/upload/2ee4f4e6-97e0-4e39-8b82-d9b31e215279";
+            if (!Directory.Exists(uploadDir)) return;
+
+            var host = new ScriptedTestHost();
+            string runRpgSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "RUNRPG.BAS")));
+            string launcherSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "LAUNCHER.BAS")));
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\RUNRPG.BAS", runRpgSrc, "Program");
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\LAUNCHER.BAS", launcherSrc, "Program");
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\chars\\DEFAULT.man",
+                "1,\"HERO\",100,100,50,50\r\n" +
+                "\"MANR.SQR\",\"MANL.SQR\",\"MANU.SQR\",\"MAND.SQR\"\r\n" +
+                "\"MANR.SQR\",\"MANR.SQR\",\"MANR.SQR\",\"MANR.SQR\"\r\n" +
+                "1,0,10,10\r\n" +
+                "5,5,1\r\n" +
+                "\"GRASS\"\r\n", "Data");
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\worlds\\DEFAULT.wld",
+                "\"OVERWLD\",2,2,1,1\r\n" +
+                "\"\"\r\n\"\"\r\n\"\"\r\n\"\"\r\n", "Data");
+
+            string capturedRow1AtPrompt = null;
+            bool capturedCursorVisibleAtPrompt = true;
+            host.OnBeforeReadLine = () =>
+            {
+                var cells = host.Screen.SnapshotCells();
+                capturedRow1AtPrompt = new string(Enumerable.Range(0, 40).Select(c => cells[0, c].Character).ToArray());
+                capturedCursorVisibleAtPrompt = host.Screen.CursorVisible;
+            };
+            host.EnqueueLine("");
+
+            var prog = QBasicParser.Parse(runRpgSrc, "RUNRPG.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var runTask = interp.RunAsync(cts.Token);
+
+            // 1) Wait until HUD draws TIME: at Row 10 Col 29 & DAY at Row 12 Col 33
+            bool reachedTime = await WaitForScreenTextAsync(host.Screen, "TIME:", TimeSpan.FromSeconds(4));
+            Assert.True(reachedTime, $"RUNRPG.BAS did not draw TIME:. Status={interp.Status}, Error={interp.ErrorMessage}");
+
+            // Verify initial prompt WAS on Row 1 (top of SCREEN 13), NOT middle of screen!
+            Assert.NotNull(capturedRow1AtPrompt);
+            Assert.Contains("Game Name (Enter for default):", capturedRow1AtPrompt);
+            Assert.False(capturedCursorVisibleAtPrompt, "CursorVisible defaults to false in SCREEN 13.");
+
+            var hudCells = host.Screen.SnapshotCells();
+            string row10 = new string(Enumerable.Range(0, 40).Select(c => hudCells[9, c].Character).ToArray());
+            string row12 = new string(Enumerable.Range(0, 40).Select(c => hudCells[11, c].Character).ToArray());
+            Assert.Equal("TIME:", row10.Substring(28, 5));
+            Assert.Equal("DAY", row12.Substring(32, 3));
+
+            // 2) Press Escape (CHR$(27)) -> RUNRPG chains back to LAUNCHER.BAS -> press X to exit
+            host.EnqueueKeys("\x1B");
+            Assert.True(await WaitForScreenTextAsync(host.Screen, "RPG Generator", TimeSpan.FromSeconds(4)));
+            host.EnqueueKeys("X");
+            await runTask;
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
         }
 
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)

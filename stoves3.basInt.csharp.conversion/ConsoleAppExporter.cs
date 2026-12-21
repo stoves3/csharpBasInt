@@ -181,16 +181,17 @@ namespace GeneratedQBasicApp
             }
         }
 
-        protected void LOCATE(double? row, double? col = null)
+        protected void LOCATE(double? row, double? col = null, double? cursorVisible = null)
         {
             try
             {
-                int r = row.HasValue ? Math.Max(0, (int)row.Value - 1) : Console.CursorTop;
-                int c = col.HasValue ? Math.Max(0, (int)col.Value - 1) : Console.CursorLeft;
+                int r = row.HasValue ? Math.Max(0, (int)Math.Round(row.Value, MidpointRounding.ToEven) - 1) : Console.CursorTop;
+                int c = col.HasValue ? Math.Max(0, (int)Math.Round(col.Value, MidpointRounding.ToEven) - 1) : Console.CursorLeft;
                 int maxW = Math.Max(1, Console.BufferWidth - 1);
                 int maxH = Math.Max(1, Console.BufferHeight - 1);
                 Console.SetCursorPosition(Math.Min(c, maxW), Math.Min(r, maxH));
                 _col = c + 1;
+                if (cursorVisible.HasValue) Console.CursorVisible = cursorVisible.Value != 0;
             }
             catch { }
         }
@@ -249,6 +250,33 @@ namespace GeneratedQBasicApp
                 if (Console.KeyAvailable)
                 {
                     var key = Console.ReadKey(intercept: true);
+                    switch (key.Key)
+                    {
+                        case ConsoleKey.Enter: return ""\r"";
+                        case ConsoleKey.Escape: return ""\x1B"";
+                        case ConsoleKey.Backspace: return ""\b"";
+                        case ConsoleKey.Tab: return ""\t"";
+                        case ConsoleKey.UpArrow: return ""\0H"";
+                        case ConsoleKey.DownArrow: return ""\0P"";
+                        case ConsoleKey.LeftArrow: return ""\0K"";
+                        case ConsoleKey.RightArrow: return ""\0M"";
+                        case ConsoleKey.Home: return ""\0G"";
+                        case ConsoleKey.End: return ""\0O"";
+                        case ConsoleKey.PageUp: return ""\0I"";
+                        case ConsoleKey.PageDown: return ""\0Q"";
+                        case ConsoleKey.Delete: return ""\0S"";
+                        case ConsoleKey.Insert: return ""\0R"";
+                        case ConsoleKey.F1: return ""\0;"";
+                        case ConsoleKey.F2: return ""\0<"";
+                        case ConsoleKey.F3: return ""\0="";
+                        case ConsoleKey.F4: return ""\0>"";
+                        case ConsoleKey.F5: return ""\0?"";
+                        case ConsoleKey.F6: return ""\0@"";
+                        case ConsoleKey.F7: return ""\0A"";
+                        case ConsoleKey.F8: return ""\0B"";
+                        case ConsoleKey.F9: return ""\0C"";
+                        case ConsoleKey.F10: return ""\0D"";
+                    }
                     if (key.KeyChar != '\0') return key.KeyChar.ToString();
                 }
                 else

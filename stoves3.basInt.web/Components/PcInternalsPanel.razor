@@ -176,7 +176,7 @@
                     <div class="kv-grid">
                         <div class="kv-item"><span>Text Overlay Grid</span><strong class="mono">@(Telemetry.TextColumns)×@(Telemetry.TextRows) chars (@Telemetry.CharCellSize cell)</strong></div>
                         <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
-                        <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol</strong></div>
+                        <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol · @(Telemetry.CursorVisible ? "Visible" : "Hidden")</strong></div>
                         <div class="kv-item">
                             <span>Active COLOR Attribute</span>
                             <strong class="mono">

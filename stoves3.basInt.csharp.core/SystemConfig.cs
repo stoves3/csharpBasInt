@@ -11,6 +11,11 @@ namespace stoves3.basInt.csharp.core
         Intel386Dx33,
         Intel486Dx266,
         Pentium133,
+        PentiumII233,
+        PentiumII300,
+        PentiumII350,
+        PentiumII400,
+        PentiumIII450,
         ModernTurbo
     }
 
@@ -140,6 +145,56 @@ namespace stoves3.basInt.csharp.core
                     StatementsPerSecond = 22000,
                     ConventionalRamKb = 640,
                     Description = "Late-DOS / Windows 95 powerhouse (the exact year CRAZYKNT.BAS was written!)."
+                },
+                [CpuProfileId.PentiumII233] = new CpuProfile
+                {
+                    Id = CpuProfileId.PentiumII233,
+                    Name = "Pentium II @ 233 MHz",
+                    Era = "1997",
+                    ClockMhz = 233.0,
+                    StatementsPerSecond = 45000,
+                    ConventionalRamKb = 640,
+                    Description = "Klamath Slot 1 desktop (Windows 95 OSR2 / DOS). Smooth VGA Mode 13h sprite & paint apps."
+                },
+                [CpuProfileId.PentiumII300] = new CpuProfile
+                {
+                    Id = CpuProfileId.PentiumII300,
+                    Name = "Pentium II @ 300 MHz",
+                    Era = "1997",
+                    ClockMhz = 300.0,
+                    StatementsPerSecond = 62000,
+                    ConventionalRamKb = 640,
+                    Description = "Mid-range Pentium II workstation. Crisp animation loops for QBasic RPG & pixel-art tools."
+                },
+                [CpuProfileId.PentiumII350] = new CpuProfile
+                {
+                    Id = CpuProfileId.PentiumII350,
+                    Name = "Pentium II @ 350 MHz",
+                    Era = "1998",
+                    ClockMhz = 350.0,
+                    StatementsPerSecond = 78000,
+                    ConventionalRamKb = 640,
+                    Description = "Deschutes 100 MHz FSB Pentium II. Rapid screen redraws and responsive real-time loops."
+                },
+                [CpuProfileId.PentiumII400] = new CpuProfile
+                {
+                    Id = CpuProfileId.PentiumII400,
+                    Name = "Pentium II @ 400 MHz",
+                    Era = "1998",
+                    ClockMhz = 400.0,
+                    StatementsPerSecond = 95000,
+                    ConventionalRamKb = 640,
+                    Description = "High-clock Deschutes Pentium II. Ideal for graphics-heavy QuickBasic games and editors."
+                },
+                [CpuProfileId.PentiumIII450] = new CpuProfile
+                {
+                    Id = CpuProfileId.PentiumIII450,
+                    Name = "Pentium III @ 450 MHz",
+                    Era = "1999",
+                    ClockMhz = 450.0,
+                    StatementsPerSecond = 120000,
+                    ConventionalRamKb = 640,
+                    Description = "Katmai Slot 1 Pentium III (Windows 98 SE / DOS era). Peak late-90s QBasic/QuickBasic speed."
                 },
                 [CpuProfileId.ModernTurbo] = new CpuProfile
                 {

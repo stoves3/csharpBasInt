@@ -94,7 +94,11 @@ namespace stoves3.basInt.csharp.basFuncs
                 case "CHR$":
                 {
                     int code = ((GetInt(args, 0) % 256) + 256) % 256;
-                    return QBasicValue.FromString(Cp437.ByteToUnicode((byte)code).ToString());
+                    // ASCII 0..127 (including CR=13, ESC=27, BS=8, TAB=9, NUL=0) must remain exact
+                    // character codes so INKEY$ comparisons like CASE CHR$(13) / CHR$(27) / CHR$(0)+"H" work!
+                    // VirtualScreenBuffer.WriteText maps printable control glyphs (e.g. CHR$(16)) to CP437 on display.
+                    char ch = code < 128 ? (char)code : Cp437.ByteToUnicode((byte)code);
+                    return QBasicValue.FromString(ch.ToString());
                 }
                 case "ASC":
                 {
@@ -131,7 +135,7 @@ namespace stoves3.basInt.csharp.basFuncs
                         else
                         {
                             int code = ((args[1].AsInt() % 256) + 256) % 256;
-                            ch = Cp437.ByteToUnicode((byte)code);
+                            ch = code < 128 ? (char)code : Cp437.ByteToUnicode((byte)code);
                         }
                     }
                     return QBasicValue.FromString(new string(ch, count));

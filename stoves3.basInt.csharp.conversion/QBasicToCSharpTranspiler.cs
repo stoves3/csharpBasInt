@@ -286,7 +286,10 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case LocateStmt loc:
-                    EmitLine($"LOCATE({(loc.Row != null ? EmitExpr(loc.Row) : "null")}, {(loc.Column != null ? EmitExpr(loc.Column) : "null")});", line);
+                    if (loc.Cursor != null)
+                        EmitLine($"LOCATE({(loc.Row != null ? EmitExpr(loc.Row) : "null")}, {(loc.Column != null ? EmitExpr(loc.Column) : "null")}, {EmitExpr(loc.Cursor)});", line);
+                    else
+                        EmitLine($"LOCATE({(loc.Row != null ? EmitExpr(loc.Row) : "null")}, {(loc.Column != null ? EmitExpr(loc.Column) : "null")});", line);
                     break;
 
                 case WidthStmt w:

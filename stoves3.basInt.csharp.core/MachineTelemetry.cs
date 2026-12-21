@@ -93,6 +93,7 @@ namespace stoves3.basInt.csharp.core
         public int TextRows { get; init; }
         public int CursorRow { get; init; }
         public int CursorCol { get; init; }
+        public bool CursorVisible { get; init; }
         public int ActivePage { get; init; }
         public int VisualPage { get; init; }
         public int ForegroundColor { get; init; }
