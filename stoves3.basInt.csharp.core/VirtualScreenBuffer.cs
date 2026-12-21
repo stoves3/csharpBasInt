@@ -22,7 +22,7 @@ namespace stoves3.basInt.csharp.core
 
     public class GraphicsDrawCommand
     {
-        public string Kind { get; init; } // PSET, LINE, CIRCLE, CLS
+        public string Kind { get; init; } // PSET, PRESET, LINE, CIRCLE, CLS
         public double X1 { get; init; }
         public double Y1 { get; init; }
         public double X2 { get; init; }
@@ -34,8 +34,133 @@ namespace stoves3.basInt.csharp.core
     }
 
     /// <summary>
-    /// Full virtual QBasic text + graphics screen buffer supporting 80x25 (and 40x25/80x43/80x50),
-    /// 16-color attributes + blink bit (colors 16..31), 14-column print zones, scrolling,
+    /// Authentic IBM PC / QBasic SCREEN mode hardware specification (Modes 0 through 13).
+    /// </summary>
+    public class ScreenModeSpec
+    {
+        public int Mode { get; init; }
+        public bool IsGraphics { get; init; }
+        public string ModeLabel { get; init; }
+        public int PixelWidth { get; init; }
+        public int PixelHeight { get; init; }
+        public int TextColumns { get; init; }
+        public int TextRows { get; init; }
+        public string CharCellSize { get; init; }
+        public int BitDepthBpp { get; init; }
+        public int SimultaneousColors { get; init; }
+        public int PaletteColors { get; init; }
+        public int SupportedPages { get; init; }
+        public int BytesPerPage { get; init; }
+        public string SegmentAddress { get; init; }
+        public string MemoryLayout { get; init; }
+        public string RequiredAdapter { get; init; }
+
+        public static ScreenModeSpec Get(int mode) => Specs.TryGetValue(mode, out var s) ? s : Specs[0];
+
+        public static readonly IReadOnlyDictionary<int, ScreenModeSpec> Specs = new Dictionary<int, ScreenModeSpec>
+        {
+            [0] = new ScreenModeSpec
+            {
+                Mode = 0, IsGraphics = false, ModeLabel = "Text Mode (80×25 16-Color)",
+                PixelWidth = 720, PixelHeight = 400, TextColumns = 80, TextRows = 25, CharCellSize = "9×16 px",
+                BitDepthBpp = 4, SimultaneousColors = 16, PaletteColors = 16, SupportedPages = 4,
+                BytesPerPage = 4000, SegmentAddress = "B800:0000",
+                MemoryLayout = "Character + Attribute Pairs (2 B/cell)", RequiredAdapter = "MDA / CGA / EGA / VGA"
+            },
+            [1] = new ScreenModeSpec
+            {
+                Mode = 1, IsGraphics = true, ModeLabel = "CGA Medium-Res 4-Color Graphics",
+                PixelWidth = 320, PixelHeight = 200, TextColumns = 40, TextRows = 25, CharCellSize = "8×8 px",
+                BitDepthBpp = 2, SimultaneousColors = 4, PaletteColors = 16, SupportedPages = 1,
+                BytesPerPage = 16384, SegmentAddress = "B800:0000",
+                MemoryLayout = "2-Bank Interleaved CGA (2 bits/pixel)", RequiredAdapter = "CGA / EGA / VGA"
+            },
+            [2] = new ScreenModeSpec
+            {
+                Mode = 2, IsGraphics = true, ModeLabel = "CGA High-Res 2-Color Graphics",
+                PixelWidth = 640, PixelHeight = 200, TextColumns = 80, TextRows = 25, CharCellSize = "8×8 px",
+                BitDepthBpp = 1, SimultaneousColors = 2, PaletteColors = 16, SupportedPages = 1,
+                BytesPerPage = 16384, SegmentAddress = "B800:0000",
+                MemoryLayout = "2-Bank Interleaved CGA (1 bit/pixel)", RequiredAdapter = "CGA / EGA / VGA"
+            },
+            [3] = new ScreenModeSpec
+            {
+                Mode = 3, IsGraphics = true, ModeLabel = "Hercules Monochrome Graphics",
+                PixelWidth = 720, PixelHeight = 348, TextColumns = 80, TextRows = 25, CharCellSize = "9×14 px",
+                BitDepthBpp = 1, SimultaneousColors = 2, PaletteColors = 2, SupportedPages = 2,
+                BytesPerPage = 32768, SegmentAddress = "B000:0000",
+                MemoryLayout = "4-Bank Interleaved Monochrome (1 bpp)", RequiredAdapter = "Hercules"
+            },
+            [4] = new ScreenModeSpec
+            {
+                Mode = 4, IsGraphics = true, ModeLabel = "Olivetti / AT&T 640×400 Monochrome",
+                PixelWidth = 640, PixelHeight = 400, TextColumns = 80, TextRows = 25, CharCellSize = "8×16 px",
+                BitDepthBpp = 1, SimultaneousColors = 2, PaletteColors = 16, SupportedPages = 1,
+                BytesPerPage = 32768, SegmentAddress = "B800:0000",
+                MemoryLayout = "4-Bank Interleaved (1 bpp)", RequiredAdapter = "Olivetti"
+            },
+            [7] = new ScreenModeSpec
+            {
+                Mode = 7, IsGraphics = true, ModeLabel = "EGA/VGA 320×200 16-Color Graphics",
+                PixelWidth = 320, PixelHeight = 200, TextColumns = 40, TextRows = 25, CharCellSize = "8×8 px",
+                BitDepthBpp = 4, SimultaneousColors = 16, PaletteColors = 16, SupportedPages = 8,
+                BytesPerPage = 32000, SegmentAddress = "A000:0000",
+                MemoryLayout = "4-Plane Planar EGA/VGA (8 KB/plane)", RequiredAdapter = "EGA / VGA"
+            },
+            [8] = new ScreenModeSpec
+            {
+                Mode = 8, IsGraphics = true, ModeLabel = "EGA/VGA 640×200 16-Color Graphics",
+                PixelWidth = 640, PixelHeight = 200, TextColumns = 80, TextRows = 25, CharCellSize = "8×8 px",
+                BitDepthBpp = 4, SimultaneousColors = 16, PaletteColors = 16, SupportedPages = 4,
+                BytesPerPage = 64000, SegmentAddress = "A000:0000",
+                MemoryLayout = "4-Plane Planar EGA/VGA (16 KB/plane)", RequiredAdapter = "EGA / VGA"
+            },
+            [9] = new ScreenModeSpec
+            {
+                Mode = 9, IsGraphics = true, ModeLabel = "EGA/VGA 640×350 16-Color Graphics",
+                PixelWidth = 640, PixelHeight = 350, TextColumns = 80, TextRows = 25, CharCellSize = "8×14 px",
+                BitDepthBpp = 4, SimultaneousColors = 16, PaletteColors = 64, SupportedPages = 2,
+                BytesPerPage = 112000, SegmentAddress = "A000:0000",
+                MemoryLayout = "4-Plane Planar EGA/VGA (28 KB/plane)", RequiredAdapter = "EGA (128K+) / VGA"
+            },
+            [10] = new ScreenModeSpec
+            {
+                Mode = 10, IsGraphics = true, ModeLabel = "EGA/VGA 640×350 Monochrome (4 Shades)",
+                PixelWidth = 640, PixelHeight = 350, TextColumns = 80, TextRows = 25, CharCellSize = "8×14 px",
+                BitDepthBpp = 2, SimultaneousColors = 4, PaletteColors = 9, SupportedPages = 2,
+                BytesPerPage = 56000, SegmentAddress = "A000:0000",
+                MemoryLayout = "2-Plane Planar Monochrome", RequiredAdapter = "EGA / VGA (Mono)"
+            },
+            [11] = new ScreenModeSpec
+            {
+                Mode = 11, IsGraphics = true, ModeLabel = "VGA/MCGA 640×480 2-Color Graphics",
+                PixelWidth = 640, PixelHeight = 480, TextColumns = 80, TextRows = 30, CharCellSize = "8×16 px",
+                BitDepthBpp = 1, SimultaneousColors = 2, PaletteColors = 262144, SupportedPages = 1,
+                BytesPerPage = 38400, SegmentAddress = "A000:0000",
+                MemoryLayout = "1-Plane Linear Monochrome (1 bpp, 18-bit DAC)", RequiredAdapter = "VGA / MCGA"
+            },
+            [12] = new ScreenModeSpec
+            {
+                Mode = 12, IsGraphics = true, ModeLabel = "VGA High-Res 640×480 16-Color (Mode 12h)",
+                PixelWidth = 640, PixelHeight = 480, TextColumns = 80, TextRows = 30, CharCellSize = "8×16 px",
+                BitDepthBpp = 4, SimultaneousColors = 16, PaletteColors = 262144, SupportedPages = 1,
+                BytesPerPage = 153600, SegmentAddress = "A000:0000",
+                MemoryLayout = "4-Plane Planar VGA (38.4 KB/plane, 18-bit DAC)", RequiredAdapter = "VGA"
+            },
+            [13] = new ScreenModeSpec
+            {
+                Mode = 13, IsGraphics = true, ModeLabel = "VGA/MCGA 320×200 256-Color (Mode 13h)",
+                PixelWidth = 320, PixelHeight = 200, TextColumns = 40, TextRows = 25, CharCellSize = "8×8 px",
+                BitDepthBpp = 8, SimultaneousColors = 256, PaletteColors = 262144, SupportedPages = 1,
+                BytesPerPage = 64000, SegmentAddress = "A000:0000",
+                MemoryLayout = "Linear 8-bit Packed-Pixel (1 B/pixel, 18-bit DAC)", RequiredAdapter = "VGA / MCGA"
+            }
+        };
+    }
+
+    /// <summary>
+    /// Full virtual QBasic text + graphics screen buffer supporting Modes 0-13,
+    /// 16/256-color attributes + blink bit (colors 16..31), 14-column print zones, scrolling,
     /// multiple video pages, and video memory telemetry.
     /// </summary>
     public class VirtualScreenBuffer
@@ -44,11 +169,12 @@ namespace stoves3.basInt.csharp.core
         private ScreenCell[,] _cells;
 
         public int ScreenModeNumber { get; private set; } = 0;
+        public ScreenModeSpec ModeSpec => ScreenModeSpec.Get(ScreenModeNumber);
         public int Columns { get; private set; } = 80;
         public int Rows { get; private set; } = 25;
-        public int PixelWidth { get; private set; } = 640;
+        public int PixelWidth { get; private set; } = 720;
         public int PixelHeight { get; private set; } = 400;
-        public bool IsGraphicsMode => ScreenModeNumber > 0;
+        public bool IsGraphicsMode => ModeSpec.IsGraphics;
 
         /// <summary>1-based cursor row (1..Rows).</summary>
         public int CursorRow { get; private set; } = 1;
@@ -62,7 +188,7 @@ namespace stoves3.basInt.csharp.core
 
         public int ActivePage { get; private set; } = 0;
         public int VisualPage { get; private set; } = 0;
-        public int TotalPages { get; private set; } = 1;
+        public int TotalPages { get; private set; } = 4;
 
         public int ViewPrintTop { get; private set; } = 1;
         public int ViewPrintBottom { get; private set; } = 25;
@@ -85,45 +211,15 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
-                ScreenModeNumber = mode;
-                ActivePage = Math.Max(0, activePage);
-                VisualPage = Math.Max(0, visualPage);
-
-                switch (mode)
-                {
-                    case 0:
-                        Columns = 80; Rows = 25; PixelWidth = 640; PixelHeight = 400; TotalPages = 4;
-                        break;
-                    case 1:
-                        Columns = 40; Rows = 25; PixelWidth = 320; PixelHeight = 200; TotalPages = 1;
-                        break;
-                    case 2:
-                        Columns = 80; Rows = 25; PixelWidth = 640; PixelHeight = 200; TotalPages = 1;
-                        break;
-                    case 3:
-                        Columns = 80; Rows = 25; PixelWidth = 720; PixelHeight = 348; TotalPages = 2;
-                        break;
-                    case 7:
-                        Columns = 40; Rows = 25; PixelWidth = 320; PixelHeight = 200; TotalPages = 8;
-                        break;
-                    case 8:
-                        Columns = 80; Rows = 25; PixelWidth = 640; PixelHeight = 200; TotalPages = 4;
-                        break;
-                    case 9:
-                    case 10:
-                        Columns = 80; Rows = 25; PixelWidth = 640; PixelHeight = 350; TotalPages = 2;
-                        break;
-                    case 11:
-                    case 12:
-                        Columns = 80; Rows = 30; PixelWidth = 640; PixelHeight = 480; TotalPages = 1;
-                        break;
-                    case 13:
-                        Columns = 40; Rows = 25; PixelWidth = 320; PixelHeight = 200; TotalPages = 1;
-                        break;
-                    default:
-                        Columns = 80; Rows = 25; PixelWidth = 640; PixelHeight = 400; TotalPages = 1;
-                        break;
-                }
+                var spec = ScreenModeSpec.Get(mode);
+                ScreenModeNumber = spec.Mode;
+                Columns = spec.TextColumns;
+                Rows = spec.TextRows;
+                PixelWidth = spec.PixelWidth;
+                PixelHeight = spec.PixelHeight;
+                TotalPages = spec.SupportedPages;
+                ActivePage = Math.Clamp(activePage, 0, Math.Max(0, TotalPages - 1));
+                VisualPage = Math.Clamp(visualPage, 0, Math.Max(0, TotalPages - 1));
 
                 ViewPrintTop = 1;
                 ViewPrintBottom = Rows;
@@ -170,10 +266,15 @@ namespace stoves3.basInt.csharp.core
                 if (foreground.HasValue)
                 {
                     int fg = foreground.Value;
-                    if (fg >= 16 && fg <= 31)
+                    if (ScreenModeNumber == 0 && fg >= 16 && fg <= 31)
                     {
                         CurrentBlink = true;
                         CurrentForeground = fg - 16;
+                    }
+                    else if (ScreenModeNumber == 13)
+                    {
+                        CurrentBlink = false;
+                        CurrentForeground = ((fg % 256) + 256) % 256;
                     }
                     else
                     {
@@ -183,7 +284,7 @@ namespace stoves3.basInt.csharp.core
                 }
                 if (background.HasValue && background.Value >= 0)
                 {
-                    CurrentBackground = background.Value % 8;
+                    CurrentBackground = ScreenModeNumber == 13 ? background.Value % 256 : background.Value % 8;
                 }
                 Version++;
             }
@@ -229,9 +330,6 @@ namespace stoves3.basInt.csharp.core
             CursorCol = 1;
         }
 
-        /// <summary>
-        /// Advances cursor to the next 14-column QBasic print zone (triggered by comma in PRINT).
-        /// </summary>
         public void PrintZoneAdvance()
         {
             lock (_lock)
@@ -244,7 +342,6 @@ namespace stoves3.basInt.csharp.core
                 }
                 else
                 {
-                    // Fill spaces up to next zone
                     int spaces = nextZoneCol - currentZeroCol;
                     for (int i = 0; i < spaces; i++)
                     {
@@ -321,6 +418,11 @@ namespace stoves3.basInt.csharp.core
             Changed?.Invoke();
         }
 
+        public List<GraphicsDrawCommand> SnapshotGraphicsCommands()
+        {
+            lock (_lock) return new List<GraphicsDrawCommand>(GraphicsCommands);
+        }
+
         private void WriteCharInternal(char ch)
         {
             if (CursorRow < 1) CursorRow = 1;
@@ -355,7 +457,6 @@ namespace stoves3.basInt.csharp.core
             }
             else
             {
-                // Scroll viewport up by 1 line
                 int topIdx = ViewPrintTop - 1;
                 int botIdx = ViewPrintBottom - 1;
                 for (int r = topIdx; r < botIdx; r++)
@@ -426,27 +527,15 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
-        /// <summary>
-        /// Calculates authentic PC video memory bytes consumed by current mode & pages.
-        /// In text mode 0, each cell takes 2 bytes (1 byte CP437 char + 1 byte attribute) = 4,000 bytes for 80x25.
-        /// </summary>
+        public int CalculateBytesPerPage()
+        {
+            if (ScreenModeNumber == 0) return Columns * Rows * 2;
+            return ModeSpec.BytesPerPage;
+        }
+
         public int CalculateVideoMemoryBytes()
         {
-            if (ScreenModeNumber == 0)
-            {
-                return Columns * Rows * 2 * Math.Max(1, TotalPages);
-            }
-            return ScreenModeNumber switch
-            {
-                1 or 2 => 16384,
-                3 => 32768 * TotalPages,
-                7 => 32000 * TotalPages,
-                8 => 64000,
-                9 or 10 => 112000,
-                11 or 12 => 153600,
-                13 => 64000,
-                _ => 16384
-            };
+            return CalculateBytesPerPage() * Math.Max(1, TotalPages);
         }
     }
 }

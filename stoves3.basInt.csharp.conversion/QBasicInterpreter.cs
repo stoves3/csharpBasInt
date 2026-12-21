@@ -1397,8 +1397,13 @@ namespace stoves3.basInt.csharp.conversion
             int usedConventional = Math.Min(655360, biosDosBytes + qbRuntimeBytes + programCodeBytes + dataBytes + stackBytes);
 
             var monitor = _host.Config.ActiveMonitor;
+            var modeSpec = _host.Screen.ModeSpec;
+            int bytesPerPage = _host.Screen.CalculateBytesPerPage();
             int vramUsed = _host.Screen.CalculateVideoMemoryBytes();
             int vramCap = monitor.VideoRamKb * 1024;
+            string effectiveSegment = modeSpec.IsGraphics ? modeSpec.SegmentAddress : monitor.SegmentAddress;
+            bool adapterCompatible = monitor.SupportedScreenModes.Contains(_host.Screen.ScreenModeNumber);
+            int gfxCount = _host.Screen.SnapshotGraphicsCommands().Count;
 
             var segments = new List<MemorySegmentInfo>
             {
@@ -1407,7 +1412,7 @@ namespace stoves3.basInt.csharp.conversion
                 new MemorySegmentInfo { Name = "Program Code Segment", AddressRange = "3400:0000 - 4FFF:FFFF", SizeBytes = programCodeBytes, UsedBytes = programCodeBytes, Category = "Code", Detail = $"{_program.Name} ({_program.SourceLines.Length} lines, {_program.Procedures.Count} SUB/FUNCTIONs)" },
                 new MemorySegmentInfo { Name = "DGROUP (Vars & Stack)", AddressRange = "5000:0000 - 5FFF:FFFF", SizeBytes = 65536, UsedBytes = Math.Min(65536, dataBytes + stackBytes), Category = "Data", Detail = $"{vars.Count} live variables/arrays ({dataBytes:N0} B) + stack ({stackBytes:N0} B)" },
                 new MemorySegmentInfo { Name = "Free Conventional RAM", AddressRange = "6000:0000 - 9FFF:FFFF", SizeBytes = Math.Max(0, 655360 - usedConventional), UsedBytes = 0, Category = "Free", Detail = "Available for dynamic strings, arrays, and SHELL buffers" },
-                new MemorySegmentInfo { Name = $"Video RAM ({monitor.Adapter})", AddressRange = $"{monitor.SegmentAddress} - BFFF:FFFF", SizeBytes = vramCap, UsedBytes = Math.Min(vramCap, vramUsed), Category = "Video", Detail = $"SCREEN {_host.Screen.ScreenModeNumber} ({_host.Screen.Columns}x{_host.Screen.Rows}), {vramUsed:N0} / {vramCap:N0} B" },
+                new MemorySegmentInfo { Name = $"Video RAM ({monitor.Adapter})", AddressRange = $"{effectiveSegment} - BFFF:FFFF", SizeBytes = vramCap, UsedBytes = Math.Min(vramCap, vramUsed), Category = "Video", Detail = $"SCREEN {_host.Screen.ScreenModeNumber} ({modeSpec.PixelWidth}x{modeSpec.PixelHeight}, {modeSpec.BitDepthBpp} bpp, {_host.Screen.TotalPages} pg), {vramUsed:N0} / {vramCap:N0} B" },
                 new MemorySegmentInfo { Name = "System & Video ROM BIOS", AddressRange = "C000:0000 - FFFF:FFFF", SizeBytes = 262144, UsedBytes = 262144, Category = "Rom", Detail = "Adapter ROM, VGA character generator font, IBM System BIOS" }
             };
 
@@ -1433,8 +1438,22 @@ namespace stoves3.basInt.csharp.conversion
                 StackBytes = stackBytes,
                 MemorySegments = segments,
                 ScreenMode = _host.Screen.ScreenModeNumber,
+                IsGraphicsMode = modeSpec.IsGraphics,
+                ScreenModeLabel = modeSpec.ModeLabel,
+                PixelWidth = modeSpec.PixelWidth,
+                PixelHeight = modeSpec.PixelHeight,
+                CharCellSize = modeSpec.CharCellSize,
+                BitDepthBpp = modeSpec.BitDepthBpp,
+                SimultaneousColors = modeSpec.SimultaneousColors,
+                PaletteColors = modeSpec.PaletteColors,
+                TotalVideoPages = _host.Screen.TotalPages,
+                BytesPerVideoPage = bytesPerPage,
+                VideoMemoryLayout = modeSpec.MemoryLayout,
+                RequiredAdapter = modeSpec.RequiredAdapter,
+                IsAdapterCompatible = adapterCompatible,
+                GraphicsPrimitivesCount = gfxCount,
                 VideoAdapterName = monitor.Name,
-                VideoSegmentAddress = monitor.SegmentAddress,
+                VideoSegmentAddress = effectiveSegment,
                 VideoRamCapacityBytes = vramCap,
                 VideoRamUsedBytes = vramUsed,
                 TextColumns = _host.Screen.Columns,

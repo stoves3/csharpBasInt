@@ -116,6 +116,46 @@ COLOR 14
 PRINT ""Check the Disk Drives tab in PC Internals to inspect QUEST.DAT!""
 END
 "
+                },
+                new SampleBasProgram
+                {
+                    FileName = "GFXDEMO.BAS",
+                    Title = "VGA Graphics Modes Demo (SCREEN 13 / 12)",
+                    Description = "Demonstrates VGA SCREEN 13 (320x200 8-bit 256-color) and SCREEN 12 (640x480 4-bit 16-color) with LINE/CIRCLE/PSET primitives and full Video RAM telemetry.",
+                    SourceCode =
+@"SCREEN 13
+CLS
+COLOR 14
+LOCATE 2, 4
+PRINT ""VGA MODE 13h (320x200, 8-BPP)""
+LINE (20, 40)-(300, 175), 9, B
+CIRCLE (160, 110), 48, 11
+CIRCLE (160, 110), 28, 14
+LINE (80, 155)-(240, 65), 12
+COLOR 15
+LOCATE 22, 3
+PRINT ""1=SCREEN 12 (640x480)  2=EXIT""
+GFXWAIT:
+    K$ = INKEY$
+    IF K$ = ""1"" THEN GOTO MODE12
+    IF K$ = ""2"" THEN END
+    GOTO GFXWAIT
+MODE12:
+SCREEN 12
+CLS
+COLOR 11
+LOCATE 2, 16
+PRINT ""VGA MODE 12h (640x480, 4-BPP 16-COLOR PLANAR)""
+LINE (40, 60)-(600, 410), 10, B
+CIRCLE (320, 235), 110, 14
+CIRCLE (320, 235), 60, 13
+LINE (120, 350)-(520, 120), 12
+COLOR 15
+LOCATE 28, 22
+PRINT ""Check Video RAM & Text Area tab! Press any key.""
+SLEEP
+END
+"
                 }
             };
         }

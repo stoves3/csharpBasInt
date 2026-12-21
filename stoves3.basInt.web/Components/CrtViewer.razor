@@ -9,8 +9,16 @@
             </div>
             <div class="bezel-meta">
                 <span>SCREEN @Session.Screen.ScreenModeNumber</span>
-                <span>@(Session.Screen.Columns)×@(Session.Screen.Rows)</span>
-                <span>@Session.Config.ActiveMonitor.SegmentAddress</span>
+                @if (Session.Screen.IsGraphicsMode)
+                {
+                    <span>@(Session.Screen.PixelWidth)×@(Session.Screen.PixelHeight) · @(Session.Screen.ModeSpec.BitDepthBpp)bpp</span>
+                    <span>@Session.Screen.ModeSpec.SegmentAddress</span>
+                }
+                else
+                {
+                    <span>@(Session.Screen.Columns)×@(Session.Screen.Rows)</span>
+                    <span>@Session.Config.ActiveMonitor.SegmentAddress</span>
+                }
                 @if (Session.Config.PcSpeakerEnabled && Session.Speaker.LastTone != null && !Session.Speaker.LastTone.IsPause)
                 {
                     <span class="speaker-pill" title="Last PC Speaker tone">SPK @(Session.Speaker.LastTone.FrequencyHz.ToString("F0"))Hz</span>
@@ -25,6 +33,48 @@
              @onclick="FocusScreenAsync"
              @onkeydown="HandleKeyDown"
              @onkeydown:preventDefault="@_preventDefaultKey">
+            @if (Session.Screen.IsGraphicsMode)
+            {
+                var gfx = Session.Screen.SnapshotGraphicsCommands();
+                if (gfx.Count > 0)
+                {
+                    <svg class="crt-gfx-overlay"
+                         viewBox="0 0 @Session.Screen.PixelWidth @Session.Screen.PixelHeight"
+                         preserveAspectRatio="none"
+                         aria-hidden="true">
+                        @foreach (var cmd in gfx)
+                        {
+                            string stroke = Session.Config.ResolveColorHex(cmd.ColorIndex, isBackground: false);
+                            if (cmd.Kind == "LINE" && cmd.IsBox)
+                            {
+                                double x = Math.Min(cmd.X1, cmd.X2);
+                                double y = Math.Min(cmd.Y1, cmd.Y2);
+                                double w = Math.Abs(cmd.X2 - cmd.X1);
+                                double h = Math.Abs(cmd.Y2 - cmd.Y1);
+                                <rect x="@F(x)" y="@F(y)" width="@F(w)" height="@F(h)"
+                                      stroke="@stroke"
+                                      stroke-width="1.5"
+                                      fill="@(cmd.Filled ? stroke : "none")" />
+                            }
+                            else if (cmd.Kind == "LINE")
+                            {
+                                <line x1="@F(cmd.X1)" y1="@F(cmd.Y1)" x2="@F(cmd.X2)" y2="@F(cmd.Y2)"
+                                      stroke="@stroke" stroke-width="1.5" />
+                            }
+                            else if (cmd.Kind == "CIRCLE")
+                            {
+                                <circle cx="@F(cmd.X1)" cy="@F(cmd.Y1)" r="@F(Math.Max(1, cmd.Radius))"
+                                        stroke="@stroke" stroke-width="1.5" fill="none" />
+                            }
+                            else if (cmd.Kind == "PSET" || cmd.Kind == "PRESET")
+                            {
+                                <rect x="@F(cmd.X1)" y="@F(cmd.Y1)" width="2" height="2" fill="@stroke" />
+                            }
+                        }
+                    </svg>
+                }
+            }
+
             @{
                 var cells = Session.Screen.SnapshotCells();
                 int rows = cells.GetLength(0);
@@ -90,6 +140,8 @@
 
     private string _lineInputBox = string.Empty;
     private bool _preventDefaultKey;
+
+    private static string F(double v) => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
 
     private string GetMonitorClass() => Session.Config.MonitorProfileId switch
     {

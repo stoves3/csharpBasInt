@@ -19,14 +19,10 @@
         <div class="topbar-center">
             <div class="program-picker">
                 <label for="sample-select" class="sr-only">Select Program</label>
-                <select id="sample-select" class="hw-select program-select" value="@_selectedSampleName" @onchange="OnSampleChanged">
-                    @foreach (var s in Session.BuiltInSamples)
+                <select id="sample-select" class="hw-select program-select" value="@Session.ActiveProgramId" @onchange="OnProgramSelectChanged">
+                    @foreach (var entry in Session.ProgramCatalog)
                     {
-                        <option value="@s.FileName">@s.FileName — @s.Title</option>
-                    }
-                    @if (!Session.BuiltInSamples.Any(s => s.FileName.Equals(Session.CurrentProgram?.Name, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        <option value="@Session.CurrentProgram?.Name">@Session.CurrentProgram?.Name (Uploaded)</option>
+                        <option value="@entry.Id">@entry.FileName — @entry.Title</option>
                     }
                 </select>
             </div>
@@ -58,9 +54,15 @@
         </div>
 
         <div class="topbar-actions">
-            <label class="btn btn-secondary upload-btn" for="top-bas-upload" title="Upload a .BAS program plus any data, image, or library dependencies">
-                Upload .BAS / Assets
-                <InputFile id="top-bas-upload" OnChange="OnTopUploadAsync" multiple style="display:none;" />
+            <label class="btn btn-secondary upload-btn @(_isUploading ? "is-busy" : "")"
+                   for="top-bas-upload"
+                   title="Upload a .BAS file, companion assets, or a .ZIP package containing source code and dependencies">
+                @(_isUploading ? "Processing..." : "Upload .BAS / ZIP / Assets")
+                <InputFile id="top-bas-upload"
+                           OnChange="OnTopUploadAsync"
+                           multiple
+                           accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.spr"
+                           style="display:none;" />
             </label>
 
             <button type="button" id="btn-export-console" class="btn btn-accent" @onclick="OnExportConsoleAppAsync" title="Download standalone transpiled .NET 8 Console App (.zip)">
@@ -72,6 +74,28 @@
             </button>
         </div>
     </header>
+
+    @if (_activeProgress != null)
+    {
+        <div id="upload-progress-panel" class="upload-progress-bar-panel @(_activeProgress.IsComplete ? "is-complete" : "")" role="status" aria-live="polite">
+            <div class="progress-meta">
+                <div class="progress-left">
+                    <span class="progress-stage-badge">@_activeProgress.Stage</span>
+                    <span class="progress-detail">@_activeProgress.Detail</span>
+                </div>
+                <div class="progress-right">
+                    <span class="mono progress-pct">@(_activeProgress.Percent)%</span>
+                    @if (_activeProgress.IsComplete)
+                    {
+                        <button type="button" class="toast-close" @onclick="DismissProgress" title="Dismiss">×</button>
+                    }
+                </div>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill @(!_activeProgress.IsComplete ? "is-animating" : "")" style="width: @(_activeProgress.Percent)%;"></div>
+            </div>
+        </div>
+    }
 
     @if (!string.IsNullOrEmpty(_toastMessage))
     {
@@ -86,11 +110,19 @@
         <div class="error-banner" role="alert">@_telemetry.ErrorMessage</div>
     }
 
-    <!-- Main Split Workspace: CRT Viewer + Hardware Controls (Left) | Interactive Code Studio (Right) -->
-    <main class="workspace-main @(_showInternals ? "with-internals" : "")">
+    <!-- Main Full-Height 2-Column Workspace: Left (CRT + Hardware Config + PC Internals) | Right (Full-Height Code Studio) -->
+    <main class="workspace-main">
         <div class="left-column">
             <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
             <SystemConfigBar Session="Session" ConfigChanged="RefreshSnapshot" />
+
+            @if (_showInternals)
+            {
+                <PcInternalsPanel Session="Session"
+                                  Telemetry="_telemetry"
+                                  ProgramLoaded="OnProgramChanged"
+                                  UploadProgressChanged="OnChildUploadProgressAsync" />
+            }
         </div>
 
         <div class="right-column">
@@ -100,18 +132,13 @@
                         ActiveCSharpLine="@(_telemetry?.CurrentCSharpLine ?? 0)" />
         </div>
     </main>
-
-    <!-- Collapsible Behind-the-Scenes PC Internals Drawer -->
-    @if (_showInternals)
-    {
-        <PcInternalsPanel Session="Session" Telemetry="_telemetry" ProgramLoaded="OnProgramChanged" />
-    }
 </div>
 
 @code {
     private MachineTelemetrySnapshot _telemetry;
-    private string _selectedSampleName = "CRAZYKNT.BAS";
     private bool _showInternals = true;
+    private bool _isUploading;
+    private ImportProgressReport _activeProgress;
     private string _toastMessage;
     private System.Timers.Timer _uiRefreshTimer;
     private volatile bool _dirty = true;
@@ -122,7 +149,6 @@
         Session.SpeakerToneRequested += HandleSpeakerToneAsync;
         _telemetry = Session.GetTelemetry();
 
-        // Throttled UI pump (~15fps) keeps Blazor Server smooth during fast QBasic loops
         _uiRefreshTimer = new System.Timers.Timer(70);
         _uiRefreshTimer.Elapsed += async (_, _) =>
         {
@@ -178,63 +204,118 @@
 
     private void OnResetClick()
     {
-        Session.LoadProgram(Session.CurrentProgram.Name, Session.CurrentProgram.SourceText, mountToDrive: false);
-        RefreshSnapshot();
+        if (Session.ActiveCatalogEntry != null)
+        {
+            Session.ActivateCatalogEntry(Session.ActiveCatalogEntry, mountToDrive: false);
+            RefreshSnapshot();
+        }
     }
 
-    private void OnSampleChanged(ChangeEventArgs e)
+    private void OnProgramSelectChanged(ChangeEventArgs e)
     {
-        string chosen = e.Value?.ToString();
-        var sample = Session.BuiltInSamples.FirstOrDefault(s => s.FileName.Equals(chosen, StringComparison.OrdinalIgnoreCase));
-        if (sample != null)
+        string chosenId = e.Value?.ToString();
+        if (!string.IsNullOrEmpty(chosenId) && Session.SelectProgramById(chosenId))
         {
-            _selectedSampleName = sample.FileName;
-            Session.LoadProgram(sample.FileName, sample.SourceCode, mountToDrive: true);
             RefreshSnapshot();
         }
     }
 
     private void OnProgramChanged()
     {
-        _selectedSampleName = Session.CurrentProgram?.Name ?? "CRAZYKNT.BAS";
         RefreshSnapshot();
+    }
+
+    private async Task OnChildUploadProgressAsync(ImportProgressReport report)
+    {
+        _activeProgress = report;
+        _isUploading = report != null && !report.IsComplete;
+        _telemetry = Session.GetTelemetry();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void DismissProgress()
+    {
+        _activeProgress = null;
     }
 
     private async Task OnTopUploadAsync(InputFileChangeEventArgs e)
     {
-        var files = e.GetMultipleFiles(25);
-        int depCount = 0;
-        string loadedBas = null;
+        var files = e.GetMultipleFiles(50);
+        if (files.Count == 0) return;
 
-        foreach (var file in files)
+        _isUploading = true;
+        _toastMessage = null;
+        _activeProgress = new ImportProgressReport
         {
-            using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
-            using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms);
-            byte[] bytes = ms.ToArray();
+            Percent = 3,
+            Stage = "Reading upload",
+            Detail = $"Receiving {files.Count} file(s) from browser...",
+            ProcessedFiles = 0,
+            TotalFiles = files.Count
+        };
+        StateHasChanged();
+        await Task.Yield();
 
-            string dosPath = $"{Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}\\{file.Name}";
-            Session.FileSystem.WriteFile(dosPath, bytes);
-
-            if (file.Name.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+        try
+        {
+            var rawFiles = new List<RawUploadedFile>(files.Count);
+            for (int i = 0; i < files.Count; i++)
             {
-                string decoded = Cp437.DecodeBasBytes(bytes);
-                Session.LoadProgram(file.Name, decoded, mountToDrive: false);
-                loadedBas = file.Name.ToUpperInvariant();
-                _selectedSampleName = loadedBas;
+                var f = files[i];
+                _activeProgress = new ImportProgressReport
+                {
+                    Percent = 4 + (int)(10.0 * i / Math.Max(1, files.Count)),
+                    Stage = "Reading upload",
+                    Detail = $"Reading {f.Name} ({f.Size:N0} bytes)...",
+                    ProcessedFiles = i,
+                    TotalFiles = files.Count
+                };
+                StateHasChanged();
+                await Task.Yield();
+
+                using var stream = f.OpenReadStream(maxAllowedSize: 50 * 1024 * 1024);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                rawFiles.Add(new RawUploadedFile { FileName = f.Name, Bytes = ms.ToArray() });
             }
-            else
+
+            var result = await Session.ImportUploadedFilesAsync(rawFiles, async report =>
             {
-                depCount++;
+                _activeProgress = report;
+                await InvokeAsync(StateHasChanged);
+            });
+
+            if (result.Warnings.Count > 0)
+            {
+                _toastMessage = string.Join(" | ", result.Warnings);
+            }
+            else if (result.PrimaryProgram != null)
+            {
+                int depCount = Math.Max(0, result.MountedAssetPaths.Count - result.ImportedPrograms.Count);
+                _toastMessage = $"Ready to play: {result.PrimaryProgram.FileName} added to program list ({result.PrimaryProgram.Program.SourceLines.Length} BAS → {result.PrimaryProgram.Transpiled.CSharpLines.Length} C# lines)" +
+                                (depCount > 0 ? $" with {depCount} mounted asset(s)." : ".");
+            }
+            else if (result.MountedAssetPaths.Count > 0)
+            {
+                _toastMessage = $"Mounted {result.MountedAssetPaths.Count} asset file(s) to {Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}.";
             }
         }
-
-        if (loadedBas != null)
-            _toastMessage = $"Loaded {loadedBas}" + (depCount > 0 ? $" + {depCount} dependency file(s) mounted to {Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}" : "");
-        else if (depCount > 0)
-            _toastMessage = $"Mounted {depCount} dependency file(s) to {Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}";
-
-        RefreshSnapshot();
+        catch (Exception ex)
+        {
+            _activeProgress = new ImportProgressReport
+            {
+                Percent = 100,
+                Stage = "Upload failed",
+                Detail = ex.Message,
+                IsComplete = true
+            };
+            _toastMessage = $"Upload error: {ex.Message}";
+        }
+        finally
+        {
+            _isUploading = false;
+            RefreshSnapshot();
+        }
     }
 
     private async Task OnExportConsoleAppAsync()

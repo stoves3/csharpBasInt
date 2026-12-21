@@ -294,6 +294,114 @@ END";
             Assert.Contains("SUB MAINMENU", subHelp.Term);
         }
 
+        [Fact]
+        public async Task BasPackageImporter_UnzipsPackageWithAssets_ReportsProgressAndProducesPlayableProgram()
+        {
+            // Build an in-memory .ZIP containing a subfolder with a .BAS file + a .DAT dependency
+            byte[] zipBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var basEntry = zip.CreateEntry("DUNGEON/DUNGEON.BAS");
+                    using (var sw = new StreamWriter(basEntry.Open()))
+                    {
+                        sw.Write(@"CLS
+OPEN ""DATA\ROOM.DAT"" FOR INPUT AS #1
+LINE INPUT #1, TITLE$
+CLOSE #1
+PRINT ""LOADED: ""; TITLE$
+END");
+                    }
+
+                    var datEntry = zip.CreateEntry("DUNGEON/DATA/ROOM.DAT");
+                    using (var sw = new StreamWriter(datEntry.Open()))
+                    {
+                        sw.WriteLine("EMERALD CAVERN");
+                    }
+                }
+                zipBytes = ms.ToArray();
+            }
+
+            var host = new ScriptedTestHost();
+            var reports = new List<ImportProgressReport>();
+            var progress = new Progress<ImportProgressReport>(r => { lock (reports) reports.Add(r); });
+
+            var importResult = await BasPackageImporter.ImportAsync(
+                new[] { new RawUploadedFile { FileName = "DUNGEON.ZIP", Bytes = zipBytes } },
+                host.FileSystem,
+                progress);
+
+            // Allow Progress<T> callbacks to flush
+            await Task.Delay(30);
+
+            Assert.Empty(importResult.Warnings);
+            Assert.Equal(2, importResult.ExtractedZipFilesCount);
+            Assert.NotNull(importResult.PrimaryProgram);
+            Assert.Equal("DUNGEON.BAS", importResult.PrimaryProgram.FileName);
+            Assert.Contains("EMERALD CAVERN", System.Text.Encoding.UTF8.GetString(host.FileSystem.GetAllFiles().First(f => f.FileName == "ROOM.DAT").Content));
+            Assert.NotEmpty(importResult.PrimaryProgram.Transpiled.CSharpCode);
+            Assert.Contains("LOADED:", importResult.PrimaryProgram.Transpiled.CSharpCode);
+            Assert.True(reports.Count >= 3, "Expected multi-stage progress reports during ZIP import.");
+            Assert.Equal(100, reports.Last().Percent);
+
+            // Execute the newly imported program directly against the mounted VFS asset!
+            var interp = new QBasicInterpreter(importResult.PrimaryProgram.Program, host, importResult.PrimaryProgram.Transpiled.BasToCSharpLineMap);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Contains("LOADED: EMERALD CAVERN", host.Screen.SnapshotPlainText());
+        }
+
+        [Fact]
+        public async Task GraphicsScreenModes_13And12_ReportBitDepthPagesPaletteAndVramTelemetry()
+        {
+            var host = new ScriptedTestHost();
+            host.Config.MonitorProfileId = MonitorProfileId.VgaColor;
+
+            string bas13 = @"SCREEN 13
+LINE (10, 10)-(200, 150), 14, B
+CIRCLE (160, 100), 40, 11
+END";
+            var prog13 = QBasicParser.Parse(bas13, "MODE13.BAS");
+            var interp13 = new QBasicInterpreter(prog13, host);
+            await interp13.RunAsync(CancellationToken.None);
+
+            var snap13 = interp13.CaptureTelemetry();
+            Assert.Equal(13, snap13.ScreenMode);
+            Assert.True(snap13.IsGraphicsMode);
+            Assert.Equal(320, snap13.PixelWidth);
+            Assert.Equal(200, snap13.PixelHeight);
+            Assert.Equal(8, snap13.BitDepthBpp);
+            Assert.Equal(256, snap13.SimultaneousColors);
+            Assert.Equal(262144, snap13.PaletteColors);
+            Assert.Equal(1, snap13.TotalVideoPages);
+            Assert.Equal(64000, snap13.BytesPerVideoPage);
+            Assert.Equal("A000:0000", snap13.VideoSegmentAddress);
+            Assert.Equal(2, snap13.GraphicsPrimitivesCount);
+
+            string bas12 = @"SCREEN 12
+CIRCLE (320, 240), 90, 10
+END";
+            var prog12 = QBasicParser.Parse(bas12, "MODE12.BAS");
+            var interp12 = new QBasicInterpreter(prog12, host);
+            await interp12.RunAsync(CancellationToken.None);
+
+            var snap12 = interp12.CaptureTelemetry();
+            Assert.Equal(12, snap12.ScreenMode);
+            Assert.True(snap12.IsGraphicsMode);
+            Assert.Equal(640, snap12.PixelWidth);
+            Assert.Equal(480, snap12.PixelHeight);
+            Assert.Equal(4, snap12.BitDepthBpp);
+            Assert.Equal(16, snap12.SimultaneousColors);
+            Assert.Equal(1, snap12.TotalVideoPages);
+            Assert.Equal(153600, snap12.BytesPerVideoPage);
+            Assert.Equal(80, snap12.TextColumns);
+            Assert.Equal(30, snap12.TextRows);
+            Assert.Equal("A000:0000", snap12.VideoSegmentAddress);
+            Assert.Equal(1, snap12.GraphicsPrimitivesCount);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

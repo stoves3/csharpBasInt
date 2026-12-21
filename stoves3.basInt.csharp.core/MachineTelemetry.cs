@@ -68,8 +68,23 @@ namespace stoves3.basInt.csharp.core
         public int FreeConventionalBytes => Math.Max(0, TotalConventionalBytes - UsedConventionalBytes);
         public List<MemorySegmentInfo> MemorySegments { get; init; } = new List<MemorySegmentInfo>();
 
-        // Video memory & text areas
+        // Video memory, graphics mode specs & text areas
         public int ScreenMode { get; init; }
+        public bool IsGraphicsMode { get; init; }
+        public string ScreenModeLabel { get; init; }
+        public int PixelWidth { get; init; }
+        public int PixelHeight { get; init; }
+        public string CharCellSize { get; init; }
+        public int BitDepthBpp { get; init; }
+        public int SimultaneousColors { get; init; }
+        public int PaletteColors { get; init; }
+        public int TotalVideoPages { get; init; }
+        public int BytesPerVideoPage { get; init; }
+        public string VideoMemoryLayout { get; init; }
+        public string RequiredAdapter { get; init; }
+        public bool IsAdapterCompatible { get; init; } = true;
+        public int GraphicsPrimitivesCount { get; init; }
+
         public string VideoAdapterName { get; init; }
         public string VideoSegmentAddress { get; init; }
         public int VideoRamCapacityBytes { get; init; }

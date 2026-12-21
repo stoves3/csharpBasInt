@@ -20,7 +20,7 @@
             <div class="internals-summary-strip">
                 <span>RAM: @(Telemetry.UsedConventionalBytes / 1024) / 640 KB</span>
                 <span>VRAM: @(Telemetry.VideoRamUsedBytes / 1024) / @(Telemetry.VideoRamCapacityBytes / 1024) KB</span>
-                <span>PROC: @Telemetry.ActiveProcedure</span>
+                <span>MODE: SCR @Telemetry.ScreenMode (@(Telemetry.BitDepthBpp)bpp)</span>
                 <span>OPS: @Telemetry.InstructionsExecuted.ToString("N0")</span>
             </div>
         }
@@ -128,22 +128,54 @@
         }
         else if (_activeTab == "video" && Telemetry != null)
         {
+            double vramPct = Telemetry.VideoRamCapacityBytes > 0
+                ? Math.Min(100.0, Telemetry.VideoRamUsedBytes * 100.0 / Telemetry.VideoRamCapacityBytes)
+                : 0;
+
+            <div class="video-mode-banner">
+                <div class="video-mode-title">
+                    <span class="mode-pill @(Telemetry.IsGraphicsMode ? "mode-gfx" : "mode-text")">
+                        @(Telemetry.IsGraphicsMode ? "GRAPHICS MODE" : "TEXT MODE")
+                    </span>
+                    <strong class="mono">SCREEN @Telemetry.ScreenMode</strong>
+                    <span>— @Telemetry.ScreenModeLabel</span>
+                </div>
+                <div class="video-mode-compat">
+                    <span class="compat-pill @(Telemetry.IsAdapterCompatible ? "compat-ok" : "compat-warn")">
+                        @(Telemetry.IsAdapterCompatible ? $"Supported on {Session.Config.ActiveMonitor.Adapter}" : $"Requires {Telemetry.RequiredAdapter}")
+                    </span>
+                </div>
+            </div>
+
             <div class="internals-grid-2">
                 <div class="int-section">
-                    <h3 class="int-heading">Video Adapter &amp; Framebuffer</h3>
+                    <h3 class="int-heading">Video Adapter, Framebuffer &amp; Pages</h3>
+                    <div class="vram-meter" title="Video RAM Utilization">
+                        <div class="vram-meter-label">
+                            <span>VRAM Allocation (@Telemetry.VideoSegmentAddress)</span>
+                            <span class="mono">@Telemetry.VideoRamUsedBytes.ToString("N0") / @Telemetry.VideoRamCapacityBytes.ToString("N0") B (@vramPct.ToString("F1")%)</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill" style="width: @vramPct.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)%;"></div>
+                        </div>
+                    </div>
+
                     <div class="kv-grid">
                         <div class="kv-item"><span>Adapter</span><strong>@Telemetry.VideoAdapterName</strong></div>
-                        <div class="kv-item"><span>Mode</span><strong class="mono">SCREEN @Telemetry.ScreenMode (@(Telemetry.TextColumns)×@(Telemetry.TextRows))</strong></div>
-                        <div class="kv-item"><span>VRAM Segment</span><strong class="mono">@Telemetry.VideoSegmentAddress</strong></div>
-                        <div class="kv-item"><span>VRAM Usage</span><strong class="mono">@Telemetry.VideoRamUsedBytes.ToString("N0") / @Telemetry.VideoRamCapacityBytes.ToString("N0") B</strong></div>
-                        <div class="kv-item"><span>Active / Visual Page</span><strong class="mono">Page @Telemetry.ActivePage / Page @Telemetry.VisualPage</strong></div>
-                        <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
+                        <div class="kv-item"><span>Pixel Resolution</span><strong class="mono">@(Telemetry.PixelWidth)×@(Telemetry.PixelHeight) px</strong></div>
+                        <div class="kv-item"><span>Bit Depth &amp; Colors</span><strong class="mono">@Telemetry.BitDepthBpp bpp · @Telemetry.SimultaneousColors.ToString("N0") colors</strong></div>
+                        <div class="kv-item"><span>Hardware Palette (DAC)</span><strong class="mono">@Telemetry.PaletteColors.ToString("N0") colors</strong></div>
+                        <div class="kv-item"><span>Video Pages (Active / Visual / Total)</span><strong class="mono">Page @Telemetry.ActivePage / Page @Telemetry.VisualPage (@Telemetry.TotalVideoPages @(Telemetry.TotalVideoPages == 1 ? "page" : "pages"))</strong></div>
+                        <div class="kv-item"><span>Memory Per Page</span><strong class="mono">@Telemetry.BytesPerVideoPage.ToString("N0") B (@((Telemetry.BytesPerVideoPage / 1024.0).ToString("F1")) KB)</strong></div>
+                        <div class="kv-item kv-span-2"><span>Video Memory Layout</span><strong class="mono">@Telemetry.VideoMemoryLayout</strong></div>
                     </div>
                 </div>
 
                 <div class="int-section">
-                    <h3 class="int-heading">Hardware Cursor &amp; Attribute Register</h3>
+                    <h3 class="int-heading">Text Area, Character Grid &amp; Registers</h3>
                     <div class="kv-grid">
+                        <div class="kv-item"><span>Text Overlay Grid</span><strong class="mono">@(Telemetry.TextColumns)×@(Telemetry.TextRows) chars (@Telemetry.CharCellSize cell)</strong></div>
+                        <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
                         <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol</strong></div>
                         <div class="kv-item">
                             <span>Active COLOR Attribute</span>
@@ -156,7 +188,18 @@
                             </strong>
                         </div>
                         <div class="kv-item"><span>Populated Text Cells</span><strong class="mono">@Telemetry.NonBlankCells / @(Telemetry.TextColumns * Telemetry.TextRows)</strong></div>
-                        <div class="kv-item"><span>Blinking Cells (16-31)</span><strong class="mono">@Telemetry.BlinkingCells cells</strong></div>
+                        @if (Telemetry.IsGraphicsMode)
+                        {
+                            <div class="kv-item"><span>Graphics Primitives Drawn</span><strong class="mono">@Telemetry.GraphicsPrimitivesCount shapes (LINE/CIRCLE/PSET)</strong></div>
+                        }
+                        else
+                        {
+                            <div class="kv-item"><span>Blinking Cells (COLOR 16–31)</span><strong class="mono">@Telemetry.BlinkingCells cells</strong></div>
+                        }
+                        <div class="kv-item kv-span-2">
+                            <span>Required Hardware</span>
+                            <strong class="mono">@Telemetry.RequiredAdapter · Segment @Telemetry.VideoSegmentAddress</strong>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -218,8 +261,12 @@
                     <div class="files-header">
                         <h3 class="int-heading">Mounted Program &amp; Dependency Files (@Session.FileSystem.GetAllFiles().Count)</h3>
                         <label class="btn btn-secondary btn-xs upload-label" for="vfs-asset-upload">
-                            + Upload Assets to @(Session.FileSystem.CurrentDrive):@Session.FileSystem.CurrentDirectory
-                            <InputFile id="vfs-asset-upload" OnChange="HandleAssetUploadAsync" multiple style="display:none;" />
+                            + Upload .BAS / .ZIP / Assets
+                            <InputFile id="vfs-asset-upload"
+                                       OnChange="HandleAssetUploadAsync"
+                                       multiple
+                                       accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.spr"
+                                       style="display:none;" />
                         </label>
                     </div>
 
@@ -328,6 +375,7 @@
     [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
     [Parameter] public MachineTelemetrySnapshot Telemetry { get; set; }
     [Parameter] public EventCallback ProgramLoaded { get; set; }
+    [Parameter] public EventCallback<ImportProgressReport> UploadProgressChanged { get; set; }
 
     private string _activeTab = "memory";
     private char _newDriveLetter = 'E';
@@ -389,29 +437,48 @@
 
     private async Task LoadBasFromVfs(VirtualFileEntry entry)
     {
-        string decoded = Cp437.DecodeBasBytes(entry.Content);
-        Session.LoadProgram(entry.FileName, decoded, mountToDrive: false);
+        var existing = Session.ProgramCatalog.FirstOrDefault(p => p.DosPath.Equals(entry.FullDosPath, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            Session.ActivateCatalogEntry(existing, mountToDrive: false);
+        }
+        else
+        {
+            string decoded = Cp437.DecodeBasBytes(entry.Content);
+            Session.LoadProgram(entry.FileName, decoded, mountToDrive: false, sourceOrigin: "Virtual Disk");
+        }
         await ProgramLoaded.InvokeAsync();
     }
 
     private async Task HandleAssetUploadAsync(InputFileChangeEventArgs e)
     {
-        foreach (var file in e.GetMultipleFiles(25))
+        var files = e.GetMultipleFiles(50);
+        if (files.Count == 0) return;
+
+        var rawFiles = new List<RawUploadedFile>(files.Count);
+        for (int i = 0; i < files.Count; i++)
         {
-            using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+            var file = files[i];
+            await UploadProgressChanged.InvokeAsync(new ImportProgressReport
+            {
+                Percent = 5 + (int)(10.0 * i / Math.Max(1, files.Count)),
+                Stage = "Reading upload",
+                Detail = $"Reading {file.Name} ({file.Size:N0} bytes)...",
+                ProcessedFiles = i,
+                TotalFiles = files.Count
+            });
+
+            using var stream = file.OpenReadStream(maxAllowedSize: 50 * 1024 * 1024);
             using var ms = new MemoryStream();
             await stream.CopyToAsync(ms);
-            byte[] bytes = ms.ToArray();
-
-            string dosPath = $"{Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}\\{file.Name}";
-            Session.FileSystem.WriteFile(dosPath, bytes);
-            Session.LogEvent($"Uploaded {file.Name} ({bytes.Length:N0} B) to {dosPath}.");
-
-            if (file.Name.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
-            {
-                Session.LoadProgram(file.Name, Cp437.DecodeBasBytes(bytes), mountToDrive: false);
-                await ProgramLoaded.InvokeAsync();
-            }
+            rawFiles.Add(new RawUploadedFile { FileName = file.Name, Bytes = ms.ToArray() });
         }
+
+        await Session.ImportUploadedFilesAsync(rawFiles, async report =>
+        {
+            await UploadProgressChanged.InvokeAsync(report);
+        });
+
+        await ProgramLoaded.InvokeAsync();
     }
 }

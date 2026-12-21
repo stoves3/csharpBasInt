@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -19,7 +20,6 @@ namespace stoves3.basInt.web.Services
 
         public string Store(string fileName, byte[] bytes)
         {
-            // Prune entries older than 30 minutes
             var cutoff = DateTime.UtcNow.AddMinutes(-30);
             foreach (var kv in _items)
             {
@@ -43,7 +43,8 @@ namespace stoves3.basInt.web.Services
 
     /// <summary>
     /// Scoped per-browser-circuit QBasic Studio session coordinating the VirtualScreenBuffer,
-    /// VirtualFileSystem, SystemConfig, PC Speaker events, C# Transpiler, and Pausable Interpreter.
+    /// VirtualFileSystem, SystemConfig, PC Speaker events, Program Catalog (built-in + uploaded/ZIP),
+    /// C# Transpiler, and Pausable Interpreter.
     /// </summary>
     public class WebQBasicSession : IQBasicHost, IDisposable
     {
@@ -60,11 +61,17 @@ namespace stoves3.basInt.web.Services
         public SystemConfig Config { get; } = new();
         public PcSpeakerState Speaker { get; } = new();
 
-        public List<SampleBasProgram> BuiltInSamples { get; }
+        public List<ConvertedProgramEntry> ProgramCatalog { get; } = new();
+        public ConvertedProgramEntry ActiveCatalogEntry { get; private set; }
+        public string ActiveProgramId => ActiveCatalogEntry?.Id ?? string.Empty;
+
         public QBasicProgram CurrentProgram { get; private set; }
         public TranspileResult CurrentTranspile { get; private set; }
         public QBasicInterpreter Interpreter { get; private set; }
         public List<RuntimeLogEntry> Logs { get; } = new();
+
+        public bool IsImporting { get; private set; }
+        public ImportProgressReport CurrentImportProgress { get; private set; }
 
         public bool IsWaitingForLineInput
         {
@@ -82,34 +89,60 @@ namespace stoves3.basInt.web.Services
         public WebQBasicSession(ExportArchiveStore exportStore)
         {
             _exportStore = exportStore;
-            BuiltInSamples = SamplePrograms.GetBuiltInSamples();
 
-            // Preload CRAZYKNT.BAS onto C:\QBASIC and select it by default
-            var crazy = BuiltInSamples[0];
+            // Populate catalog with built-in samples (starting with CRAZYKNT.BAS)
+            foreach (var sample in SamplePrograms.GetBuiltInSamples())
+            {
+                var parsed = QBasicParser.Parse(sample.SourceCode, sample.FileName);
+                var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
+                ProgramCatalog.Add(new ConvertedProgramEntry
+                {
+                    Id = "builtin:" + sample.FileName.ToUpperInvariant(),
+                    FileName = sample.FileName.ToUpperInvariant(),
+                    Title = sample.Title,
+                    SourceOrigin = "Built-in",
+                    DosPath = $"C:\\QBASIC\\{sample.FileName.ToUpperInvariant()}",
+                    SourceCode = sample.SourceCode,
+                    Program = parsed,
+                    Transpiled = transpiled
+                });
+            }
+
+            // Mount default CRAZYKNT.BAS and README onto C:\QBASIC
+            var crazy = ProgramCatalog[0];
             FileSystem.WriteTextFile("C:\\QBASIC\\CRAZYKNT.BAS", crazy.SourceCode, "Program");
             FileSystem.WriteTextFile("C:\\QBASIC\\README.TXT", "CRAZY KNIGHT (1995) — QBasic 1.1 Text Adventure\r\nMounted on C:\\QBASIC\\ by csharpBasInt.\r\n", "Data");
 
             Screen.Changed += NotifyChanged;
             FileSystem.Changed += NotifyChanged;
 
-            LoadProgram(crazy.FileName, crazy.SourceCode, mountToDrive: false);
+            ActivateCatalogEntry(crazy, mountToDrive: false);
         }
 
-        public void LoadProgram(string fileName, string sourceText, bool mountToDrive = true)
+        public bool SelectProgramById(string id)
         {
+            var entry = ProgramCatalog.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return false;
+            ActivateCatalogEntry(entry, mountToDrive: entry.SourceOrigin == "Built-in");
+            return true;
+        }
+
+        public void ActivateCatalogEntry(ConvertedProgramEntry entry, bool mountToDrive = false)
+        {
+            if (entry == null) return;
             StopExecution();
 
-            string safeName = string.IsNullOrWhiteSpace(fileName) ? "UNTITLED.BAS" : fileName.ToUpperInvariant();
-            if (!safeName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase)) safeName += ".BAS";
-
-            if (mountToDrive)
+            if (mountToDrive && !string.IsNullOrEmpty(entry.SourceCode))
             {
-                string targetPath = $"{FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}\\{safeName}";
-                FileSystem.WriteTextFile(targetPath, sourceText, "Program");
+                string targetPath = !string.IsNullOrEmpty(entry.DosPath)
+                    ? entry.DosPath
+                    : $"{FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}\\{entry.FileName}";
+                FileSystem.WriteTextFile(targetPath, entry.SourceCode, "Program");
             }
 
-            CurrentProgram = QBasicParser.Parse(sourceText, safeName);
-            CurrentTranspile = QBasicToCSharpTranspiler.Transpile(CurrentProgram);
+            ActiveCatalogEntry = entry;
+            CurrentProgram = entry.Program ?? QBasicParser.Parse(entry.SourceCode, entry.FileName);
+            CurrentTranspile = entry.Transpiled ?? QBasicToCSharpTranspiler.Transpile(CurrentProgram);
             Interpreter = new QBasicInterpreter(CurrentProgram, this, CurrentTranspile.BasToCSharpLineMap);
             Interpreter.StateChanged += NotifyChanged;
 
@@ -119,15 +152,137 @@ namespace stoves3.basInt.web.Services
             Screen.WriteText($"csharpBasInt Virtual PC — {Config.ActiveCpu.Name}", true);
             Screen.SetColor(7, 0);
             Screen.Locate(4, 4);
-            Screen.WriteText($"Loaded: {CurrentProgram.Name} ({CurrentProgram.SourceLines.Length} BAS lines -> {CurrentTranspile.CSharpLines.Length} C# lines)", true);
+            Screen.WriteText($"Loaded: {CurrentProgram.Name} ({CurrentProgram.SourceLines.Length} BAS -> {CurrentTranspile.CSharpLines.Length} C# lines)", true);
             Screen.Locate(5, 4);
-            Screen.WriteText($"Subroutines: {CurrentProgram.Procedures.Count}   Drive: {FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}", true);
+            Screen.WriteText($"Subroutines: {CurrentProgram.Procedures.Count}   Drive: {FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}   [{entry.SourceOrigin}]", true);
             Screen.SetColor(14, 0);
             Screen.Locate(7, 4);
             Screen.WriteText("Press [Run] to start, or hover tokens in the BAS pane for QBasic help.", true);
 
-            LogEvent($"Loaded & transpiled {safeName} ({CurrentProgram.SourceLines.Length} lines, {CurrentProgram.Procedures.Count} SUBs).");
+            LogEvent($"Active program: {entry.FileName} ({CurrentProgram.SourceLines.Length} BAS -> {CurrentTranspile.CSharpLines.Length} C# lines).");
             NotifyChanged();
+        }
+
+        public void LoadProgram(string fileName, string sourceText, bool mountToDrive = true, string sourceOrigin = "Uploaded")
+        {
+            string safeName = string.IsNullOrWhiteSpace(fileName) ? "UNTITLED.BAS" : Path.GetFileName(fileName).ToUpperInvariant();
+            if (!safeName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase)) safeName += ".BAS";
+
+            string dosPath = $"{FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}\\{safeName}";
+            if (mountToDrive)
+            {
+                FileSystem.WriteTextFile(dosPath, sourceText, "Program");
+            }
+
+            var parsed = QBasicParser.Parse(sourceText, safeName);
+            var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
+
+            var entry = new ConvertedProgramEntry
+            {
+                FileName = safeName,
+                Title = $"{Path.GetFileNameWithoutExtension(safeName)} ({sourceOrigin})",
+                SourceOrigin = sourceOrigin,
+                DosPath = dosPath,
+                SourceCode = sourceText,
+                Program = parsed,
+                Transpiled = transpiled
+            };
+
+            RegisterOrUpdateCatalogEntry(entry);
+            ActivateCatalogEntry(entry, mountToDrive: false);
+        }
+
+        /// <summary>
+        /// Imports one or more uploaded files (.BAS, companion assets, or .ZIP packages),
+        /// emitting visible progress updates, adding each converted .BAS program to ProgramCatalog,
+        /// and activating the primary converted program so it is immediately inspectable and playable.
+        /// </summary>
+        public async Task<PackageImportResult> ImportUploadedFilesAsync(
+            IReadOnlyList<RawUploadedFile> uploads,
+            Func<ImportProgressReport, Task> onProgressAsync = null,
+            CancellationToken cancellationToken = default)
+        {
+            IsImporting = true;
+            CurrentImportProgress = new ImportProgressReport
+            {
+                Percent = 2,
+                Stage = "Starting upload",
+                Detail = $"Preparing {uploads?.Count ?? 0} file(s)...",
+                TotalFiles = uploads?.Count ?? 0
+            };
+            NotifyChanged();
+            if (onProgressAsync != null) await onProgressAsync(CurrentImportProgress);
+
+            try
+            {
+                var progress = new SyncProgress<ImportProgressReport>(report =>
+                {
+                    CurrentImportProgress = report;
+                    NotifyChanged();
+                });
+
+                async Task YieldAndPushAsync()
+                {
+                    if (onProgressAsync != null && CurrentImportProgress != null)
+                    {
+                        await onProgressAsync(CurrentImportProgress);
+                    }
+                    await Task.Delay(35, cancellationToken);
+                }
+
+                var result = await BasPackageImporter.ImportAsync(uploads, FileSystem, progress, YieldAndPushAsync, cancellationToken);
+
+                foreach (var imported in result.ImportedPrograms)
+                {
+                    RegisterOrUpdateCatalogEntry(imported);
+                }
+
+                if (result.PrimaryProgram != null)
+                {
+                    ActivateCatalogEntry(result.PrimaryProgram, mountToDrive: false);
+                }
+
+                foreach (var warn in result.Warnings)
+                {
+                    LogEvent($"Import warning: {warn}");
+                }
+
+                if (onProgressAsync != null && CurrentImportProgress != null)
+                {
+                    await onProgressAsync(CurrentImportProgress);
+                }
+
+                return result;
+            }
+            finally
+            {
+                IsImporting = false;
+                NotifyChanged();
+            }
+        }
+
+        private sealed class SyncProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> _handler;
+            public SyncProgress(Action<T> handler) => _handler = handler;
+            public void Report(T value) => _handler(value);
+        }
+
+        private void RegisterOrUpdateCatalogEntry(ConvertedProgramEntry entry)
+        {
+            // Keep built-in entries intact; replace existing uploaded entry only if same DOS path & origin
+            int existingIdx = ProgramCatalog.FindIndex(p =>
+                p.SourceOrigin != "Built-in" &&
+                p.DosPath.Equals(entry.DosPath, StringComparison.OrdinalIgnoreCase));
+
+            if (existingIdx >= 0)
+            {
+                ProgramCatalog[existingIdx] = entry;
+            }
+            else
+            {
+                ProgramCatalog.Add(entry);
+            }
         }
 
         public void StartRun()
@@ -169,7 +324,6 @@ namespace stoves3.basInt.web.Services
             if (Interpreter == null) return;
             if (Interpreter.Status == ExecutionStatus.Ready || Interpreter.Status == ExecutionStatus.Completed || Interpreter.Status == ExecutionStatus.Error)
             {
-                // Start in paused single-step mode
                 StopExecution();
                 _runCts = new CancellationTokenSource();
                 var ct = _runCts.Token;
@@ -248,7 +402,6 @@ namespace stoves3.basInt.web.Services
                 }
             }
 
-            // Regular INKEY$ / SLEEP keypress
             string mapped = key == "Enter" ? "\r" : (key == "Space" ? " " : key);
             if (mapped.Length == 1)
             {
@@ -272,7 +425,6 @@ namespace stoves3.basInt.web.Services
                 }
             }
 
-            // If not waiting for INPUT, push each character to INKEY$ queue
             foreach (char ch in line ?? string.Empty)
             {
                 _keyQueue.Enqueue(ch.ToString());
@@ -325,10 +477,7 @@ namespace stoves3.basInt.web.Services
                 {
                     await SpeakerToneRequested.Invoke(tone);
                 }
-                catch
-                {
-                    // Client disconnected or audio locked before user gesture
-                }
+                catch { }
             }
 
             int totalMs = tone.DurationMs + tone.GapMs;
