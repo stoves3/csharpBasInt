@@ -32,47 +32,15 @@
              tabindex="0"
              @onclick="FocusScreenAsync"
              @onkeydown="HandleKeyDown"
+             @onkeyup="HandleKeyUp"
              @onkeydown:preventDefault="@_preventDefaultKey">
             @if (Session.Screen.IsGraphicsMode)
             {
-                var gfx = Session.Screen.SnapshotGraphicsCommands();
-                if (gfx.Count > 0)
-                {
-                    <svg class="crt-gfx-overlay"
-                         viewBox="0 0 @Session.Screen.PixelWidth @Session.Screen.PixelHeight"
-                         preserveAspectRatio="none"
-                         aria-hidden="true">
-                        @foreach (var cmd in gfx)
-                        {
-                            string stroke = Session.Config.ResolveColorHex(cmd.ColorIndex, isBackground: false);
-                            if (cmd.Kind == "LINE" && cmd.IsBox)
-                            {
-                                double x = Math.Min(cmd.X1, cmd.X2);
-                                double y = Math.Min(cmd.Y1, cmd.Y2);
-                                double w = Math.Abs(cmd.X2 - cmd.X1);
-                                double h = Math.Abs(cmd.Y2 - cmd.Y1);
-                                <rect x="@F(x)" y="@F(y)" width="@F(w)" height="@F(h)"
-                                      stroke="@stroke"
-                                      stroke-width="1.5"
-                                      fill="@(cmd.Filled ? stroke : "none")" />
-                            }
-                            else if (cmd.Kind == "LINE")
-                            {
-                                <line x1="@F(cmd.X1)" y1="@F(cmd.Y1)" x2="@F(cmd.X2)" y2="@F(cmd.Y2)"
-                                      stroke="@stroke" stroke-width="1.5" />
-                            }
-                            else if (cmd.Kind == "CIRCLE")
-                            {
-                                <circle cx="@F(cmd.X1)" cy="@F(cmd.Y1)" r="@F(Math.Max(1, cmd.Radius))"
-                                        stroke="@stroke" stroke-width="1.5" fill="none" />
-                            }
-                            else if (cmd.Kind == "PSET" || cmd.Kind == "PRESET")
-                            {
-                                <rect x="@F(cmd.X1)" y="@F(cmd.Y1)" width="2" height="2" fill="@stroke" />
-                            }
-                        }
-                    </svg>
-                }
+                <canvas id="qbasic-gfx-canvas"
+                        class="crt-gfx-canvas"
+                        width="@Session.Screen.PixelWidth"
+                        height="@Session.Screen.PixelHeight"
+                        aria-label="QBasic Graphics Framebuffer"></canvas>
             }
 
             @{
@@ -116,7 +84,7 @@
                 else
                 {
                     <div class="quick-keys" aria-label="Quick keyboard controls">
-                        <span class="quick-keys-hint">Click screen to type directly, or press:</span>
+                        <span class="quick-keys-hint">Click screen to type, or:</span>
                         <button type="button" id="qkey-1" class="qkey-btn" @onclick='() => SendQuickKey("1")'>1</button>
                         <button type="button" id="qkey-2" class="qkey-btn" @onclick='() => SendQuickKey("2")'>2</button>
                         <button type="button" id="qkey-3" class="qkey-btn" @onclick='() => SendQuickKey("3")'>3</button>
@@ -124,9 +92,15 @@
                         <button type="button" id="qkey-5" class="qkey-btn" @onclick='() => SendQuickKey("5")'>5</button>
                         <button type="button" id="qkey-6" class="qkey-btn" @onclick='() => SendQuickKey("6")'>6</button>
                         <span class="qkey-sep"></span>
+                        <button type="button" id="qkey-up" class="qkey-btn" title="Arrow Up (CHR$(0)+'H')" @onclick='() => SendQuickKey("ArrowUp")'>↑</button>
+                        <button type="button" id="qkey-down" class="qkey-btn" title="Arrow Down (CHR$(0)+'P')" @onclick='() => SendQuickKey("ArrowDown")'>↓</button>
+                        <button type="button" id="qkey-left" class="qkey-btn" title="Arrow Left (CHR$(0)+'K')" @onclick='() => SendQuickKey("ArrowLeft")'>←</button>
+                        <button type="button" id="qkey-right" class="qkey-btn" title="Arrow Right (CHR$(0)+'M')" @onclick='() => SendQuickKey("ArrowRight")'>→</button>
+                        <span class="qkey-sep"></span>
                         <button type="button" id="qkey-y" class="qkey-btn" @onclick='() => SendQuickKey("Y")'>Y</button>
                         <button type="button" id="qkey-n" class="qkey-btn" @onclick='() => SendQuickKey("N")'>N</button>
                         <button type="button" id="qkey-space" class="qkey-btn qkey-wide" @onclick='() => SendQuickKey(" ")'>SPACE</button>
+                        <button type="button" id="qkey-esc" class="qkey-btn qkey-wide" @onclick='() => SendQuickKey("Escape")'>ESC</button>
                     </div>
                 }
             </div>
@@ -140,8 +114,38 @@
 
     private string _lineInputBox = string.Empty;
     private bool _preventDefaultKey;
+    private long _lastRenderedPixelVersion = -1;
+    private MonitorProfileId _lastMonitorProfile;
 
-    private static string F(double v) => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Session.Screen.IsGraphicsMode)
+        {
+            long pv = Session.Screen.PixelVersion;
+            if (pv != _lastRenderedPixelVersion || _lastMonitorProfile != Session.Config.MonitorProfileId)
+            {
+                _lastRenderedPixelVersion = pv;
+                _lastMonitorProfile = Session.Config.MonitorProfileId;
+                byte[] rgba = Session.Screen.SnapshotRgbaPixels(Session.Config);
+                if (rgba.Length > 0)
+                {
+                    try
+                    {
+                        await JS.InvokeVoidAsync("qbasicStudio.renderPixelBuffer",
+                            "qbasic-gfx-canvas",
+                            Session.Screen.PixelWidth,
+                            Session.Screen.PixelHeight,
+                            rgba);
+                    }
+                    catch { }
+                }
+            }
+        }
+        else if (_lastRenderedPixelVersion != -1)
+        {
+            _lastRenderedPixelVersion = -1;
+        }
+    }
 
     private string GetMonitorClass() => Session.Config.MonitorProfileId switch
     {
@@ -200,21 +204,32 @@
 
     private void HandleKeyDown(KeyboardEventArgs e)
     {
-        if (e.CtrlKey || e.AltKey || e.MetaKey)
+        Session.UpdateKeyModifiers(e.ShiftKey, e.CtrlKey, e.AltKey);
+
+        if (e.CtrlKey || e.MetaKey)
         {
             _preventDefaultKey = false;
             return;
         }
 
-        if (e.Key == " " || e.Key == "Enter" || e.Key == "Backspace" || e.Key.Length == 1)
+        if (e.Key is " " or "Enter" or "Backspace" or "Escape" or "Tab"
+            or "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight"
+            or "Home" or "End" or "PageUp" or "PageDown" or "Delete" or "Insert"
+            or "F1" or "F2" or "F3" or "F4" or "F5" or "F6" or "F7" or "F8" or "F9" or "F10"
+            || e.Key.Length == 1)
         {
             _preventDefaultKey = true;
-            Session.SendKey(e.Key == " " ? " " : e.Key);
+            Session.SendKey(e.Key);
         }
         else
         {
             _preventDefaultKey = false;
         }
+    }
+
+    private void HandleKeyUp(KeyboardEventArgs e)
+    {
+        Session.UpdateKeyModifiers(e.ShiftKey, e.CtrlKey, e.AltKey);
     }
 
     private async Task SendQuickKey(string key)

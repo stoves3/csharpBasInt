@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using stoves3.basInt.csharp.basFuncs;
@@ -15,10 +17,13 @@ namespace stoves3.basInt.csharp.conversion
         None,
         Goto,
         GosubReturn,
+        ResumeNext,
+        ResumeRetry,
         ExitFor,
         ExitDo,
         ExitSub,
         ExitFunction,
+        RunProgram,
         EndProgram
     }
 
@@ -30,6 +35,9 @@ namespace stoves3.basInt.csharp.conversion
         public static FlowSignal None => new FlowSignal { Kind = FlowSignalKind.None };
         public static FlowSignal Goto(string label) => new FlowSignal { Kind = FlowSignalKind.Goto, TargetLabel = label };
         public static FlowSignal Return(string label = null) => new FlowSignal { Kind = FlowSignalKind.GosubReturn, TargetLabel = label };
+        public static FlowSignal ResumeNext => new FlowSignal { Kind = FlowSignalKind.ResumeNext };
+        public static FlowSignal ResumeRetry => new FlowSignal { Kind = FlowSignalKind.ResumeRetry };
+        public static FlowSignal RunProgram(string target) => new FlowSignal { Kind = FlowSignalKind.RunProgram, TargetLabel = target };
         public static FlowSignal EndProgram => new FlowSignal { Kind = FlowSignalKind.EndProgram };
         public static FlowSignal Exit(string target) => new FlowSignal
         {
@@ -44,18 +52,30 @@ namespace stoves3.basInt.csharp.conversion
     }
 
     /// <summary>
-    /// Interactive, asynchronous, pausable & single-steppable QBasic execution engine.
-    /// Supports CPU clock throttling, breakpoints, live variable & memory telemetry,
-    /// full SUB/FUNCTION/SHARED/GOSUB scoping, PC speaker MML audio, and virtual DOS disk I/O.
+    /// Interactive, asynchronous, pausable &amp; single-steppable QBasic execution engine.
+    /// Supports UDTs (TYPE...END TYPE), ByRef SUB parameters, VGA pixel graphics (PSET/LINE/CIRCLE/PAINT/POINT),
+    /// authentic binary GET/PUT sprites &amp; BSAVE/BLOAD files, DEF SEG/VARSEG/VARPTR/PEEK,
+    /// ON ERROR GOTO/RESUME, Virtual DOS SHELL commands, and multi-program RUN/CHAIN execution.
     /// </summary>
     public class QBasicInterpreter
     {
+        private class UdtInstance
+        {
+            public string TypeName { get; init; }
+            public Dictionary<string, QBasicValue> Fields { get; } = new Dictionary<string, QBasicValue>(StringComparer.OrdinalIgnoreCase);
+        }
+
         private class ArrayStorage
         {
             public string Name { get; init; }
+            public int SegmentId { get; init; }
+            public int[] LowerBounds { get; init; }
             public int[] UpperBounds { get; init; }
             public QBasicDataType ElementType { get; init; }
+            public string UdtTypeName { get; init; }
             public Dictionary<string, QBasicValue> Cells { get; } = new Dictionary<string, QBasicValue>();
+            public Dictionary<string, UdtInstance> UdtCells { get; } = new Dictionary<string, UdtInstance>();
+            public byte[] BinaryBuffer { get; set; }
         }
 
         private class ExecutionFrame
@@ -65,34 +85,44 @@ namespace stoves3.basInt.csharp.conversion
             public int CurrentBasLine { get; set; }
             public int ReturnBasLine { get; init; }
             public Dictionary<string, QBasicValue> Locals { get; } = new Dictionary<string, QBasicValue>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, UdtInstance> LocalUdts { get; } = new Dictionary<string, UdtInstance>(StringComparer.OrdinalIgnoreCase);
             public HashSet<string> SharedBindings { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public bool IsMain { get; init; }
             public List<BasStatement> ProcedureStatements { get; set; }
             public Dictionary<string, int> ProcedureLabelIndex { get; set; }
         }
 
-        private readonly QBasicProgram _program;
+        private QBasicProgram _program;
         private readonly IQBasicHost _host;
         private readonly QBasicLibrary _lib = new QBasicLibrary();
         private readonly QBasicFileManager _fileManager;
-        private readonly IReadOnlyDictionary<int, List<int>> _basToCSharpLineMap;
+        private IReadOnlyDictionary<int, List<int>> _basToCSharpLineMap;
 
         private readonly Dictionary<string, QBasicValue> _globalVars = new Dictionary<string, QBasicValue>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, UdtInstance> _globalUdts = new Dictionary<string, UdtInstance>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _dimSharedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, QBasicValue> _constants = new Dictionary<string, QBasicValue>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, ArrayStorage> _arrays = new Dictionary<string, ArrayStorage>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, string> _segmentToArray = new Dictionary<int, string>();
         private readonly Stack<ExecutionFrame> _callStack = new Stack<ExecutionFrame>();
         private readonly HashSet<int> _breakpoints = new HashSet<int>();
         private readonly object _stateLock = new object();
 
+        private int _nextSegmentId = 0x6000;
+        private int _currentDefSeg = 0x5000;
+        private string _errorHandlerLabel;
+        private int _lastErrorCode;
+        private int _lastErrorLine;
+        private bool _inErrorHandler;
+
         private int _dataPointer;
         private long _instructionsExecuted;
-        private Stopwatch _stopwatch = new Stopwatch();
+        private readonly Stopwatch _stopwatch = new Stopwatch();
         private int _currentBasLine;
         private string _currentStatementPreview = string.Empty;
         private ExecutionStatus _status = ExecutionStatus.Ready;
         private string _errorMessage;
 
-        // Pause / Step synchronization
         private volatile bool _pauseRequested;
         private volatile bool _stepOneRequested;
         private TaskCompletionSource<bool> _resumeTcs;
@@ -103,6 +133,7 @@ namespace stoves3.basInt.csharp.conversion
         public int CurrentBasLine => _currentBasLine;
         public int CurrentCSharpLine => MapBasToCSharpLine(_currentBasLine);
         public string ErrorMessage => _errorMessage;
+        public QBasicProgram ActiveProgram => _program;
         public IReadOnlyCollection<int> Breakpoints { get { lock (_stateLock) return _breakpoints.ToList(); } }
 
         public event Action StateChanged;
@@ -178,27 +209,45 @@ namespace stoves3.basInt.csharp.conversion
 
         public async Task RunAsync(CancellationToken cancellationToken)
         {
-            ResetRuntimeState();
-            _status = ExecutionStatus.Running;
             _stopwatch.Restart();
-            StateChanged?.Invoke();
-
-            var mainFrame = new ExecutionFrame
-            {
-                ProcedureName = "MAIN",
-                Kind = "MAIN",
-                IsMain = true,
-                CurrentBasLine = _program.MainStatements.FirstOrDefault()?.SourceLine ?? 1
-            };
-
-            lock (_stateLock) _callStack.Push(mainFrame);
 
             try
             {
-                var sig = await ExecuteStatementListAsync(_program.MainStatements, mainFrame, cancellationToken);
-                if (sig.Kind == FlowSignalKind.EndProgram || sig.Kind == FlowSignalKind.None)
+                while (true)
                 {
-                    _status = ExecutionStatus.Completed;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ResetRuntimeState();
+                    _status = ExecutionStatus.Running;
+                    StateChanged?.Invoke();
+
+                    var mainFrame = new ExecutionFrame
+                    {
+                        ProcedureName = "MAIN",
+                        Kind = "MAIN",
+                        IsMain = true,
+                        CurrentBasLine = _program.MainStatements.FirstOrDefault()?.SourceLine ?? 1
+                    };
+
+                    lock (_stateLock) _callStack.Push(mainFrame);
+
+                    var sig = await ExecuteStatementListAsync(_program.MainStatements, mainFrame, cancellationToken);
+
+                    if (sig.Kind == FlowSignalKind.RunProgram)
+                    {
+                        _fileManager.Close();
+                        if (TryLoadChainedProgram(sig.TargetLabel))
+                        {
+                            continue;
+                        }
+                        _status = ExecutionStatus.Completed;
+                        break;
+                    }
+
+                    if (sig.Kind == FlowSignalKind.EndProgram || sig.Kind == FlowSignalKind.None)
+                    {
+                        _status = ExecutionStatus.Completed;
+                    }
+                    break;
                 }
             }
             catch (OperationCanceledException)
@@ -219,14 +268,60 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private bool TryLoadChainedProgram(string rawTarget)
+        {
+            if (string.IsNullOrWhiteSpace(rawTarget)) return true; // RUN with no arg restarts current program
+
+            string target = rawTarget.Trim();
+            string targetWithExt = target.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase) ? target : target + ".BAS";
+
+            string resolvedName = null;
+            string sourceText = null;
+
+            if (_host.TryResolveBasProgram(target, out resolvedName, out sourceText) ||
+                _host.TryResolveBasProgram(targetWithExt, out resolvedName, out sourceText))
+            {
+                // Found via host catalog
+            }
+            else if (_host.FileSystem.TryGetFile(targetWithExt, out var vfsEntry) ||
+                     _host.FileSystem.TryGetFile(target, out vfsEntry))
+            {
+                resolvedName = vfsEntry.FileName;
+                sourceText = Cp437.DecodeBasBytes(vfsEntry.Content);
+            }
+
+            if (sourceText == null)
+            {
+                _host.LogEvent($"RUN target '{targetWithExt}' not found in virtual disk or program catalog.");
+                _host.Screen.WriteText($"[RUN] Program '{targetWithExt}' not found on disk. Upload it to Virtual DOS to chain.", true);
+                return false;
+            }
+
+            _program = QBasicParser.Parse(sourceText, resolvedName);
+            var transpiled = QBasicToCSharpTranspiler.Transpile(_program);
+            _basToCSharpLineMap = transpiled.BasToCSharpLineMap;
+            _host.LogEvent($"Chained execution via RUN -> {resolvedName} ({_program.SourceLines.Length} lines).");
+            _host.OnProgramChained(resolvedName, sourceText);
+            return true;
+        }
+
         private void ResetRuntimeState()
         {
             lock (_stateLock)
             {
                 _globalVars.Clear();
+                _globalUdts.Clear();
+                _dimSharedNames.Clear();
                 _constants.Clear();
                 _arrays.Clear();
+                _segmentToArray.Clear();
                 _callStack.Clear();
+                _nextSegmentId = 0x6000;
+                _currentDefSeg = 0x5000;
+                _errorHandlerLabel = null;
+                _lastErrorCode = 0;
+                _lastErrorLine = 0;
+                _inErrorHandler = false;
                 _dataPointer = 0;
                 _instructionsExecuted = 0;
                 _currentBasLine = 0;
@@ -244,14 +339,11 @@ namespace stoves3.basInt.csharp.conversion
 
         private async Task<FlowSignal> ExecuteStatementListAsync(List<BasStatement> statements, ExecutionFrame frame, CancellationToken ct, int startIp = 0)
         {
-            // Build label lookup index for this statement list
             var labelIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < statements.Count; i++)
             {
                 if (statements[i] is LabelStmt lbl)
-                {
                     labelIndex[lbl.LabelName] = i;
-                }
             }
 
             if (frame.ProcedureStatements == null)
@@ -260,8 +352,8 @@ namespace stoves3.basInt.csharp.conversion
                 frame.ProcedureLabelIndex = labelIndex;
             }
 
-            var gosubReturnStack = new Stack<int>();
             int ip = startIp;
+            int errorResumeIp = -1;
 
             while (ip < statements.Count)
             {
@@ -276,7 +368,31 @@ namespace stoves3.basInt.csharp.conversion
 
                 await BeforeStatementAsync(stmt, frame, ct);
 
-                var sig = await ExecuteStatementAsync(stmt, frame, labelIndex, gosubReturnStack, ip, ct);
+                FlowSignal sig;
+                try
+                {
+                    sig = await ExecuteStatementAsync(stmt, frame, ct);
+                }
+                catch (Exception ex) when (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0" && ex is not OperationCanceledException)
+                {
+                    _lastErrorCode = ex is FileNotFoundException ? 53 : 5;
+                    _lastErrorLine = stmt.SourceLine;
+
+                    if (_errorHandlerLabel == "__RESUME_NEXT__")
+                    {
+                        ip++;
+                        continue;
+                    }
+
+                    if (!_inErrorHandler && labelIndex.TryGetValue(_errorHandlerLabel, out int errIp))
+                    {
+                        _inErrorHandler = true;
+                        errorResumeIp = ip;
+                        ip = errIp;
+                        continue;
+                    }
+                    throw;
+                }
 
                 switch (sig.Kind)
                 {
@@ -291,33 +407,39 @@ namespace stoves3.basInt.csharp.conversion
                         }
                         else
                         {
-                            // Propagate upward (e.g., GOTO from inside IF/SELECT/FOR to outer label in same procedure!)
                             return sig;
+                        }
+                        break;
+
+                    case FlowSignalKind.ResumeNext:
+                        _inErrorHandler = false;
+                        if (errorResumeIp >= 0)
+                        {
+                            ip = errorResumeIp + 1;
+                            errorResumeIp = -1;
+                        }
+                        else
+                        {
+                            ip++;
+                        }
+                        break;
+
+                    case FlowSignalKind.ResumeRetry:
+                        _inErrorHandler = false;
+                        if (errorResumeIp >= 0)
+                        {
+                            ip = errorResumeIp;
+                            errorResumeIp = -1;
+                        }
+                        else
+                        {
+                            ip++;
                         }
                         break;
 
                     case FlowSignalKind.GosubReturn:
-                        if (!string.IsNullOrEmpty(sig.TargetLabel) && labelIndex.TryGetValue(sig.TargetLabel, out int retTarget))
-                        {
-                            if (gosubReturnStack.Count > 0) gosubReturnStack.Pop();
-                            ip = retTarget;
-                        }
-                        else if (gosubReturnStack.Count > 0)
-                        {
-                            ip = gosubReturnStack.Pop();
-                            lock (_stateLock)
-                            {
-                                if (_callStack.Count > 0 && _callStack.Peek().Kind == "GOSUB")
-                                    _callStack.Pop();
-                            }
-                        }
-                        else
-                        {
-                            return sig;
-                        }
-                        break;
-
                     case FlowSignalKind.EndProgram:
+                    case FlowSignalKind.RunProgram:
                     case FlowSignalKind.ExitSub:
                     case FlowSignalKind.ExitFunction:
                     case FlowSignalKind.ExitFor:
@@ -356,7 +478,6 @@ namespace stoves3.basInt.csharp.conversion
             }
             else if (_stepOneRequested)
             {
-                // Execute this single statement, then pause before the next one
                 lock (_stateLock)
                 {
                     _stepOneRequested = false;
@@ -365,19 +486,18 @@ namespace stoves3.basInt.csharp.conversion
                 StateChanged?.Invoke();
             }
 
-            // Simulate historical CPU speed
             double targetSps = _host.Config.EffectiveStatementsPerSecond;
             if (targetSps > 0)
             {
                 _cpuDebtMs += 1000.0 / targetSps;
                 if (_cpuDebtMs >= 15.0)
                 {
-                    int sleepMs = Math.Min(60, (int)_cpuDebtMs);
+                    int sleepMs = Math.Min(50, (int)_cpuDebtMs);
                     _cpuDebtMs -= sleepMs;
                     await Task.Delay(sleepMs, ct);
                 }
             }
-            else if (_instructionsExecuted % 400 == 0)
+            else if (_instructionsExecuted % 500 == 0)
             {
                 await Task.Yield();
             }
@@ -400,13 +520,7 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
-        private async Task<FlowSignal> ExecuteStatementAsync(
-            BasStatement stmt,
-            ExecutionFrame frame,
-            Dictionary<string, int> currentLabelIndex,
-            Stack<int> gosubReturnStack,
-            int currentIp,
-            CancellationToken ct)
+        private async Task<FlowSignal> ExecuteStatementAsync(BasStatement stmt, ExecutionFrame frame, CancellationToken ct)
         {
             switch (stmt)
             {
@@ -421,20 +535,54 @@ namespace stoves3.basInt.csharp.conversion
                 case DimStmt dim:
                     foreach (var decl in dim.Declarations)
                     {
+                        bool isUdt = !string.IsNullOrEmpty(decl.ExplicitType) && _program.UserTypes.ContainsKey(decl.ExplicitType);
+                        if (dim.IsShared)
+                        {
+                            _dimSharedNames.Add(decl.Name);
+                            frame.SharedBindings.Add(decl.Name);
+                        }
+
                         if (decl.Dimensions.Count > 0)
                         {
-                            var bounds = new int[decl.Dimensions.Count];
+                            var lowers = new int[decl.Dimensions.Count];
+                            var uppers = new int[decl.Dimensions.Count];
                             for (int i = 0; i < decl.Dimensions.Count; i++)
-                                bounds[i] = Math.Max(0, EvalExpr(decl.Dimensions[i], frame).AsInt());
+                            {
+                                lowers[i] = i < decl.LowerBounds.Count ? EvalExpr(decl.LowerBounds[i], frame).AsInt() : 0;
+                                uppers[i] = Math.Max(lowers[i], EvalExpr(decl.Dimensions[i], frame).AsInt());
+                            }
                             var type = ParseExplicitType(decl.ExplicitType, decl.Name);
-                            _arrays[decl.Name] = new ArrayStorage { Name = decl.Name, UpperBounds = bounds, ElementType = type };
+                            AllocateArray(decl.Name, lowers, uppers, type, isUdt ? decl.ExplicitType : null);
+                        }
+                        else if (isUdt)
+                        {
+                            var inst = CreateUdtInstance(decl.ExplicitType);
+                            lock (_stateLock)
+                            {
+                                if (dim.IsShared || frame.IsMain) _globalUdts[decl.Name] = inst;
+                                else frame.LocalUdts[decl.Name] = inst;
+                            }
                         }
                         else
                         {
-                            if (dim.IsShared) frame.SharedBindings.Add(decl.Name);
                             var type = ParseExplicitType(decl.ExplicitType, decl.Name);
                             var def = type == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, type);
                             SetVariable(decl.Name, def, frame, forceGlobal: dim.IsShared);
+                        }
+                    }
+                    return FlowSignal.None;
+
+                case EraseStmt erase:
+                    lock (_stateLock)
+                    {
+                        foreach (var name in erase.ArrayNames)
+                        {
+                            if (_arrays.TryGetValue(name, out var arr))
+                            {
+                                arr.Cells.Clear();
+                                arr.UdtCells.Clear();
+                                arr.BinaryBuffer = null;
+                            }
                         }
                     }
                     return FlowSignal.None;
@@ -446,20 +594,21 @@ namespace stoves3.basInt.csharp.conversion
                 case AssignStmt assign:
                 {
                     var val = EvalExpr(assign.Value, frame);
-                    if (assign.ArrayIndices != null && assign.ArrayIndices.Count > 0)
+                    AssignToTarget(new AssignTarget
                     {
-                        SetArrayElement(assign.VariableName, assign.ArrayIndices.Select(e => EvalExpr(e, frame).AsInt()).ToArray(), val);
-                    }
-                    else
-                    {
-                        SetVariable(assign.VariableName, val, frame);
-                    }
+                        VariableName = assign.VariableName,
+                        ArrayIndices = assign.ArrayIndices,
+                        MemberField = assign.MemberField
+                    }, val, frame);
                     return FlowSignal.None;
                 }
 
-                case ClsStmt:
-                    _host.Screen.Cls();
+                case ClsStmt cls:
+                {
+                    int mode = cls.Mode != null ? EvalExpr(cls.Mode, frame).AsInt() : 0;
+                    _host.Screen.Cls(mode);
                     return FlowSignal.None;
+                }
 
                 case ScreenStmt scr:
                 {
@@ -579,10 +728,9 @@ namespace stoves3.basInt.csharp.conversion
                             }
                         }
                     }
-                    // Fallback: if label is actually a SUB name
                     if (_program.Procedures.ContainsKey(gs.TargetLabel))
                     {
-                        return await InvokeProcedureAsync(gs.TargetLabel, Array.Empty<QBasicValue>(), stmt.SourceLine, ct);
+                        return await InvokeProcedureAsync(gs.TargetLabel, Array.Empty<BasExpr>(), frame, stmt.SourceLine, ct);
                     }
                     throw new InvalidOperationException($"GOSUB target label not found: {gs.TargetLabel}");
 
@@ -591,9 +739,8 @@ namespace stoves3.basInt.csharp.conversion
 
                 case CallStmt call:
                 {
-                    var argVals = call.Arguments.Select(a => EvalExpr(a, frame)).ToList();
-                    var sig = await InvokeProcedureAsync(call.ProcedureName, argVals, stmt.SourceLine, ct);
-                    return sig.Kind == FlowSignalKind.EndProgram ? sig : FlowSignal.None;
+                    var sig = await InvokeProcedureAsync(call.ProcedureName, call.Arguments, frame, stmt.SourceLine, ct);
+                    return (sig.Kind == FlowSignalKind.EndProgram || sig.Kind == FlowSignalKind.RunProgram) ? sig : FlowSignal.None;
                 }
 
                 case IfStmt ifStmt:
@@ -607,24 +754,14 @@ namespace stoves3.basInt.csharp.conversion
                     return FlowSignal.None;
 
                 case SelectCaseStmt sel:
-                {
-                    var testVal = EvalExpr(sel.TestExpression, frame);
-                    foreach (var clause in sel.Cases)
-                    {
-                        if (clause.IsElse || MatchesCaseClause(testVal, clause, frame))
-                        {
-                            return await ExecuteStatementListAsync(clause.Statements, frame, ct);
-                        }
-                    }
-                    return FlowSignal.None;
-                }
+                    return await ExecuteSelectCaseAsync(sel, frame, ct);
 
                 case ForStmt forStmt:
                 {
                     double start = EvalExpr(forStmt.StartExpr, frame).AsDouble();
                     double end = EvalExpr(forStmt.EndExpr, frame).AsDouble();
                     double step = forStmt.StepExpr != null ? EvalExpr(forStmt.StepExpr, frame).AsDouble() : 1.0;
-                    var varType = QBasicValue.InferTypeFromName(forStmt.LoopVar);
+                    var varType = _program.ResolveDefaultType(forStmt.LoopVar);
                     SetVariable(forStmt.LoopVar, QBasicValue.FromNumber(start, varType), frame);
 
                     while (true)
@@ -681,35 +818,71 @@ namespace stoves3.basInt.csharp.conversion
                 case EndProgramStmt:
                     return FlowSignal.EndProgram;
 
+                case RunProgramStmt runStmt:
+                {
+                    string target = runStmt.TargetProgram != null ? EvalExpr(runStmt.TargetProgram, frame).AsString() : string.Empty;
+                    return FlowSignal.RunProgram(target);
+                }
+
+                case ShellStmt shellStmt:
+                {
+                    string cmd = shellStmt.CommandExpr != null ? EvalExpr(shellStmt.CommandExpr, frame).AsString() : string.Empty;
+                    ExecuteVirtualDosShell(cmd);
+                    return FlowSignal.None;
+                }
+
+                case OnErrorStmt onErr:
+                    _errorHandlerLabel = onErr.TargetLabel;
+                    return FlowSignal.None;
+
+                case ResumeStmt res:
+                    if (res.IsNext) return FlowSignal.ResumeNext;
+                    if (!string.IsNullOrEmpty(res.TargetLabel))
+                    {
+                        _inErrorHandler = false;
+                        return FlowSignal.Goto(res.TargetLabel);
+                    }
+                    return FlowSignal.ResumeRetry;
+
                 case RandomizeStmt rand:
                     _lib.Randomize(rand.Seed != null ? EvalExpr(rand.Seed, frame).AsDouble() : null);
                     return FlowSignal.None;
 
                 case SwapStmt swap:
                 {
-                    var a = GetVariable(swap.VarA, frame);
-                    var b = GetVariable(swap.VarB, frame);
-                    SetVariable(swap.VarA, b, frame);
-                    SetVariable(swap.VarB, a, frame);
+                    var leftT = swap.Left ?? new AssignTarget { VariableName = swap.VarA };
+                    var rightT = swap.Right ?? new AssignTarget { VariableName = swap.VarB };
+                    var a = ReadTargetValue(leftT, frame);
+                    var b = ReadTargetValue(rightT, frame);
+                    AssignToTarget(leftT, b, frame);
+                    AssignToTarget(rightT, a, frame);
                     return FlowSignal.None;
                 }
 
                 case ReadStmt read:
-                    foreach (var vName in read.TargetVariables)
+                {
+                    var targets = read.Targets.Count > 0
+                        ? read.Targets
+                        : read.TargetVariables.Select(v => new AssignTarget { VariableName = v }).ToList();
+                    foreach (var t in targets)
                     {
                         if (_dataPointer >= _program.DataItems.Count)
                             throw new InvalidOperationException("Out of DATA");
                         object item = _program.DataItems[_dataPointer++];
-                        var targetType = QBasicValue.InferTypeFromName(vName);
+                        var targetType = _program.ResolveDefaultType(t.MemberField ?? t.VariableName);
                         QBasicValue val = item is double d
                             ? QBasicValue.FromNumber(d, targetType)
                             : QBasicValue.FromString(item?.ToString() ?? string.Empty).CoerceTo(targetType);
-                        SetVariable(vName, val, frame);
+                        AssignToTarget(t, val, frame);
                     }
                     return FlowSignal.None;
+                }
 
-                case RestoreStmt:
-                    _dataPointer = 0;
+                case RestoreStmt rest:
+                    if (!string.IsNullOrEmpty(rest.TargetLabel) && _program.DataLabelOffsets.TryGetValue(rest.TargetLabel, out int off))
+                        _dataPointer = off;
+                    else
+                        _dataPointer = 0;
                     return FlowSignal.None;
 
                 case OpenStmt open:
@@ -747,6 +920,10 @@ namespace stoves3.basInt.csharp.conversion
                     return FlowSignal.None;
                 }
 
+                case MkDirStmt mk:
+                    _host.LogEvent($"Virtual DOS MKDIR: {EvalExpr(mk.Path, frame).AsString()}");
+                    return FlowSignal.None;
+
                 case FilesListStmt:
                 {
                     var files = _host.FileSystem.GetFilesOnDrive(_host.FileSystem.CurrentDrive);
@@ -757,25 +934,333 @@ namespace stoves3.basInt.csharp.conversion
                 }
 
                 case GraphicsStmt gfx:
+                    ExecuteGraphics(gfx, frame);
+                    return FlowSignal.None;
+
+                case GetGraphicsStmt getGfx:
                 {
-                    int cIdx = gfx.ColorExpr != null ? EvalExpr(gfx.ColorExpr, frame).AsInt() : _host.Screen.CurrentForeground;
-                    _host.Screen.AddGraphicsCommand(new GraphicsDrawCommand
+                    int x1 = EvalExpr(getGfx.X1, frame).AsInt();
+                    int y1 = EvalExpr(getGfx.Y1, frame).AsInt();
+                    int x2 = EvalExpr(getGfx.X2, frame).AsInt();
+                    int y2 = EvalExpr(getGfx.Y2, frame).AsInt();
+                    byte[] sprite = _host.Screen.CaptureSpriteBytes(x1, y1, x2, y2);
+                    var arr = GetOrCreateArray(getGfx.ArrayName);
+                    arr.BinaryBuffer = sprite;
+                    return FlowSignal.None;
+                }
+
+                case PutGraphicsStmt putGfx:
+                {
+                    int x = EvalExpr(putGfx.X, frame).AsInt();
+                    int y = EvalExpr(putGfx.Y, frame).AsInt();
+                    var arr = GetOrCreateArray(putGfx.ArrayName);
+                    var action = (putGfx.Action ?? "XOR").ToUpperInvariant() switch
                     {
-                        Kind = gfx.Command,
-                        X1 = gfx.X1 != null ? EvalExpr(gfx.X1, frame).AsDouble() : 0,
-                        Y1 = gfx.Y1 != null ? EvalExpr(gfx.Y1, frame).AsDouble() : 0,
-                        X2 = gfx.X2 != null ? EvalExpr(gfx.X2, frame).AsDouble() : 0,
-                        Y2 = gfx.Y2 != null ? EvalExpr(gfx.Y2, frame).AsDouble() : 0,
-                        Radius = gfx.Radius != null ? EvalExpr(gfx.Radius, frame).AsDouble() : 0,
-                        ColorIndex = cIdx,
-                        IsBox = gfx.BoxFlag == "B" || gfx.BoxFlag == "BF",
-                        Filled = gfx.BoxFlag == "BF"
-                    });
+                        "PSET" => PutAction.Pset,
+                        "PRESET" => PutAction.Preset,
+                        "AND" => PutAction.And,
+                        "OR" => PutAction.Or,
+                        _ => PutAction.Xor
+                    };
+                    if (arr.BinaryBuffer != null && arr.BinaryBuffer.Length >= 4)
+                    {
+                        _host.Screen.BlitSpriteBytes(x, y, arr.BinaryBuffer, action);
+                    }
+                    return FlowSignal.None;
+                }
+
+                case DefSegStmt defSeg:
+                    _currentDefSeg = defSeg.SegmentExpr != null ? EvalExpr(defSeg.SegmentExpr, frame).AsInt() : 0x5000;
+                    return FlowSignal.None;
+
+                case BsaveStmt bsave:
+                {
+                    string fileName = EvalExpr(bsave.FileName, frame).AsString();
+                    int offset = EvalExpr(bsave.OffsetExpr, frame).AsInt();
+                    int length = Math.Max(0, EvalExpr(bsave.LengthExpr, frame).AsInt());
+                    ExecuteBsave(fileName, offset, length);
+                    return FlowSignal.None;
+                }
+
+                case BloadStmt bload:
+                {
+                    string fileName = EvalExpr(bload.FileName, frame).AsString();
+                    int offset = bload.OffsetExpr != null ? EvalExpr(bload.OffsetExpr, frame).AsInt() : 0;
+                    ExecuteBload(fileName, offset);
+                    return FlowSignal.None;
+                }
+
+                case PokeStmt poke:
+                {
+                    int addr = EvalExpr(poke.AddressExpr, frame).AsInt();
+                    byte val = (byte)(EvalExpr(poke.ValueExpr, frame).AsInt() & 0xFF);
+                    if (_currentDefSeg == 0xA000)
+                        _host.Screen.WriteVideoMemory(addr, new[] { val });
+                    return FlowSignal.None;
+                }
+
+                case PaletteStmt pal:
+                {
+                    if (pal.AttributeExpr != null && pal.ColorExpr != null)
+                    {
+                        int attr = EvalExpr(pal.AttributeExpr, frame).AsInt();
+                        int packed = EvalExpr(pal.ColorExpr, frame).AsInt();
+                        // VGA 18-bit packed: R + G*256 + B*65536 (0..63 each)
+                        byte r = (byte)Math.Min(255, (packed & 0x3F) * 4);
+                        byte g = (byte)Math.Min(255, ((packed >> 8) & 0x3F) * 4);
+                        byte b = (byte)Math.Min(255, ((packed >> 16) & 0x3F) * 4);
+                        _host.Screen.SetPaletteColor(attr, r, g, b);
+                    }
                     return FlowSignal.None;
                 }
 
                 default:
                     return FlowSignal.None;
+            }
+        }
+
+        private async Task<FlowSignal> ExecuteSelectCaseAsync(SelectCaseStmt sel, ExecutionFrame frame, CancellationToken ct)
+        {
+            var testVal = EvalExpr(sel.TestExpression, frame);
+            int targetClauseIdx = -1;
+            int targetStmtIdx = 0;
+
+            for (int i = 0; i < sel.Cases.Count; i++)
+            {
+                if (sel.Cases[i].IsElse || MatchesCaseClause(testVal, sel.Cases[i], frame))
+                {
+                    targetClauseIdx = i;
+                    break;
+                }
+            }
+
+            while (targetClauseIdx >= 0 && targetClauseIdx < sel.Cases.Count)
+            {
+                var sig = await ExecuteStatementListAsync(sel.Cases[targetClauseIdx].Statements, frame, ct, startIp: targetStmtIdx);
+                if (sig.Kind == FlowSignalKind.Goto)
+                {
+                    // Check if target label lives inside another CASE branch of this same SELECT CASE (e.g., PER_#1.BAS GOTO 8!)
+                    bool foundInSibling = false;
+                    for (int ci = 0; ci < sel.Cases.Count; ci++)
+                    {
+                        var stmts = sel.Cases[ci].Statements;
+                        for (int si = 0; si < stmts.Count; si++)
+                        {
+                            if (stmts[si] is LabelStmt lbl && lbl.LabelName.Equals(sig.TargetLabel, StringComparison.OrdinalIgnoreCase))
+                            {
+                                targetClauseIdx = ci;
+                                targetStmtIdx = si;
+                                foundInSibling = true;
+                                break;
+                            }
+                        }
+                        if (foundInSibling) break;
+                    }
+                    if (foundInSibling) continue;
+                }
+                return sig;
+            }
+
+            return FlowSignal.None;
+        }
+
+        private void ExecuteGraphics(GraphicsStmt gfx, ExecutionFrame frame)
+        {
+            int x1 = gfx.X1 != null ? EvalExpr(gfx.X1, frame).AsInt() : _host.Screen.LastGfxX;
+            int y1 = gfx.Y1 != null ? EvalExpr(gfx.Y1, frame).AsInt() : _host.Screen.LastGfxY;
+            if (gfx.Step1 && gfx.X1 != null)
+            {
+                x1 += _host.Screen.LastGfxX;
+                y1 += _host.Screen.LastGfxY;
+            }
+
+            int color = gfx.ColorExpr != null
+                ? EvalExpr(gfx.ColorExpr, frame).AsInt()
+                : (gfx.Command == "PRESET" ? _host.Screen.CurrentBackground : _host.Screen.CurrentForeground);
+
+            switch (gfx.Command)
+            {
+                case "PSET":
+                case "PRESET":
+                    _host.Screen.DrawPset(x1, y1, color);
+                    break;
+
+                case "LINE":
+                {
+                    int x2 = gfx.X2 != null ? EvalExpr(gfx.X2, frame).AsInt() : x1;
+                    int y2 = gfx.Y2 != null ? EvalExpr(gfx.Y2, frame).AsInt() : y1;
+                    if (gfx.Step2)
+                    {
+                        x2 += x1;
+                        y2 += y1;
+                    }
+                    bool isBox = gfx.BoxFlag == "B" || gfx.BoxFlag == "BF";
+                    bool filled = gfx.BoxFlag == "BF";
+                    _host.Screen.DrawLine(x1, y1, x2, y2, color, isBox, filled);
+                    break;
+                }
+
+                case "CIRCLE":
+                {
+                    int radius = gfx.Radius != null ? EvalExpr(gfx.Radius, frame).AsInt() : 1;
+                    _host.Screen.DrawCircle(x1, y1, radius, color);
+                    break;
+                }
+
+                case "PAINT":
+                {
+                    int? border = gfx.BorderColorExpr != null ? EvalExpr(gfx.BorderColorExpr, frame).AsInt() : null;
+                    _host.Screen.DrawPaint(x1, y1, color, border);
+                    break;
+                }
+            }
+        }
+
+        private void ExecuteBsave(string fileName, int offset, int length)
+        {
+            byte[] payload;
+            if (_currentDefSeg == 0xA000)
+            {
+                payload = _host.Screen.ReadVideoMemory(offset, length);
+            }
+            else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            {
+                byte[] src = arr.BinaryBuffer ?? Array.Empty<byte>();
+                payload = new byte[length];
+                int copyLen = Math.Min(length, Math.Max(0, src.Length - Math.Max(0, offset)));
+                if (copyLen > 0) Array.Copy(src, Math.Max(0, offset), payload, 0, copyLen);
+            }
+            else
+            {
+                payload = new byte[length];
+            }
+
+            // Authentic 7-byte MS-DOS QBasic BSAVE header: 0xFD, seg (LE), off (LE), len (LE)
+            byte[] full = new byte[7 + payload.Length];
+            full[0] = 0xFD;
+            full[1] = (byte)(_currentDefSeg & 0xFF);
+            full[2] = (byte)((_currentDefSeg >> 8) & 0xFF);
+            full[3] = (byte)(offset & 0xFF);
+            full[4] = (byte)((offset >> 8) & 0xFF);
+            full[5] = (byte)(payload.Length & 0xFF);
+            full[6] = (byte)((payload.Length >> 8) & 0xFF);
+            Array.Copy(payload, 0, full, 7, payload.Length);
+
+            _host.FileSystem.WriteFile(fileName, full, "Image");
+            _host.LogEvent($"BSAVE saved {fileName} ({full.Length:N0} bytes, seg {_currentDefSeg:X4}h).");
+        }
+
+        private void ExecuteBload(string fileName, int offset)
+        {
+            if (!_host.FileSystem.TryGetFile(fileName, out var entry))
+            {
+                if (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0")
+                {
+                    throw new FileNotFoundException($"BSAVE/BLOAD file not found: {fileName}");
+                }
+                _host.LogEvent($"BLOAD notice: '{fileName}' not found on virtual disk (using blank tile).");
+                return;
+            }
+
+            byte[] raw = entry.Content ?? Array.Empty<byte>();
+            byte[] payload;
+            if (raw.Length >= 7 && raw[0] == 0xFD)
+            {
+                int declaredLen = raw[5] | (raw[6] << 8);
+                int avail = raw.Length - 7;
+                int len = declaredLen > 0 && declaredLen <= avail ? declaredLen : avail;
+                payload = new byte[len];
+                Array.Copy(raw, 7, payload, 0, len);
+            }
+            else
+            {
+                payload = raw;
+            }
+
+            if (_currentDefSeg == 0xA000)
+            {
+                _host.Screen.WriteVideoMemory(offset, payload);
+            }
+            else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName))
+            {
+                var arr = GetOrCreateArray(arrName);
+                arr.BinaryBuffer = payload;
+            }
+            else
+            {
+                // Fallback: load directly to video memory if 64000-byte full screen BSAVE
+                if (payload.Length >= 60000) _host.Screen.WriteVideoMemory(offset, payload);
+            }
+        }
+
+        /// <summary>
+        /// Emulates common MS-DOS SHELL commands used by QBasic programs (PXPNTPLS, MAPGEN, WORLDGEN, CHARGEN, TLMERGE):
+        /// DIR /B [pattern] > outfile, ERASE/DEL file, MD/MKDIR dir, COPY src dst.
+        /// </summary>
+        private void ExecuteVirtualDosShell(string command)
+        {
+            if (string.IsNullOrWhiteSpace(command)) return;
+            string cmd = command.Trim();
+            _host.LogEvent($"Virtual DOS SHELL: {cmd}");
+
+            // Handle redirection ">"
+            string redirectOut = null;
+            int gtIdx = cmd.IndexOf('>');
+            if (gtIdx >= 0)
+            {
+                redirectOut = cmd.Substring(gtIdx + 1).Trim().Trim('"');
+                cmd = cmd.Substring(0, gtIdx).Trim();
+            }
+
+            string upper = cmd.ToUpperInvariant();
+
+            if (upper.StartsWith("DIR"))
+            {
+                // Extract optional wildcard pattern after DIR and any /B /W /P flags
+                string rest = cmd.Substring(3).Trim();
+                var parts = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(p => !p.StartsWith("/"))
+                    .ToList();
+                string pattern = parts.Count > 0 ? parts[0] : "*.*";
+                string filePattern = Path.GetFileName(pattern.Replace('\\', '/'));
+                if (string.IsNullOrEmpty(filePattern)) filePattern = "*.*";
+
+                string regexPattern = "^" + Regex.Escape(filePattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+                var rx = new Regex(regexPattern, RegexOptions.IgnoreCase);
+
+                var matching = _host.FileSystem.GetAllFiles()
+                    .Where(f => rx.IsMatch(f.FileName))
+                    .Select(f => f.FileName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n)
+                    .ToList();
+
+                string outputText = matching.Count > 0 ? string.Join("\r\n", matching) + "\r\n" : string.Empty;
+                if (!string.IsNullOrEmpty(redirectOut))
+                {
+                    _host.FileSystem.WriteTextFile(redirectOut, outputText, "Data");
+                }
+                else
+                {
+                    foreach (var name in matching) _host.Screen.WriteText(name, true);
+                }
+                return;
+            }
+
+            if (upper.StartsWith("ERASE ") || upper.StartsWith("DEL "))
+            {
+                string target = cmd.Substring(cmd.IndexOf(' ') + 1).Trim().Trim('"');
+                _host.FileSystem.DeleteFile(target);
+                return;
+            }
+
+            if (upper.StartsWith("COPY "))
+            {
+                var parts = cmd.Substring(5).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && _host.FileSystem.TryGetFile(parts[0], out var src))
+                {
+                    _host.FileSystem.WriteFile(parts[1], src.Content.ToArray(), src.Category);
+                }
             }
         }
 
@@ -838,17 +1323,21 @@ namespace stoves3.basInt.csharp.conversion
 
         private async Task ExecuteInputAsync(InputStmt input, ExecutionFrame frame, CancellationToken ct)
         {
+            var targets = input.Targets.Count > 0
+                ? input.Targets
+                : input.TargetVariables.Select(v => new AssignTarget { VariableName = v }).ToList();
+
             if (input.FileHandle != null)
             {
                 int handle = EvalExpr(input.FileHandle, frame).AsInt();
-                foreach (var varName in input.TargetVariables)
+                foreach (var t in targets)
                 {
                     string raw = input.IsLineInput ? _fileManager.ReadLine(handle) : _fileManager.ReadField(handle);
-                    var t = QBasicValue.InferTypeFromName(varName);
-                    var val = t == QBasicDataType.String
+                    var dt = ResolveTargetType(t, frame);
+                    var val = dt == QBasicDataType.String
                         ? QBasicValue.FromString(raw)
-                        : QBasicValue.FromNumber(QBasicLibrary.Val(raw), t);
-                    SetVariable(varName, val, frame);
+                        : QBasicValue.FromNumber(QBasicLibrary.Val(raw), dt);
+                    AssignToTarget(t, val, frame);
                 }
                 return;
             }
@@ -872,28 +1361,28 @@ namespace stoves3.basInt.csharp.conversion
             _status = ExecutionStatus.Running;
             StateChanged?.Invoke();
 
-            if (input.IsLineInput || input.TargetVariables.Count <= 1)
+            if (input.IsLineInput || targets.Count <= 1)
             {
-                if (input.TargetVariables.Count >= 1)
+                if (targets.Count >= 1)
                 {
-                    string v = input.TargetVariables[0];
-                    var t = QBasicValue.InferTypeFromName(v);
-                    SetVariable(v, t == QBasicDataType.String
+                    var t = targets[0];
+                    var dt = ResolveTargetType(t, frame);
+                    AssignToTarget(t, dt == QBasicDataType.String
                         ? QBasicValue.FromString(line)
-                        : QBasicValue.FromNumber(QBasicLibrary.Val(line), t), frame);
+                        : QBasicValue.FromNumber(QBasicLibrary.Val(line), dt), frame);
                 }
             }
             else
             {
                 string[] parts = (line ?? string.Empty).Split(',');
-                for (int i = 0; i < input.TargetVariables.Count; i++)
+                for (int i = 0; i < targets.Count; i++)
                 {
-                    string v = input.TargetVariables[i];
+                    var t = targets[i];
                     string part = i < parts.Length ? parts[i].Trim() : string.Empty;
-                    var t = QBasicValue.InferTypeFromName(v);
-                    SetVariable(v, t == QBasicDataType.String
+                    var dt = ResolveTargetType(t, frame);
+                    AssignToTarget(t, dt == QBasicDataType.String
                         ? QBasicValue.FromString(part)
-                        : QBasicValue.FromNumber(QBasicLibrary.Val(part), t), frame);
+                        : QBasicValue.FromNumber(QBasicLibrary.Val(part), dt), frame);
                 }
             }
         }
@@ -904,7 +1393,6 @@ namespace stoves3.basInt.csharp.conversion
 
             if (seconds == 0 && sleep.Seconds == null)
             {
-                // SLEEP with no args waits until a key is pressed
                 _status = ExecutionStatus.WaitingForInput;
                 StateChanged?.Invoke();
                 while (!_host.HasPendingKey())
@@ -927,7 +1415,6 @@ namespace stoves3.basInt.csharp.conversion
                 if (_pauseRequested) await WaitWhilePausedAsync(ct);
                 if (_host.HasPendingKey())
                 {
-                    // Authentic QBasic: any keypress interrupts SLEEP!
                     _host.PollKey();
                     break;
                 }
@@ -972,7 +1459,11 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
-        private async Task<FlowSignal> InvokeProcedureAsync(string procName, IReadOnlyList<QBasicValue> args, int callLine, CancellationToken ct)
+        /// <summary>
+        /// Invokes a SUB with authentic QBasic ByRef parameter passing (including UDT variables
+        /// like `movequeen queen` and array-of-UDT elements like `movebee bees(i), queen`!).
+        /// </summary>
+        private async Task<FlowSignal> InvokeProcedureAsync(string procName, IReadOnlyList<BasExpr> argExprs, ExecutionFrame callerFrame, int callLine, CancellationToken ct)
         {
             if (!_program.Procedures.TryGetValue(procName, out var proc))
             {
@@ -988,17 +1479,61 @@ namespace stoves3.basInt.csharp.conversion
                 IsMain = false
             };
 
+            // Track ByRef scalar write-backs on return
+            var scalarByRefBackups = new List<(string ParamName, AssignTarget CallerTarget)>();
+
             for (int i = 0; i < proc.Parameters.Count; i++)
             {
-                subFrame.Locals[proc.Parameters[i]] = i < args.Count
-                    ? args[i]
-                    : QBasicValue.DefaultForVariableName(proc.Parameters[i]);
+                string paramName = proc.Parameters[i];
+                if (i < argExprs.Count)
+                {
+                    var argExpr = argExprs[i];
+
+                    // Case 1: UDT scalar passed ByRef (e.g. movequeen queen)
+                    if (argExpr is VariableExpr varArg && TryGetUdtVariable(varArg.Name, callerFrame, out var udtRef))
+                    {
+                        subFrame.LocalUdts[paramName] = udtRef;
+                        continue;
+                    }
+
+                    // Case 2: Array-of-UDT element passed ByRef (e.g. movebee bees(i), queen)
+                    if (argExpr is CallOrArrayExpr arrArg && TryGetUdtArrayElement(arrArg.Name, arrArg.Arguments.Select(a => EvalExpr(a, callerFrame).AsInt()).ToArray(), out var elemUdt))
+                    {
+                        subFrame.LocalUdts[paramName] = elemUdt;
+                        continue;
+                    }
+
+                    // Case 3: Scalar value (with ByRef copy-back if plain variable)
+                    var val = EvalExpr(argExpr, callerFrame);
+                    subFrame.Locals[paramName] = val;
+                    if (argExpr is VariableExpr scalarVar && !_constants.ContainsKey(scalarVar.Name))
+                    {
+                        scalarByRefBackups.Add((paramName, new AssignTarget { VariableName = scalarVar.Name }));
+                    }
+                }
+                else
+                {
+                    var defType = _program.ResolveDefaultType(paramName);
+                    subFrame.Locals[paramName] = defType == QBasicDataType.String
+                        ? QBasicValue.FromString("")
+                        : QBasicValue.FromNumber(0, defType);
+                }
             }
 
             lock (_stateLock) _callStack.Push(subFrame);
             try
             {
-                return await ExecuteStatementListAsync(proc.Body, subFrame, ct);
+                var sig = await ExecuteStatementListAsync(proc.Body, subFrame, ct);
+
+                // Copy back modified ByRef scalar params
+                foreach (var (paramName, callerTarget) in scalarByRefBackups)
+                {
+                    if (subFrame.Locals.TryGetValue(paramName, out var updatedVal))
+                    {
+                        AssignToTarget(callerTarget, updatedVal, callerFrame);
+                    }
+                }
+                return sig;
             }
             finally
             {
@@ -1053,7 +1588,26 @@ namespace stoves3.basInt.csharp.conversion
 
                 case VariableExpr v:
                     if (_constants.TryGetValue(v.Name, out var cv)) return cv;
+                    if (v.Name.Equals("ERR", StringComparison.OrdinalIgnoreCase)) return QBasicValue.FromInt(_lastErrorCode);
+                    if (v.Name.Equals("ERL", StringComparison.OrdinalIgnoreCase)) return QBasicValue.FromInt(_lastErrorLine);
                     return GetVariable(v.Name, frame);
+
+                case MemberAccessExpr ma:
+                {
+                    if (ma.Target is CallOrArrayExpr arrCall)
+                    {
+                        int[] indices = arrCall.Arguments.Select(a => EvalExpr(a, frame).AsInt()).ToArray();
+                        if (TryGetUdtArrayElement(arrCall.Name, indices, out var udt))
+                        {
+                            return GetUdtField(udt, ma.FieldName);
+                        }
+                    }
+                    else if (ma.Target is VariableExpr vExpr && TryGetUdtVariable(vExpr.Name, frame, out var udt))
+                    {
+                        return GetUdtField(udt, ma.FieldName);
+                    }
+                    return QBasicValue.FromInt(0);
+                }
 
                 case UnaryExpr u:
                 {
@@ -1077,6 +1631,25 @@ namespace stoves3.basInt.csharp.conversion
                 case CallOrArrayExpr call:
                 {
                     string upper = call.Name.ToUpperInvariant();
+
+                    // VARSEG(arr(1)) & VARPTR(arr(1)) for authentic BSAVE / BLOAD targeting!
+                    if (upper == "VARSEG")
+                    {
+                        string targetArr = ExtractArrayNameFromExpr(call.Arguments.FirstOrDefault());
+                        if (!string.IsNullOrEmpty(targetArr))
+                        {
+                            var arr = GetOrCreateArray(targetArr);
+                            return QBasicValue.FromInt(arr.SegmentId);
+                        }
+                        return QBasicValue.FromInt(0x5000);
+                    }
+                    if (upper == "VARPTR")
+                    {
+                        return QBasicValue.FromInt(0);
+                    }
+                    if (upper == "ERR") return QBasicValue.FromInt(_lastErrorCode);
+                    if (upper == "ERL") return QBasicValue.FromInt(_lastErrorLine);
+
                     var argVals = call.Arguments.Select(a => EvalExpr(a, frame)).ToList();
 
                     if (upper == "UBOUND" && call.Arguments.Count >= 1 && call.Arguments[0] is VariableExpr arrVar)
@@ -1086,25 +1659,28 @@ namespace stoves3.basInt.csharp.conversion
                             return QBasicValue.FromInt(st.UpperBounds[dim]);
                         return QBasicValue.FromInt(0);
                     }
-                    if (upper == "LBOUND") return QBasicValue.FromInt(0);
+                    if (upper == "LBOUND" && call.Arguments.Count >= 1 && call.Arguments[0] is VariableExpr lArrVar)
+                    {
+                        int dim = call.Arguments.Count >= 2 ? Math.Max(1, EvalExpr(call.Arguments[1], frame).AsInt()) - 1 : 0;
+                        if (_arrays.TryGetValue(lArrVar.Name, out var st) && dim < st.LowerBounds.Length)
+                            return QBasicValue.FromInt(st.LowerBounds[dim]);
+                        return QBasicValue.FromInt(0);
+                    }
 
-                    // Array lookup if defined as array
                     if (_arrays.ContainsKey(upper))
                     {
                         return GetArrayElement(upper, argVals.Select(a => a.AsInt()).ToArray());
                     }
 
-                    // Built-in function
                     if (QBasicLibrary.IsBuiltInFunction(upper))
                     {
                         var result = _lib.InvokeFunction(upper, argVals, _host, _fileManager);
-                        // Gentle yield in tight INKEY$ polling loops (like CHOICE: A$ = INKEY$ : GOTO CHOICE)
                         if (upper == "INKEY$")
                         {
                             if (string.IsNullOrEmpty(result.AsString()))
                             {
                                 _pollEmptyCounter++;
-                                if (_pollEmptyCounter % 8 == 0) Thread.Sleep(8);
+                                if (_pollEmptyCounter % 8 == 0) Thread.Sleep(6);
                             }
                             else
                             {
@@ -1114,7 +1690,6 @@ namespace stoves3.basInt.csharp.conversion
                         return result;
                     }
 
-                    // User-defined FUNCTION
                     if (_program.Procedures.TryGetValue(upper, out var fn) && fn.IsFunction)
                     {
                         var fnFrame = new ExecutionFrame
@@ -1140,7 +1715,6 @@ namespace stoves3.basInt.csharp.conversion
                         }
                     }
 
-                    // Implicitly dimensioned 1D array
                     if (argVals.Count > 0)
                     {
                         return GetArrayElement(upper, argVals.Select(a => a.AsInt()).ToArray());
@@ -1153,6 +1727,13 @@ namespace stoves3.basInt.csharp.conversion
                     return QBasicValue.FromInt(0);
             }
         }
+
+        private static string ExtractArrayNameFromExpr(BasExpr expr) => expr switch
+        {
+            CallOrArrayExpr c => c.Name,
+            VariableExpr v => v.Name,
+            _ => null
+        };
 
         private QBasicValue EvalBinary(string op, QBasicValue left, QBasicValue right)
         {
@@ -1212,20 +1793,155 @@ namespace stoves3.basInt.csharp.conversion
             return diff < 0 ? -1 : 1;
         }
 
-        private QBasicValue GetVariable(string name, ExecutionFrame frame)
+        #region Variables, UDTs & Arrays
+
+        private UdtInstance CreateUdtInstance(string typeName)
+        {
+            var inst = new UdtInstance { TypeName = typeName };
+            if (_program.UserTypes.TryGetValue(typeName, out var def))
+            {
+                foreach (var f in def.Fields)
+                {
+                    var dt = ParseExplicitType(f.TypeName, f.Name);
+                    inst.Fields[f.Name] = dt == QBasicDataType.String
+                        ? QBasicValue.FromString("")
+                        : QBasicValue.FromNumber(0, dt);
+                }
+            }
+            return inst;
+        }
+
+        private bool TryGetUdtVariable(string name, ExecutionFrame frame, out UdtInstance udt)
         {
             lock (_stateLock)
             {
-                if (frame.IsMain || frame.SharedBindings.Contains(name))
+                if (frame.LocalUdts.TryGetValue(name, out udt)) return true;
+                if ((frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name)) &&
+                    _globalUdts.TryGetValue(name, out udt))
+                    return true;
+                if (_globalUdts.TryGetValue(name, out udt)) return true;
+            }
+            udt = null;
+            return false;
+        }
+
+        private bool TryGetUdtArrayElement(string arrayName, int[] indices, out UdtInstance udt)
+        {
+            lock (_stateLock)
+            {
+                if (_arrays.TryGetValue(arrayName, out var arr) && !string.IsNullOrEmpty(arr.UdtTypeName))
+                {
+                    string key = string.Join(",", indices);
+                    if (!arr.UdtCells.TryGetValue(key, out udt))
+                    {
+                        udt = CreateUdtInstance(arr.UdtTypeName);
+                        arr.UdtCells[key] = udt;
+                    }
+                    return true;
+                }
+            }
+            udt = null;
+            return false;
+        }
+
+        private QBasicValue GetUdtField(UdtInstance udt, string fieldName)
+        {
+            if (udt.Fields.TryGetValue(fieldName, out var val)) return val;
+            var dt = _program.ResolveDefaultType(fieldName);
+            return dt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, dt);
+        }
+
+        private void SetUdtField(UdtInstance udt, string fieldName, QBasicValue val)
+        {
+            QBasicDataType dt;
+            if (udt.Fields.TryGetValue(fieldName, out var existing))
+                dt = existing.DataType;
+            else
+                dt = _program.ResolveDefaultType(fieldName);
+            udt.Fields[fieldName] = val.CoerceTo(dt);
+        }
+
+        private QBasicDataType ResolveTargetType(AssignTarget target, ExecutionFrame frame)
+        {
+            if (!string.IsNullOrEmpty(target.MemberField))
+                return _program.ResolveDefaultType(target.MemberField);
+
+            if (target.ArrayIndices != null && target.ArrayIndices.Count > 0 && _arrays.TryGetValue(target.VariableName, out var arr))
+                return arr.ElementType;
+
+            int dotIdx = target.VariableName.IndexOf('.');
+            if (dotIdx > 0)
+            {
+                string root = target.VariableName.Substring(0, dotIdx);
+                string field = target.VariableName.Substring(dotIdx + 1);
+                if (TryGetUdtVariable(root, frame, out var udt) && udt.Fields.TryGetValue(field, out var existing))
+                    return existing.DataType;
+                return _program.ResolveDefaultType(field);
+            }
+
+            return _program.ResolveDefaultType(target.VariableName);
+        }
+
+        private QBasicValue ReadTargetValue(AssignTarget target, ExecutionFrame frame)
+        {
+            if (target.ArrayIndices != null && target.ArrayIndices.Count > 0)
+            {
+                var idx = target.ArrayIndices.Select(e => EvalExpr(e, frame).AsInt()).ToArray();
+                if (!string.IsNullOrEmpty(target.MemberField))
+                {
+                    if (TryGetUdtArrayElement(target.VariableName, idx, out var udt))
+                        return GetUdtField(udt, target.MemberField);
+                    return QBasicValue.FromInt(0);
+                }
+                return GetArrayElement(target.VariableName, idx);
+            }
+            return GetVariable(target.VariableName, frame);
+        }
+
+        private void AssignToTarget(AssignTarget target, QBasicValue val, ExecutionFrame frame)
+        {
+            if (target.ArrayIndices != null && target.ArrayIndices.Count > 0)
+            {
+                var idx = target.ArrayIndices.Select(e => EvalExpr(e, frame).AsInt()).ToArray();
+                if (!string.IsNullOrEmpty(target.MemberField))
+                {
+                    if (TryGetUdtArrayElement(target.VariableName, idx, out var udt))
+                        SetUdtField(udt, target.MemberField, val);
+                    return;
+                }
+                SetArrayElement(target.VariableName, idx, val);
+                return;
+            }
+            SetVariable(target.VariableName, val, frame);
+        }
+
+        private QBasicValue GetVariable(string name, ExecutionFrame frame)
+        {
+            int dotIdx = name.IndexOf('.');
+            if (dotIdx > 0)
+            {
+                string root = name.Substring(0, dotIdx);
+                string field = name.Substring(dotIdx + 1);
+                if (TryGetUdtVariable(root, frame, out var udt))
+                {
+                    return GetUdtField(udt, field);
+                }
+            }
+
+            lock (_stateLock)
+            {
+                if (frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name))
                 {
                     if (_globalVars.TryGetValue(name, out var g)) return g;
-                    var def = QBasicValue.DefaultForVariableName(name);
+                    var dt = _program.ResolveDefaultType(name);
+                    var def = dt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, dt);
                     _globalVars[name] = def;
                     return def;
                 }
 
                 if (frame.Locals.TryGetValue(name, out var l)) return l;
-                var localDef = QBasicValue.DefaultForVariableName(name);
+                var ldt = _program.ResolveDefaultType(name);
+                var localDef = ldt == QBasicDataType.String ? QBasicValue.FromString("") : QBasicValue.FromNumber(0, ldt);
                 frame.Locals[name] = localDef;
                 return localDef;
             }
@@ -1233,10 +1949,23 @@ namespace stoves3.basInt.csharp.conversion
 
         private void SetVariable(string name, QBasicValue value, ExecutionFrame frame, bool forceGlobal = false)
         {
-            var coerced = value.CoerceTo(QBasicValue.InferTypeFromName(name));
+            int dotIdx = name.IndexOf('.');
+            if (dotIdx > 0)
+            {
+                string root = name.Substring(0, dotIdx);
+                string field = name.Substring(dotIdx + 1);
+                if (TryGetUdtVariable(root, frame, out var udt))
+                {
+                    SetUdtField(udt, field, value);
+                    return;
+                }
+            }
+
+            var targetType = _program.ResolveDefaultType(name);
+            var coerced = value.CoerceTo(targetType);
             lock (_stateLock)
             {
-                if (forceGlobal || frame.IsMain || frame.SharedBindings.Contains(name))
+                if (forceGlobal || frame.IsMain || frame.SharedBindings.Contains(name) || _dimSharedNames.Contains(name))
                 {
                     _globalVars[name] = coerced;
                 }
@@ -1247,19 +1976,42 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private ArrayStorage AllocateArray(string name, int[] lowers, int[] uppers, QBasicDataType elementType, string udtTypeName)
+        {
+            lock (_stateLock)
+            {
+                int seg = _arrays.TryGetValue(name, out var prev) ? prev.SegmentId : _nextSegmentId++;
+                var arr = new ArrayStorage
+                {
+                    Name = name,
+                    SegmentId = seg,
+                    LowerBounds = lowers,
+                    UpperBounds = uppers,
+                    ElementType = elementType,
+                    UdtTypeName = udtTypeName
+                };
+                _arrays[name] = arr;
+                _segmentToArray[seg] = name;
+                return arr;
+            }
+        }
+
+        private ArrayStorage GetOrCreateArray(string name)
+        {
+            lock (_stateLock)
+            {
+                if (_arrays.TryGetValue(name, out var existing)) return existing;
+                return AllocateArray(name, new[] { 0 }, new[] { 100 }, _program.ResolveDefaultType(name), null);
+            }
+        }
+
         private QBasicValue GetArrayElement(string name, int[] indices)
         {
             lock (_stateLock)
             {
                 if (!_arrays.TryGetValue(name, out var arr))
                 {
-                    arr = new ArrayStorage
-                    {
-                        Name = name,
-                        UpperBounds = indices.Select(_ => 10).ToArray(),
-                        ElementType = QBasicValue.InferTypeFromName(name)
-                    };
-                    _arrays[name] = arr;
+                    arr = AllocateArray(name, indices.Select(_ => 0).ToArray(), indices.Select(i => Math.Max(10, i)).ToArray(), _program.ResolveDefaultType(name), null);
                 }
                 string key = string.Join(",", indices);
                 if (arr.Cells.TryGetValue(key, out var val)) return val;
@@ -1273,22 +2025,16 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (!_arrays.TryGetValue(name, out var arr))
                 {
-                    arr = new ArrayStorage
-                    {
-                        Name = name,
-                        UpperBounds = indices.Select(idx => Math.Max(10, idx)).ToArray(),
-                        ElementType = QBasicValue.InferTypeFromName(name)
-                    };
-                    _arrays[name] = arr;
+                    arr = AllocateArray(name, indices.Select(_ => 0).ToArray(), indices.Select(i => Math.Max(10, i)).ToArray(), _program.ResolveDefaultType(name), null);
                 }
                 string key = string.Join(",", indices);
                 arr.Cells[key] = value.CoerceTo(arr.ElementType);
             }
         }
 
-        private static QBasicDataType ParseExplicitType(string explicitType, string varName)
+        private QBasicDataType ParseExplicitType(string explicitType, string varName)
         {
-            if (string.IsNullOrWhiteSpace(explicitType)) return QBasicValue.InferTypeFromName(varName);
+            if (string.IsNullOrWhiteSpace(explicitType)) return _program.ResolveDefaultType(varName);
             return explicitType.ToUpperInvariant() switch
             {
                 "STRING" => QBasicDataType.String,
@@ -1296,9 +2042,11 @@ namespace stoves3.basInt.csharp.conversion
                 "LONG" => QBasicDataType.Long,
                 "DOUBLE" => QBasicDataType.Double,
                 "SINGLE" => QBasicDataType.Single,
-                _ => QBasicValue.InferTypeFromName(varName)
+                _ => _program.ResolveDefaultType(varName)
             };
         }
+
+        #endregion
 
         private int MapBasToCSharpLine(int basLine)
         {
@@ -1307,10 +2055,6 @@ namespace stoves3.basInt.csharp.conversion
             return 0;
         }
 
-        /// <summary>
-        /// Builds a live "Behind the Scenes" snapshot of the simulated PC's memory, variables,
-        /// video RAM, call stack, and disk I/O for the Web Studio inspector panel.
-        /// </summary>
         public MachineTelemetrySnapshot CaptureTelemetry()
         {
             var vars = new List<VariableInspectItem>();
@@ -1331,6 +2075,23 @@ namespace stoves3.basInt.csharp.conversion
                         BasicType = QBasicValue.TypeDisplayName(kv.Value.DataType),
                         Scope = "SHARED / MAIN",
                         ValueDisplay = kv.Value.FormatForInspector(),
+                        EstimatedBytes = sz,
+                        VirtualOffset = $"DS:{offset:X4}h"
+                    });
+                    offset += sz;
+                }
+
+                foreach (var kv in _globalUdts.OrderBy(k => k.Key))
+                {
+                    int sz = kv.Value.Fields.Values.Sum(v => v.EstimatedByteSize());
+                    dataBytes += sz;
+                    string preview = string.Join(", ", kv.Value.Fields.Take(4).Select(f => $"{f.Key}={f.Value.FormatForInspector()}"));
+                    vars.Add(new VariableInspectItem
+                    {
+                        Name = kv.Key,
+                        BasicType = $"TYPE {kv.Value.TypeName}",
+                        Scope = "UDT / MAIN",
+                        ValueDisplay = $"{{ {preview} }}",
                         EstimatedBytes = sz,
                         VirtualOffset = $"DS:{offset:X4}h"
                     });
@@ -1374,26 +2135,35 @@ namespace stoves3.basInt.csharp.conversion
 
                 foreach (var arr in _arrays.Values)
                 {
-                    int elemCount = arr.UpperBounds.Aggregate(1, (acc, ub) => acc * (ub + 1));
-                    int sz = elemCount * 4;
+                    int elemCount = 1;
+                    for (int i = 0; i < arr.UpperBounds.Length; i++)
+                    {
+                        int lb = i < arr.LowerBounds.Length ? arr.LowerBounds[i] : 0;
+                        elemCount *= Math.Max(1, arr.UpperBounds[i] - lb + 1);
+                    }
+                    int sz = arr.BinaryBuffer?.Length ?? (elemCount * 4);
                     dataBytes += sz;
+                    string typeLabel = !string.IsNullOrEmpty(arr.UdtTypeName)
+                        ? $"ARRAY<TYPE {arr.UdtTypeName}>"
+                        : (arr.BinaryBuffer != null ? $"SPRITE BUFFER ({arr.BinaryBuffer.Length} B)" : $"ARRAY<{QBasicValue.TypeDisplayName(arr.ElementType)}>");
                     vars.Add(new VariableInspectItem
                     {
                         Name = $"{arr.Name}({string.Join(",", arr.UpperBounds)})",
-                        BasicType = $"ARRAY<{QBasicValue.TypeDisplayName(arr.ElementType)}>",
+                        BasicType = typeLabel,
                         Scope = "HEAP",
-                        ValueDisplay = $"{arr.Cells.Count} assigned / {elemCount} slots",
+                        ValueDisplay = arr.BinaryBuffer != null
+                            ? $"BSAVE/GET {arr.BinaryBuffer.Length:N0} B (seg {arr.SegmentId:X4}h)"
+                            : $"{Math.Max(arr.Cells.Count, arr.UdtCells.Count)} assigned / {elemCount} slots",
                         EstimatedBytes = sz,
-                        VirtualOffset = $"ES:{offset:X4}h"
+                        VirtualOffset = $"{arr.SegmentId:X4}:0000h"
                     });
-                    offset += sz;
                 }
             }
 
             int programCodeBytes = Math.Max(1024, Encoding.UTF8.GetByteCount(_program.SourceText ?? string.Empty));
             int stackBytes = Math.Max(2048, stack.Count * 128 + 2048);
-            int biosDosBytes = 65536;    // 64 KB BIOS/IVT + MS-DOS kernel
-            int qbRuntimeBytes = 147456; // ~144 KB QBasic 1.1 runtime + interpreter engine
+            int biosDosBytes = 65536;
+            int qbRuntimeBytes = 147456;
             int usedConventional = Math.Min(655360, biosDosBytes + qbRuntimeBytes + programCodeBytes + dataBytes + stackBytes);
 
             var monitor = _host.Config.ActiveMonitor;
@@ -1403,7 +2173,7 @@ namespace stoves3.basInt.csharp.conversion
             int vramCap = monitor.VideoRamKb * 1024;
             string effectiveSegment = modeSpec.IsGraphics ? modeSpec.SegmentAddress : monitor.SegmentAddress;
             bool adapterCompatible = monitor.SupportedScreenModes.Contains(_host.Screen.ScreenModeNumber);
-            int gfxCount = _host.Screen.SnapshotGraphicsCommands().Count;
+            int gfxCount = _host.Screen.GraphicsOperationsCount;
 
             var segments = new List<MemorySegmentInfo>
             {
@@ -1411,7 +2181,7 @@ namespace stoves3.basInt.csharp.conversion
                 new MemorySegmentInfo { Name = "QBasic 1.1 Runtime", AddressRange = "1000:0000 - 33FF:FFFF", SizeBytes = qbRuntimeBytes, UsedBytes = qbRuntimeBytes, Category = "Runtime", Detail = "Tokenized p-code runtime, floating-point emulator, I/O drivers" },
                 new MemorySegmentInfo { Name = "Program Code Segment", AddressRange = "3400:0000 - 4FFF:FFFF", SizeBytes = programCodeBytes, UsedBytes = programCodeBytes, Category = "Code", Detail = $"{_program.Name} ({_program.SourceLines.Length} lines, {_program.Procedures.Count} SUB/FUNCTIONs)" },
                 new MemorySegmentInfo { Name = "DGROUP (Vars & Stack)", AddressRange = "5000:0000 - 5FFF:FFFF", SizeBytes = 65536, UsedBytes = Math.Min(65536, dataBytes + stackBytes), Category = "Data", Detail = $"{vars.Count} live variables/arrays ({dataBytes:N0} B) + stack ({stackBytes:N0} B)" },
-                new MemorySegmentInfo { Name = "Free Conventional RAM", AddressRange = "6000:0000 - 9FFF:FFFF", SizeBytes = Math.Max(0, 655360 - usedConventional), UsedBytes = 0, Category = "Free", Detail = "Available for dynamic strings, arrays, and SHELL buffers" },
+                new MemorySegmentInfo { Name = "Free Conventional RAM", AddressRange = "6000:0000 - 9FFF:FFFF", SizeBytes = Math.Max(0, 655360 - usedConventional), UsedBytes = 0, Category = "Free", Detail = "Available for dynamic strings, arrays, sprites, and SHELL buffers" },
                 new MemorySegmentInfo { Name = $"Video RAM ({monitor.Adapter})", AddressRange = $"{effectiveSegment} - BFFF:FFFF", SizeBytes = vramCap, UsedBytes = Math.Min(vramCap, vramUsed), Category = "Video", Detail = $"SCREEN {_host.Screen.ScreenModeNumber} ({modeSpec.PixelWidth}x{modeSpec.PixelHeight}, {modeSpec.BitDepthBpp} bpp, {_host.Screen.TotalPages} pg), {vramUsed:N0} / {vramCap:N0} B" },
                 new MemorySegmentInfo { Name = "System & Video ROM BIOS", AddressRange = "C000:0000 - FFFF:FFFF", SizeBytes = 262144, UsedBytes = 262144, Category = "Rom", Detail = "Adapter ROM, VGA character generator font, IBM System BIOS" }
             };

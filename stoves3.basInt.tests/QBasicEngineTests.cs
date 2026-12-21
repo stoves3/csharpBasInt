@@ -402,6 +402,162 @@ END";
             Assert.Equal(1, snap12.GraphicsPrimitivesCount);
         }
 
+        [Fact]
+        public async Task SwarmBas_ParsesTranspilesAndAnimatesBeesInScreen13()
+        {
+            string swarmPath = "/home/antigravity/upload/2ee4f4e6-97e0-4e39-8b82-d9b31e215279/SWARM.BAS";
+            if (!File.Exists(swarmPath)) return;
+
+            string source = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(swarmPath));
+            var prog = QBasicParser.Parse(source, "SWARM.BAS");
+            var transpiled = QBasicToCSharpTranspiler.Transpile(prog);
+
+            Assert.Contains("BEE", prog.UserTypes.Keys);
+            Assert.Contains("MOVEBEE", prog.Procedures.Keys);
+            Assert.Contains("MOVEQUEEN", prog.Procedures.Keys);
+            Assert.Contains("public class BEE", transpiled.CSharpCode);
+
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(prog, host, transpiled.BasToCSharpLineMap);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var runTask = interp.RunAsync(cts.Token);
+
+            // Let bees animate for a bit, then send spacebar to exit cleanly
+            await Task.Delay(250);
+            host.EnqueueKeys(" ");
+            await runTask;
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Equal(13, host.Screen.ScreenModeNumber);
+            Assert.True(host.Screen.GraphicsOperationsCount > 50, "Expected SWARM.BAS to plot pixels for bees and queen.");
+        }
+
+        [Fact]
+        public async Task BsaveBloadGetPut_PixelRoundTrip_MatchesExactSpritePixels()
+        {
+            var host = new ScriptedTestHost();
+            string bas = @"SCREEN 13
+CLS
+LINE (10, 10)-(25, 25), 14, BF
+PSET (15, 15), 12
+DIM SHARED PIC(1 TO 65)
+GET (10, 10)-(25, 25), PIC
+DEF SEG = VARSEG(PIC(1))
+BSAVE ""TILE1.SQR"", VARPTR(PIC(1)), 65 * 4
+DEF SEG
+CLS
+DIM SHARED LOADED(1 TO 65)
+DEF SEG = VARSEG(LOADED(1))
+BLOAD ""TILE1.SQR"", VARPTR(LOADED(1))
+DEF SEG
+PUT (100, 50), LOADED, PSET
+C1 = POINT(100, 50)
+C2 = POINT(105, 55)
+PRINT C1; C2
+END";
+            var prog = QBasicParser.Parse(bas, "BSAVETEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.True(host.FileSystem.TryGetFile("TILE1.SQR", out var savedFile));
+            Assert.Equal(0xFD, savedFile.Content[0]); // Authentic DOS BSAVE magic byte
+            Assert.Equal(7 + 260, savedFile.Content.Length);
+            Assert.Equal(14, host.Screen.GetPixelColor(100, 50));
+            Assert.Equal(12, host.Screen.GetPixelColor(105, 55));
+        }
+
+        [Fact]
+        public async Task VirtualDosShell_And_OnErrorResume_WorkLikeQBasic()
+        {
+            var host = new ScriptedTestHost();
+            host.FileSystem.WriteFile("C:\\QBASIC\\GRASS.SQR", new byte[] { 0xFD, 0, 0, 0, 0, 4, 0, 8, 0, 1, 0 }, "Image");
+            host.FileSystem.WriteFile("C:\\QBASIC\\WATER.SQR", new byte[] { 0xFD, 0, 0, 0, 0, 4, 0, 8, 0, 1, 0 }, "Image");
+
+            string bas = @"ON ERROR GOTO errtrap
+OPEN ""MISSING.TMP"" FOR INPUT AS #1
+PRINT ""AFTER_ERR=""; ERRVAL
+SHELL ""dir/b *.sqr > flist.tmp""
+OPEN ""flist.tmp"" FOR INPUT AS #2
+DO WHILE NOT EOF(2)
+  LINE INPUT #2, F$
+  IF F$ <> """" THEN PRINT ""FOUND:""; F$
+LOOP
+CLOSE #2
+SHELL ""ERASE flist.tmp""
+END
+errtrap:
+ERRVAL = ERR
+RESUME NEXT";
+
+            var prog = QBasicParser.Parse(bas, "SHELLTEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.Contains("AFTER_ERR= 53", screen);
+            Assert.Contains("FOUND:GRASS.SQR", screen);
+            Assert.Contains("FOUND:WATER.SQR", screen);
+            Assert.False(host.FileSystem.TryGetFile("flist.tmp", out _));
+        }
+
+        [Fact]
+        public async Task RpgGenSuite_LauncherChainsToGameInfoViaRun()
+        {
+            string uploadDir = "/home/antigravity/upload/2ee4f4e6-97e0-4e39-8b82-d9b31e215279";
+            if (!Directory.Exists(uploadDir)) return;
+
+            var host = new ScriptedTestHost();
+            string launcherSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "LAUNCHER.BAS")));
+            string gameInfoSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(Path.Combine(uploadDir, "GAMEINFO.BAS")));
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\LAUNCHER.BAS", launcherSrc, "Program");
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\GAMEINFO.BAS", gameInfoSrc, "Program");
+
+            var prog = QBasicParser.Parse(launcherSrc, "LAUNCHER.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var runTask = interp.RunAsync(cts.Token);
+
+            Assert.True(await WaitForScreenTextAsync(host.Screen, "RPG Generator", TimeSpan.FromSeconds(3)));
+            // Press G -> chains to GAMEINFO.BAS -> fades "Game Info v1.0" -> chains back to LAUNCHER.BAS!
+            host.EnqueueKeys("G");
+            Assert.True(await WaitForScreenTextAsync(host.Screen, "Game Info v1.0", TimeSpan.FromSeconds(5)));
+
+            // Wait until it returns to RPG Generator menu, then press X to exit cleanly
+            Assert.True(await WaitForScreenTextAsync(host.Screen, "E(x)it", TimeSpan.FromSeconds(5)));
+            host.EnqueueKeys("X");
+            await runTask;
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+        }
+
+        [Fact]
+        public async Task All13UploadedBasPrograms_ParseAndTranspileQuicklyWithoutHanging()
+        {
+            string uploadDir = "/home/antigravity/upload/2ee4f4e6-97e0-4e39-8b82-d9b31e215279";
+            if (!Directory.Exists(uploadDir)) return;
+
+            var files = Directory.GetFiles(uploadDir, "*.BAS").OrderBy(f => f).ToList();
+            Assert.Equal(13, files.Count);
+
+            var sw = Stopwatch.StartNew();
+            foreach (var file in files)
+            {
+                string name = Path.GetFileName(file);
+                string src = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(file));
+                var prog = QBasicParser.Parse(src, name);
+                var cs = QBasicToCSharpTranspiler.Transpile(prog);
+
+                Assert.True(prog.MainStatements.Count > 0, $"{name} produced no main statements.");
+                Assert.False(string.IsNullOrWhiteSpace(cs.CSharpCode), $"{name} produced empty C# code.");
+            }
+            sw.Stop();
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"All 13 BAS programs should parse & transpile rapidly (took {sw.Elapsed}).");
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

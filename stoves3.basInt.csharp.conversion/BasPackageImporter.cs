@@ -205,13 +205,17 @@ namespace stoves3.basInt.csharp.conversion
                 int parsePct = 65 + (int)(15.0 * (bIdx + 1) / basItems.Count);
                 await ReportAsync(parsePct, "Parsing QBasic source", $"Decoding CP437 & building AST for {upperName}...", bIdx + 1, basItems.Count);
 
-                string decodedSource = Cp437.DecodeBasBytes(bas.Bytes);
-                var parsed = QBasicParser.Parse(decodedSource, upperName);
+                var (decodedSource, parsed) = await Task.Run(() =>
+                {
+                    string dec = Cp437.DecodeBasBytes(bas.Bytes);
+                    var prog = QBasicParser.Parse(dec, upperName);
+                    return (dec, prog);
+                }, cancellationToken);
 
                 int transpilePct = 82 + (int)(15.0 * (bIdx + 1) / basItems.Count);
                 await ReportAsync(transpilePct, "Transpiling to .NET 8 C#", $"Generating C# implementation & line map for {upperName} ({parsed.SourceLines.Length} BAS lines)...", bIdx + 1, basItems.Count);
 
-                var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
+                var transpiled = await Task.Run(() => QBasicToCSharpTranspiler.Transpile(parsed), cancellationToken);
 
                 string title = bas.Origin.StartsWith("ZIP", StringComparison.OrdinalIgnoreCase)
                     ? $"{Path.GetFileNameWithoutExtension(upperName)} ({bas.Origin})"

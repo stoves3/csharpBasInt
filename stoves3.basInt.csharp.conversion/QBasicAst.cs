@@ -1,8 +1,24 @@
 using System;
 using System.Collections.Generic;
+using stoves3.basInt.csharp.basFuncs;
 
 namespace stoves3.basInt.csharp.conversion
 {
+    public class UserTypeField
+    {
+        public string Name { get; init; }
+        public string TypeName { get; init; } // INTEGER, LONG, SINGLE, DOUBLE, STRING, or UDT
+        public int FixedStringLength { get; init; }
+    }
+
+    public class UserTypeDefinition
+    {
+        public string Name { get; init; }
+        public List<UserTypeField> Fields { get; } = new List<UserTypeField>();
+        public int StartLine { get; init; }
+        public int EndLine { get; set; }
+    }
+
     public class QBasicProgram
     {
         public string Name { get; set; } = "PROGRAM.BAS";
@@ -10,9 +26,24 @@ namespace stoves3.basInt.csharp.conversion
         public string[] SourceLines { get; set; } = Array.Empty<string>();
         public List<BasStatement> MainStatements { get; } = new List<BasStatement>();
         public Dictionary<string, BasProcedure> Procedures { get; } = new Dictionary<string, BasProcedure>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, UserTypeDefinition> UserTypes { get; } = new Dictionary<string, UserTypeDefinition>(StringComparer.OrdinalIgnoreCase);
         public List<string> DeclaredProcedures { get; } = new List<string>();
         public List<object> DataItems { get; } = new List<object>();
+        public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
         public List<string> ParseWarnings { get; } = new List<string>();
+
+        public QBasicDataType ResolveDefaultType(string varName)
+        {
+            if (string.IsNullOrEmpty(varName)) return QBasicDataType.Single;
+            char last = varName[^1];
+            if (last == '$' || last == '%' || last == '&' || last == '#' || last == '!')
+                return QBasicValue.InferTypeFromName(varName);
+            char first = char.ToUpperInvariant(varName[0]);
+            if (DefaultLetterTypes.TryGetValue(first, out var defType))
+                return defType;
+            return QBasicDataType.Single;
+        }
     }
 
     public class BasProcedure
@@ -20,9 +51,21 @@ namespace stoves3.basInt.csharp.conversion
         public string Name { get; init; }
         public bool IsFunction { get; init; }
         public List<string> Parameters { get; } = new List<string>();
+        public Dictionary<string, string> ParameterTypes { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public List<BasStatement> Body { get; } = new List<BasStatement>();
         public int StartLine { get; init; }
         public int EndLine { get; set; }
+    }
+
+    /// <summary>
+    /// Represents a writable variable target: scalar (X), array element (map(x, y)),
+    /// UDT field (queen.x), or array-of-UDT field (bees(i).x).
+    /// </summary>
+    public class AssignTarget
+    {
+        public string VariableName { get; init; }
+        public List<BasExpr> ArrayIndices { get; init; } // null for scalar
+        public string MemberField { get; init; }         // non-null for bees(i).x
     }
 
     #region Statements
@@ -53,8 +96,14 @@ namespace stoves3.basInt.csharp.conversion
     public class DimDeclaration
     {
         public string Name { get; init; }
+        public List<BasExpr> LowerBounds { get; } = new List<BasExpr>();
         public List<BasExpr> Dimensions { get; } = new List<BasExpr>();
         public string ExplicitType { get; init; }
+    }
+
+    public class EraseStmt : BasStatement
+    {
+        public List<string> ArrayNames { get; } = new List<string>();
     }
 
     public class ConstStmt : BasStatement
@@ -67,6 +116,7 @@ namespace stoves3.basInt.csharp.conversion
     {
         public string VariableName { get; init; }
         public List<BasExpr> ArrayIndices { get; init; } // null for scalar
+        public string MemberField { get; init; }         // non-null for bees(i).x
         public BasExpr Value { get; init; }
     }
 
@@ -131,6 +181,7 @@ namespace stoves3.basInt.csharp.conversion
         public string Prompt { get; init; }
         public bool ShowQuestionMark { get; init; } = true;
         public List<string> TargetVariables { get; } = new List<string>();
+        public List<AssignTarget> Targets { get; } = new List<AssignTarget>();
     }
 
     public class SleepStmt : BasStatement
@@ -243,6 +294,8 @@ namespace stoves3.basInt.csharp.conversion
 
     public class SwapStmt : BasStatement
     {
+        public AssignTarget Left { get; init; }
+        public AssignTarget Right { get; init; }
         public string VarA { get; init; }
         public string VarB { get; init; }
     }
@@ -250,6 +303,7 @@ namespace stoves3.basInt.csharp.conversion
     public class ReadStmt : BasStatement
     {
         public List<string> TargetVariables { get; } = new List<string>();
+        public List<AssignTarget> Targets { get; } = new List<AssignTarget>();
     }
 
     public class RestoreStmt : BasStatement
@@ -285,6 +339,11 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr Path { get; init; }
     }
 
+    public class MkDirStmt : BasStatement
+    {
+        public BasExpr Path { get; init; }
+    }
+
     public class FilesListStmt : BasStatement
     {
         public BasExpr Pattern { get; init; }
@@ -292,14 +351,86 @@ namespace stoves3.basInt.csharp.conversion
 
     public class GraphicsStmt : BasStatement
     {
-        public string Command { get; init; } // PSET, PRESET, LINE, CIRCLE
+        public string Command { get; init; } // PSET, PRESET, LINE, CIRCLE, PAINT
+        public bool Step1 { get; init; }
+        public bool Step2 { get; init; }
         public BasExpr X1 { get; init; }
         public BasExpr Y1 { get; init; }
         public BasExpr X2 { get; init; }
         public BasExpr Y2 { get; init; }
         public BasExpr Radius { get; init; }
         public BasExpr ColorExpr { get; init; }
+        public BasExpr BorderColorExpr { get; init; }
         public string BoxFlag { get; init; } // null, "B", "BF"
+    }
+
+    public class GetGraphicsStmt : BasStatement
+    {
+        public BasExpr X1 { get; init; }
+        public BasExpr Y1 { get; init; }
+        public BasExpr X2 { get; init; }
+        public BasExpr Y2 { get; init; }
+        public string ArrayName { get; init; }
+    }
+
+    public class PutGraphicsStmt : BasStatement
+    {
+        public BasExpr X { get; init; }
+        public BasExpr Y { get; init; }
+        public string ArrayName { get; init; }
+        public string Action { get; init; } // XOR, PSET, PRESET, AND, OR
+    }
+
+    public class DefSegStmt : BasStatement
+    {
+        public BasExpr SegmentExpr { get; init; } // null => reset to default DGROUP
+    }
+
+    public class BsaveStmt : BasStatement
+    {
+        public BasExpr FileName { get; init; }
+        public BasExpr OffsetExpr { get; init; }
+        public BasExpr LengthExpr { get; init; }
+    }
+
+    public class BloadStmt : BasStatement
+    {
+        public BasExpr FileName { get; init; }
+        public BasExpr OffsetExpr { get; init; }
+    }
+
+    public class PokeStmt : BasStatement
+    {
+        public BasExpr AddressExpr { get; init; }
+        public BasExpr ValueExpr { get; init; }
+    }
+
+    public class PaletteStmt : BasStatement
+    {
+        public BasExpr AttributeExpr { get; init; }
+        public BasExpr ColorExpr { get; init; }
+    }
+
+    public class RunProgramStmt : BasStatement
+    {
+        public BasExpr TargetProgram { get; init; }
+        public bool IsChain { get; init; }
+    }
+
+    public class ShellStmt : BasStatement
+    {
+        public BasExpr CommandExpr { get; init; }
+    }
+
+    public class OnErrorStmt : BasStatement
+    {
+        public string TargetLabel { get; init; } // "0" disables error handler
+    }
+
+    public class ResumeStmt : BasStatement
+    {
+        public bool IsNext { get; init; }
+        public string TargetLabel { get; init; }
     }
 
     public class NoOpStmt : BasStatement
@@ -333,6 +464,12 @@ namespace stoves3.basInt.csharp.conversion
     {
         public string Name { get; init; }
         public List<BasExpr> Arguments { get; } = new List<BasExpr>();
+    }
+
+    public class MemberAccessExpr : BasExpr
+    {
+        public BasExpr Target { get; init; }
+        public string FieldName { get; init; }
     }
 
     public class UnaryExpr : BasExpr

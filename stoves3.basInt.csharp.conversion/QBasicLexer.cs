@@ -39,17 +39,18 @@ namespace stoves3.basInt.csharp.conversion
     {
         public static readonly HashSet<string> Keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "AND", "APPEND", "AS", "BEEP", "BINARY", "CALL", "CASE", "CHDIR", "CIRCLE", "CLEAR",
-            "CLOSE", "CLS", "COLOR", "COMMON", "CONST", "DATA", "DECLARE", "DEF", "DEFDBL",
-            "DEFINT", "DEFLNG", "DEFSNG", "DEFSTR", "DIM", "DO", "DOUBLE", "ELSE", "ELSEIF",
-            "END", "ERASE", "ERROR", "EXIT", "FILES", "FOR", "FUNCTION", "GET", "GOSUB", "GOTO",
-            "IF", "INPUT", "INTEGER", "IS", "KILL", "LET", "LINE", "LOCATE", "LONG", "LOOP",
-            "LPRINT", "MKDIR", "MOD", "NEXT", "NOT", "ON", "OPEN", "OPTION", "OR", "OUTPUT",
-            "PAINT", "PALETTE", "PCOPY", "PLAY", "POKE", "PRESET", "PRINT", "PSET", "PUT",
-            "RANDOM", "RANDOMIZE", "READ", "REDIM", "REM", "RESTORE", "RESUME", "RETURN",
-            "RMDIR", "SCREEN", "SELECT", "SHARED", "SINGLE", "SLEEP", "SOUND", "STATIC",
-            "STEP", "STOP", "STRING", "SUB", "SWAP", "SYSTEM", "THEN", "TO", "TYPE", "UNTIL",
-            "USING", "VIEW", "WEND", "WHILE", "WIDTH", "WINDOW", "WRITE", "XOR", "EQV", "IMP"
+            "AND", "ANY", "APPEND", "AS", "BEEP", "BINARY", "BLOAD", "BSAVE", "CALL", "CASE",
+            "CHAIN", "CHDIR", "CIRCLE", "CLEAR", "CLOSE", "CLS", "COLOR", "COMMON", "CONST",
+            "DATA", "DECLARE", "DEF", "DEFDBL", "DEFINT", "DEFLNG", "DEFSNG", "DEFSTR", "DIM",
+            "DO", "DOUBLE", "DRAW", "ELSE", "ELSEIF", "END", "ERASE", "ERROR", "EXIT", "FILES",
+            "FOR", "FUNCTION", "GET", "GOSUB", "GOTO", "IF", "INPUT", "INTEGER", "IS", "KILL",
+            "LET", "LINE", "LOCATE", "LONG", "LOOP", "LPRINT", "MKDIR", "MOD", "NAME", "NEXT",
+            "NOT", "ON", "OPEN", "OPTION", "OR", "OUT", "OUTPUT", "PAINT", "PALETTE", "PCOPY",
+            "PLAY", "POKE", "PRESET", "PRINT", "PSET", "PUT", "RANDOM", "RANDOMIZE", "READ",
+            "REDIM", "REM", "RESTORE", "RESUME", "RETURN", "RMDIR", "RUN", "SCREEN", "SEEK",
+            "SEG", "SELECT", "SHARED", "SHELL", "SINGLE", "SLEEP", "SOUND", "STATIC", "STEP",
+            "STOP", "STRING", "SUB", "SWAP", "SYSTEM", "THEN", "TO", "TYPE", "UNTIL", "USING",
+            "VIEW", "WAIT", "WEND", "WHILE", "WIDTH", "WINDOW", "WRITE", "XOR", "EQV", "IMP"
         };
 
         public static readonly HashSet<string> BuiltInFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -58,7 +59,8 @@ namespace stoves3.basInt.csharp.conversion
             "INSTR", "CHR$", "ASC", "STR$", "VAL", "LTRIM$", "RTRIM$", "SPACE$", "STRING$",
             "HEX$", "OCT$", "SPC", "TAB", "ABS", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL",
             "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND", "TIMER", "DATE$",
-            "TIME$", "EOF", "LOF", "FREEFILE", "INPUT$", "ENVIRON$", "UBOUND", "LBOUND"
+            "TIME$", "EOF", "LOF", "LOC", "FREEFILE", "INPUT$", "ENVIRON$", "UBOUND", "LBOUND",
+            "POINT", "PEEK", "VARSEG", "VARPTR", "ERR", "ERL", "INP", "FRE", "COMMAND$"
         };
 
         public static List<QBasicToken> Tokenize(string source)
@@ -223,8 +225,8 @@ namespace stoves3.basInt.csharp.conversion
                     string text = line.Substring(start, i - start);
                     string upper = text.ToUpperInvariant();
 
-                    // Handle REM comment to end of line
-                    if (upper == "REM" && (i >= len || char.IsWhiteSpace(line[i])))
+                    // Handle REM comments (including REM**** without a space, as used in EASTSIDE.BAS!)
+                    if (upper == "REM" && (i >= len || !char.IsLetterOrDigit(line[i])))
                     {
                         string rest = line.Substring(start);
                         tokens.Add(new QBasicToken

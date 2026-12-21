@@ -228,29 +228,33 @@ namespace stoves3.basInt.csharp.core
                 }
             };
 
+        private static readonly Palette Vga256Palette = new Palette(ColorAttributes.TwoFiftySix, ColorDepth.d8Bit);
+
         /// <summary>
-        /// Maps a QBasic 0..15 palette index to its effective CSS hex color for the active monitor profile.
+        /// Maps a QBasic 0..255 palette index to its effective CSS hex color for the active monitor profile.
         /// </summary>
         public string ResolveColorHex(int colorIndex, bool isBackground)
         {
-            int idx = ((colorIndex % 16) + 16) % 16;
+            int idx = ((colorIndex % 256) + 256) % 256;
             var mon = ActiveMonitor;
 
             if (mon.Id == MonitorProfileId.HerculesGreen)
             {
                 if (idx == 0) return "#041108";
-                if (isBackground) return idx >= 8 ? "#1B6B33" : "#0E3D1C";
-                return idx >= 8 ? "#66FF99" : "#2CD95B";
+                if (isBackground) return (idx % 16) >= 8 ? "#1B6B33" : "#0E3D1C";
+                return (idx % 16) >= 8 ? "#66FF99" : "#2CD95B";
             }
 
             if (mon.Id == MonitorProfileId.MdaAmber)
             {
                 if (idx == 0) return "#120B02";
-                if (isBackground) return idx >= 8 ? "#7A4F00" : "#3E2600";
-                return idx >= 8 ? "#FFD24D" : "#EAA010";
+                if (isBackground) return (idx % 16) >= 8 ? "#7A4F00" : "#3E2600";
+                return (idx % 16) >= 8 ? "#FFD24D" : "#EAA010";
             }
 
-            return Vga16Hex[idx];
+            if (idx < 16) return Vga16Hex[idx];
+            var c = Vga256Palette.ColorValues[idx];
+            return $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         }
 
         public static readonly string[] Vga16Hex = new[]

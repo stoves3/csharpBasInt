@@ -38,6 +38,27 @@ namespace stoves3.basInt.csharp.core
         Task PlaySpeakerToneAsync(SpeakerToneEvent tone, CancellationToken cancellationToken);
 
         /// <summary>
+        /// BIOS Data Area 0040:0017h keyboard modifier flags (1=RShift, 2=LShift, 4=Ctrl, 8=Alt).
+        /// Used by QBasic PEEK(&amp;H417) checks (e.g. PXPNTPLS.BAS Alt key).
+        /// </summary>
+        int KeyboardShiftStatus => 0;
+
+        /// <summary>
+        /// Resolves another .BAS program's source text for QBasic RUN "other.bas" / CHAIN.
+        /// </summary>
+        bool TryResolveBasProgram(string programName, out string resolvedName, out string sourceText)
+        {
+            resolvedName = null;
+            sourceText = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Notifies the host that RUN/CHAIN switched execution to another .BAS program.
+        /// </summary>
+        void OnProgramChained(string programName, string sourceText) { }
+
+        /// <summary>
         /// Notifies the host that an informational or diagnostic event occurred.
         /// </summary>
         void LogEvent(string message);

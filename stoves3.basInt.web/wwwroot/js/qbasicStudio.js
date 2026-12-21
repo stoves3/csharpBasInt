@@ -39,9 +39,31 @@ window.qbasicStudio = {
 
             osc.start(now);
             osc.stop(now + durSec + 0.01);
-        } catch (e) {
-            // AudioContext may wait for user interaction
-        }
+        } catch (e) { }
+    },
+
+    renderPixelBuffer: function (canvasId, width, height, rgbaBytes) {
+        try {
+            const canvas = document.getElementById(canvasId);
+            if (!canvas || !rgbaBytes || rgbaBytes.length === 0) return;
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            const expected = width * height * 4;
+            if (rgbaBytes.length !== expected) return;
+            const imgData = new ImageData(new Uint8ClampedArray(rgbaBytes.buffer, rgbaBytes.byteOffset, expected), width, height);
+            ctx.putImageData(imgData, 0, 0);
+        } catch (e) { }
+    },
+
+    clearPixelBuffer: function (canvasId) {
+        try {
+            const canvas = document.getElementById(canvasId);
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        } catch (e) { }
     },
 
     focusElement: function (elementId) {

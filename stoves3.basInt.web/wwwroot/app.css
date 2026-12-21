@@ -930,12 +930,14 @@ html, body {
 .tok-id { color: #dce3ed; }
 .tok-punc { color: #8c99ab; }
 
-/* Graphics Overlay in CRT Screen */
-.crt-gfx-overlay {
+/* Pixel Graphics Framebuffer Canvas in CRT Screen */
+.crt-gfx-canvas {
     position: absolute;
     inset: 10px 12px;
     width: calc(100% - 24px);
     height: calc(100% - 20px);
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
     pointer-events: none;
     z-index: 1;
 }

@@ -58,13 +58,34 @@ namespace stoves3.basInt.csharp.conversion
             EmitLine("{", 0);
             _indent++;
 
+            // Emit User-Defined Types (TYPE ... END TYPE)
+            if (_program.UserTypes.Count > 0)
+            {
+                EmitLine("// User-Defined Types (QBasic TYPE ... END TYPE)", 0);
+                foreach (var udt in _program.UserTypes.Values.OrderBy(u => u.StartLine))
+                {
+                    EmitLine($"public class {SanitizeIdentifier(udt.Name)}", udt.StartLine);
+                    EmitLine("{", udt.StartLine);
+                    _indent++;
+                    foreach (var f in udt.Fields)
+                    {
+                        string ft = f.TypeName.Equals("STRING", StringComparison.OrdinalIgnoreCase) ? "string" : "double";
+                        string fdef = ft == "string" ? "\"\"" : "0";
+                        EmitLine($"public {ft} {SanitizeVar(f.Name)} = {fdef};", udt.StartLine);
+                    }
+                    _indent--;
+                    EmitLine("}", udt.EndLine);
+                }
+                EmitLine("", 0);
+            }
+
             // Emit shared/module fields
             if (_sharedVarNames.Count > 0)
             {
                 EmitLine("// Module-level & SHARED QBasic variables", 0);
-                foreach (var v in _sharedVarNames.OrderBy(x => x))
+                foreach (var v in _sharedVarNames.Where(n => !n.Contains('.')).OrderBy(x => x))
                 {
-                    var t = QBasicValue.InferTypeFromName(v);
+                    var t = _program.ResolveDefaultType(v);
                     string csType = t == QBasicDataType.String ? "string" : "double";
                     string def = t == QBasicDataType.String ? "\"\"" : "0";
                     EmitLine($"private {csType} {SanitizeVar(v)} = {def};", 0);
@@ -458,6 +479,45 @@ namespace stoves3.basInt.csharp.conversion
                     else foreach (var h in cl.Handles) EmitLine($"CLOSE((int)({EmitExpr(h)}));", line);
                     break;
 
+                case GraphicsStmt g:
+                    if (g.Command == "PSET" || g.Command == "PRESET")
+                        EmitLine($"{g.Command}({EmitExpr(g.X1)}, {EmitExpr(g.Y1)}, {(g.ColorExpr != null ? EmitExpr(g.ColorExpr) : "null")});", line);
+                    else if (g.Command == "LINE")
+                        EmitLine($"LINE({(g.X1 != null ? EmitExpr(g.X1) : "null")}, {(g.Y1 != null ? EmitExpr(g.Y1) : "null")}, {EmitExpr(g.X2)}, {EmitExpr(g.Y2)}, {(g.ColorExpr != null ? EmitExpr(g.ColorExpr) : "null")}, \"{g.BoxFlag ?? ""}\");", line);
+                    else if (g.Command == "CIRCLE")
+                        EmitLine($"CIRCLE({EmitExpr(g.X1)}, {EmitExpr(g.Y1)}, {EmitExpr(g.Radius)}, {(g.ColorExpr != null ? EmitExpr(g.ColorExpr) : "null")});", line);
+                    else if (g.Command == "PAINT")
+                        EmitLine($"PAINT({EmitExpr(g.X1)}, {EmitExpr(g.Y1)}, {(g.ColorExpr != null ? EmitExpr(g.ColorExpr) : "null")}, {(g.BorderColorExpr != null ? EmitExpr(g.BorderColorExpr) : "null")});", line);
+                    break;
+
+                case GetGraphicsStmt gg:
+                    EmitLine($"GET_SPRITE({EmitExpr(gg.X1)}, {EmitExpr(gg.Y1)}, {EmitExpr(gg.X2)}, {EmitExpr(gg.Y2)}, \"{gg.ArrayName}\");", line);
+                    break;
+
+                case PutGraphicsStmt pg:
+                    EmitLine($"PUT_SPRITE({EmitExpr(pg.X)}, {EmitExpr(pg.Y)}, \"{pg.ArrayName}\", \"{pg.Action ?? "XOR"}\");", line);
+                    break;
+
+                case DefSegStmt ds:
+                    EmitLine($"DEF_SEG({(ds.SegmentExpr != null ? EmitExpr(ds.SegmentExpr) : "null")});", line);
+                    break;
+
+                case BsaveStmt bs:
+                    EmitLine($"BSAVE({EmitExpr(bs.FileName)}, {EmitExpr(bs.OffsetExpr)}, {EmitExpr(bs.LengthExpr)});", line);
+                    break;
+
+                case BloadStmt bl:
+                    EmitLine($"BLOAD({EmitExpr(bl.FileName)}, {(bl.OffsetExpr != null ? EmitExpr(bl.OffsetExpr) : "0")});", line);
+                    break;
+
+                case RunProgramStmt rp:
+                    EmitLine($"RUN_PROGRAM({(rp.TargetProgram != null ? EmitExpr(rp.TargetProgram) : "\"\"")});", line);
+                    break;
+
+                case ShellStmt sh:
+                    EmitLine($"SHELL({(sh.CommandExpr != null ? EmitExpr(sh.CommandExpr) : "\"\"")});", line);
+                    break;
+
                 default:
                     if (!string.IsNullOrWhiteSpace(stmt.SourcePreview))
                         EmitLine($"// {stmt.SourcePreview}", line);
@@ -521,6 +581,8 @@ namespace stoves3.basInt.csharp.conversion
                     return EscapeString(s.Value);
                 case VariableExpr v:
                     return SanitizeVar(v.Name);
+                case MemberAccessExpr ma:
+                    return $"{EmitExpr(ma.Target)}.{SanitizeVar(ma.FieldName)}";
                 case UnaryExpr u:
                     return u.Operator == "NOT"
                         ? $"!IS_TRUE({EmitExpr(u.Operand)})"

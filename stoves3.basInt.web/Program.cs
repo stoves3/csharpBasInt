@@ -4,7 +4,11 @@ using stoves3.basInt.web.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents();
+    .AddInteractiveServerComponents()
+    .AddHubOptions(opts =>
+    {
+        opts.MaximumReceiveMessageSize = 2 * 1024 * 1024;
+    });
 
 builder.Services.AddSingleton<ExportArchiveStore>();
 builder.Services.AddScoped<WebQBasicSession>();

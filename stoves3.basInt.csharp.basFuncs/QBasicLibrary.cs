@@ -217,6 +217,33 @@ namespace stoves3.basInt.csharp.basFuncs
                 case "ENVIRON$":
                     return QBasicValue.FromString(Environment.GetEnvironmentVariable(GetStr(args, 0)) ?? string.Empty);
 
+                case "COMMAND$":
+                    return QBasicValue.FromString(string.Empty);
+
+                case "POINT":
+                    if (args.Count >= 2)
+                        return QBasicValue.FromInt(host.Screen.GetPixelColor(GetInt(args, 0), GetInt(args, 1)));
+                    if (args.Count == 1)
+                    {
+                        int mode = GetInt(args, 0);
+                        return QBasicValue.FromInt(mode == 0 ? host.Screen.LastGfxX : host.Screen.LastGfxY);
+                    }
+                    return QBasicValue.FromInt(-1);
+
+                case "PEEK":
+                {
+                    int addr = GetInt(args, 0);
+                    if (addr == 0x0417) return QBasicValue.FromInt(host.KeyboardShiftStatus);
+                    return QBasicValue.FromInt(0);
+                }
+
+                case "LOC":
+                    return QBasicValue.FromInt(0);
+
+                case "INP":
+                case "FRE":
+                    return QBasicValue.FromInt(0);
+
                 default:
                     throw new InvalidOperationException($"Unknown QBasic built-in function: {name}");
             }
@@ -244,7 +271,8 @@ namespace stoves3.basInt.csharp.basFuncs
             "ABS", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL", "SGN", "SQR",
             "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND",
             "TIMER", "DATE$", "TIME$",
-            "EOF", "LOF", "FREEFILE", "INPUT$", "ENVIRON$", "UBOUND", "LBOUND"
+            "EOF", "LOF", "LOC", "FREEFILE", "INPUT$", "ENVIRON$", "COMMAND$", "UBOUND", "LBOUND",
+            "POINT", "PEEK", "VARSEG", "VARPTR", "ERR", "ERL", "INP", "FRE"
         };
 
         /// <summary>

@@ -363,6 +363,18 @@ namespace stoves3.basInt.web.Services
             NotifyChanged();
         }
 
+        private volatile int _shiftFlags;
+        public int KeyboardShiftStatus => _shiftFlags;
+
+        public void UpdateKeyModifiers(bool shift, bool ctrl, bool alt)
+        {
+            int flags = 0;
+            if (shift) flags |= 3;
+            if (ctrl) flags |= 4;
+            if (alt) flags |= 8;
+            _shiftFlags = flags;
+        }
+
         public void SendKey(string key)
         {
             if (string.IsNullOrEmpty(key)) return;
@@ -402,11 +414,99 @@ namespace stoves3.basInt.web.Services
                 }
             }
 
-            string mapped = key == "Enter" ? "\r" : (key == "Space" ? " " : key);
-            if (mapped.Length == 1)
+            // Map browser keys to authentic QBasic INKEY$ codes (including 2-byte CHR$(0) scan codes!)
+            string mapped = key switch
+            {
+                "Enter" => "\r",
+                "Space" => " ",
+                "Escape" => "\x1B",
+                "Backspace" => "\b",
+                "Tab" => "\t",
+                "ArrowUp" => "\0H",
+                "ArrowDown" => "\0P",
+                "ArrowLeft" => "\0K",
+                "ArrowRight" => "\0M",
+                "Home" => "\0G",
+                "End" => "\0O",
+                "PageUp" => "\0I",
+                "PageDown" => "\0Q",
+                "Delete" => "\0S",
+                "Insert" => "\0R",
+                "F1" => "\0;",
+                "F2" => "\0<",
+                "F3" => "\0=",
+                "F4" => "\0>",
+                "F5" => "\0?",
+                "F6" => "\0@",
+                "F7" => "\0A",
+                "F8" => "\0B",
+                "F9" => "\0C",
+                "F10" => "\0D",
+                _ => key
+            };
+
+            if (mapped.Length == 1 || (mapped.Length == 2 && mapped[0] == '\0'))
             {
                 _keyQueue.Enqueue(mapped);
             }
+        }
+
+        public bool TryResolveBasProgram(string programName, out string resolvedName, out string sourceText)
+        {
+            string bare = Path.GetFileName(programName.Replace('\\', '/'));
+            string withExt = bare.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase) ? bare : bare + ".BAS";
+
+            var match = ProgramCatalog.FirstOrDefault(p =>
+                p.FileName.Equals(withExt, StringComparison.OrdinalIgnoreCase) ||
+                p.FileName.Equals(bare, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                resolvedName = match.FileName;
+                sourceText = match.SourceCode;
+                return true;
+            }
+
+            if (FileSystem.TryGetFile(withExt, out var vfsEntry) || FileSystem.TryGetFile(bare, out vfsEntry))
+            {
+                resolvedName = vfsEntry.FileName;
+                sourceText = Cp437.DecodeBasBytes(vfsEntry.Content);
+                return true;
+            }
+
+            resolvedName = null;
+            sourceText = null;
+            return false;
+        }
+
+        public void OnProgramChained(string programName, string sourceText)
+        {
+            var existing = ProgramCatalog.FirstOrDefault(p => p.FileName.Equals(programName, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                ActiveCatalogEntry = existing;
+                CurrentProgram = existing.Program;
+                CurrentTranspile = existing.Transpiled;
+            }
+            else
+            {
+                var parsed = QBasicParser.Parse(sourceText, programName);
+                var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
+                var entry = new ConvertedProgramEntry
+                {
+                    FileName = programName.ToUpperInvariant(),
+                    Title = $"{Path.GetFileNameWithoutExtension(programName)} (Chained)",
+                    SourceOrigin = "Chained",
+                    DosPath = $"{FileSystem.CurrentDrive}:{FileSystem.CurrentDirectory}\\{programName.ToUpperInvariant()}",
+                    SourceCode = sourceText,
+                    Program = parsed,
+                    Transpiled = transpiled
+                };
+                RegisterOrUpdateCatalogEntry(entry);
+                ActiveCatalogEntry = entry;
+                CurrentProgram = parsed;
+                CurrentTranspile = transpiled;
+            }
+            NotifyChanged();
         }
 
         public void SubmitLineInput(string line)
