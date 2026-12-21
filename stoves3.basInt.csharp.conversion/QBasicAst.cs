@@ -31,6 +31,7 @@ namespace stoves3.basInt.csharp.conversion
         public List<object> DataItems { get; } = new List<object>();
         public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
+        public int OptionBase { get; set; } = 0;
         public List<string> ParseWarnings { get; } = new List<string>();
 
         public QBasicDataType ResolveDefaultType(string varName)
@@ -420,6 +421,18 @@ namespace stoves3.basInt.csharp.conversion
     public class ShellStmt : BasStatement
     {
         public BasExpr CommandExpr { get; init; }
+    }
+
+    public class PcopyStmt : BasStatement
+    {
+        public BasExpr SourcePage { get; init; }
+        public BasExpr DestPage { get; init; }
+    }
+
+    public class DataStmt : BasStatement
+    {
+        public int StartOffset { get; init; }
+        public List<object> Items { get; } = new List<object>();
     }
 
     public class OnErrorStmt : BasStatement

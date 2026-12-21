@@ -74,9 +74,9 @@ namespace stoves3.basInt.csharp.conversion
                 Term = "SCREEN",
                 Category = "Screen & Video",
                 Syntax = "SCREEN [mode] [, colorswitch] [, activepage] [, visualpage]",
-                Summary = "Sets the PC video adapter display mode. SCREEN 0 is 80x25 16-color text mode (4 KB/page at B800:0000); SCREEN 1-13 select CGA/Hercules/EGA/VGA graphics modes.",
-                DotNetMapping = "Reconfigures VirtualScreenBuffer dimensions, palette, and Video RAM telemetry according to the selected monitor hardware.",
-                Example = "SCREEN 0, 0"
+                Summary = "Sets the PC video adapter display mode and active/visual VRAM pages. SCREEN 0 is 80×25 text (4 pages); SCREEN 7 is 320×200 16-color EGA/VGA (8 pages × 32 KB); SCREEN 13 is 320×200 256-color VGA. Calling SCREEN with the SAME mode preserves all pages and only switches ActivePage (draw target) and VisualPage (CRT output).",
+                DotNetMapping = "Reconfigures VirtualScreenBuffer dimensions, multi-page VRAM banks, palette, and Video RAM telemetry according to the selected monitor hardware.",
+                Example = "SCREEN 7, 0, 2, 0  ' Draw on Page 2 while displaying Page 0"
             },
             ["COLOR"] = new QBasicHelpEntry
             {
@@ -386,7 +386,61 @@ namespace stoves3.basInt.csharp.conversion
             ["PUT"] = new QBasicHelpEntry { Term = "PUT (Graphics)", Category = "Sprite & Blitting", Syntax = "PUT (x, y), array [, PSET | PRESET | XOR | OR | AND]", Summary = "Blits a captured or BLOAD'ed sprite array onto the graphics screen at (x, y). Defaults to XOR mode if action is omitted.", DotNetMapping = "Calls VirtualScreenBuffer.BlitSpriteBytes() with PSET/XOR/OR/AND pixel blending.", Example = "PUT (X, Y), MANT, PSET" },
             ["BSAVE"] = new QBasicHelpEntry { Term = "BSAVE", Category = "Binary Memory / Sprite I/O", Syntax = "BSAVE filename$, offset, length", Summary = "Saves raw bytes from the active DEF SEG memory segment (e.g. a sprite array or VGA A000h screen) to disk with the 7-byte 0xFD DOS BSAVE header.", DotNetMapping = "Writes an authentic 0xFD-headed binary file directly into VirtualFileSystem.", Example = "DEF SEG = VARSEG(PICTURE(1)): BSAVE \"TILE.SQR\", VARPTR(PICTURE(1)), 260" },
             ["BLOAD"] = new QBasicHelpEntry { Term = "BLOAD", Category = "Binary Memory / Sprite I/O", Syntax = "BLOAD filename$ [, offset]", Summary = "Loads a BSAVE-format binary file (such as .SQR tiles or .PIC sprites) from disk into the active DEF SEG array or VGA video RAM.", DotNetMapping = "Reads from VirtualFileSystem, parses the 0xFD BSAVE header, and populates the target array or framebuffer.", Example = "DEF SEG = VARSEG(tile(1)): BLOAD \"GRASS.SQR\", VARPTR(tile(1))" },
-            ["DEF"] = new QBasicHelpEntry { Term = "DEF SEG", Category = "Memory Segment", Syntax = "DEF SEG [= segment]", Summary = "Sets the current 16-bit memory segment for BSAVE, BLOAD, PEEK, and POKE (e.g. &HA000 for VGA VRAM, 0 for BIOS Data Area, or VARSEG(arr(1))).", DotNetMapping = "Maps virtual segment IDs to sprite array buffers, VGA framebuffer, or BIOS shift-key memory.", Example = "DEF SEG = VARSEG(tile(1))" },
+            ["DEF"] = new QBasicHelpEntry { Term = "DEF SEG / DEF FN", Category = "Memory Segment & Inline Functions", Syntax = "DEF SEG [= segment]   OR   DEF FNname(params) = expr", Summary = "DEF SEG sets the 16-bit memory segment for BSAVE/BLOAD/PEEK/POKE. DEF FN defines a fast inline or multi-line user function (e.g. DEF Fnr (X) = INT(RND * X) + 1).", DotNetMapping = "DEF SEG maps virtual segment IDs; DEF FN compiles into a callable FUNCTION in QBasicProgram.Procedures.", Example = "DEF Fnr (X) = INT(RND * X) + 1" },
+            ["PCOPY"] = new QBasicHelpEntry
+            {
+                Term = "PCOPY",
+                Category = "Video Pages & Double Buffering",
+                Syntax = "PCOPY sourcePage, destPage",
+                Summary = "Copies an entire Video RAM page (pixels and text cells) from sourcePage to destPage. Games like BALLOONX.BAS draw each frame invisibly on an off-screen ActivePage (e.g. Page 2) while Page 0 is shown on the CRT, then call PCOPY 2, 0 for smooth, flicker-free double-buffered animation!",
+                DotNetMapping = "Calls VirtualScreenBuffer.CopyPage(src, dst) across simulated per-page VRAM banks (e.g. 8 pages × 32 KB in SCREEN 7) and updates live page-swap stats in Video RAM & Text Area.",
+                Example = "SCREEN 7, 0, 2, 0 : PCOPY 1, 2 : ... : PCOPY 2, 0"
+            },
+            ["DATA"] = new QBasicHelpEntry
+            {
+                Term = "DATA",
+                Category = "Embedded Program Data",
+                Syntax = "DATA value1 [, value2 ...]",
+                Summary = "Embeds constant numeric, hexadecimal (&H....), or string values directly inside the .BAS source (commonly used to store inline sprite/image bytes, level maps, and messages).",
+                DotNetMapping = "Parsed into QBasicProgram.DataItems (emitted as _dataTable in C#) and packed into authentic little-endian raw sprite bytes when numeric arrays are passed to PUT.",
+                Example = "DATA &H0005, &H0007, &H8888, &H8888"
+            },
+            ["READ"] = new QBasicHelpEntry
+            {
+                Term = "READ",
+                Category = "Embedded Program Data",
+                Syntax = "READ variable1 [, variable2 ...]",
+                Summary = "Reads the next value(s) sequentially from the program's DATA statements into variables or array elements, advancing the internal DATA pointer.",
+                DotNetMapping = "Reads from QBasicProgram.DataItems / _dataTable (READ_NUM() / READ_STR()), honoring array element types even under DEFINT A-Z.",
+                Example = "FOR I = 1 TO 16 : READ Torpm(I) : NEXT"
+            },
+            ["RESTORE"] = new QBasicHelpEntry
+            {
+                Term = "RESTORE",
+                Category = "Embedded Program Data",
+                Syntax = "RESTORE [label | linenumber]",
+                Summary = "Resets the DATA read pointer back to the start of the program's DATA statements, or to a specific labeled DATA block.",
+                DotNetMapping = "Resets QBasicInterpreter._dataPointer / RESTORE(label) using DataLabelOffsets.",
+                Example = "RESTORE SpriteData"
+            },
+            ["OPTION"] = new QBasicHelpEntry
+            {
+                Term = "OPTION BASE",
+                Category = "Memory & Arrays",
+                Syntax = "OPTION BASE 0 | 1",
+                Summary = "Sets the default lower bound (0 or 1) for array dimensions declared without an explicit TO range (e.g. DIM Title(548) allocates indices 1..548 under OPTION BASE 1, avoiding a stray 0th word in sprite headers).",
+                DotNetMapping = "Recorded in QBasicProgram.OptionBase and applied automatically when allocating arrays and packing sprite buffers.",
+                Example = "OPTION BASE 1"
+            },
+            ["INPUT$"] = new QBasicHelpEntry
+            {
+                Term = "INPUT$",
+                Category = "Keyboard & File Input",
+                Syntax = "s$ = INPUT$(n [, #filenum])",
+                Summary = "Blocks and reads exactly n raw characters directly from the keyboard (without echoing or requiring Enter) or from an open file handle #filenum.",
+                DotNetMapping = "Waits asynchronously on the Web CRT keyboard buffer (honoring Pause/Stop) or reads n bytes from QBasicFileManager.",
+                Example = "A$ = INPUT$(1)"
+            },
             ["VARSEG"] = new QBasicHelpEntry { Term = "VARSEG", Category = "Memory Function", Syntax = "seg = VARSEG(variable)", Summary = "Returns the memory segment address of a variable or array element, paired with DEF SEG for BSAVE/BLOAD.", DotNetMapping = "Returns the array's virtual segment handle inside QBasicInterpreter.", Example = "DEF SEG = VARSEG(PICTURE(1))" },
             ["VARPTR"] = new QBasicHelpEntry { Term = "VARPTR", Category = "Memory Function", Syntax = "off = VARPTR(variable)", Summary = "Returns the byte offset of a variable or array element within its memory segment.", DotNetMapping = "Returns the byte offset within the virtual array buffer.", Example = "BLOAD file$, VARPTR(tile(1))" },
             ["PEEK"] = new QBasicHelpEntry { Term = "PEEK", Category = "Memory Function", Syntax = "b = PEEK(offset)", Summary = "Reads a single byte from the current DEF SEG memory segment (e.g. DEF SEG = 0 : PEEK(&H417) checks Shift/Ctrl/Alt keys in the BIOS Data Area).", DotNetMapping = "Reads live BIOS keyboard modifier flags (0x0417) or virtual memory.", Example = "IF (PEEK(&H417) AND 8) = 8 THEN getColor" },

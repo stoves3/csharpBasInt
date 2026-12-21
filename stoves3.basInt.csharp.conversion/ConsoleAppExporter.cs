@@ -143,11 +143,44 @@ namespace GeneratedQBasicApp
     {
         private readonly Dictionary<string, Dictionary<string, object>> _arrays = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, Stream> _openFiles = new();
+        private object[] _data = Array.Empty<object>();
+        private Dictionary<string, int> _dataLabels = new(StringComparer.OrdinalIgnoreCase);
+        private int _dataPtr = 0;
+        private int _activePage = 0;
+        private int _visualPage = 0;
         private Random _rng = new();
         private double _lastRnd = 0.5;
         private int _col = 1;
 
         public abstract void Run();
+
+        protected void INIT_DATA(object[] items, Dictionary<string, int> labels = null)
+        {
+            _data = items ?? Array.Empty<object>();
+            _dataLabels = labels ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            _dataPtr = 0;
+        }
+
+        protected double READ_NUM()
+        {
+            if (_dataPtr >= _data.Length) throw new InvalidOperationException(""Out of DATA"");
+            object item = _data[_dataPtr++];
+            return item is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(item?.ToString());
+        }
+
+        protected string READ_STR()
+        {
+            if (_dataPtr >= _data.Length) throw new InvalidOperationException(""Out of DATA"");
+            return _data[_dataPtr++]?.ToString() ?? string.Empty;
+        }
+
+        protected void RESTORE(string label = null)
+        {
+            if (!string.IsNullOrEmpty(label) && _dataLabels.TryGetValue(label, out int off))
+                _dataPtr = off;
+            else
+                _dataPtr = 0;
+        }
 
         protected void CLS()
         {
@@ -155,9 +188,17 @@ namespace GeneratedQBasicApp
             _col = 1;
         }
 
-        protected void SCREEN(double mode, double colorSwitch = 0)
+        protected void SCREEN(double mode, double colorSwitch = 0, double activePage = 0, double visualPage = 0)
         {
+            _activePage = (int)activePage;
+            _visualPage = (int)visualPage;
             CLS();
+        }
+
+        /// <summary>Simulates QBasic PCOPY sourcePage, destPage video memory page copy.</summary>
+        protected void PCOPY(double sourcePage, double destPage)
+        {
+            // In multi-page EGA/VGA modes (e.g. SCREEN 7), copies off-screen VRAM page sourcePage to destPage.
         }
 
         protected void WIDTH(double cols, double rows = 25)
@@ -392,9 +433,35 @@ namespace GeneratedQBasicApp
         protected double FIX(double n) => Math.Truncate(n);
         protected double ABS(double n) => Math.Abs(n);
         protected double SQR(double n) => Math.Sqrt(Math.Max(0, n));
+        protected double SIN(double n) => Math.Sin(n);
+        protected double COS(double n) => Math.Cos(n);
+        protected double TAN(double n) => Math.Tan(n);
         protected double RND(double arg = 1) { if (arg > 0) _lastRnd = _rng.NextDouble(); return _lastRnd; }
         protected void RANDOMIZE(double? seed) => _rng = seed.HasValue ? new Random((int)seed.Value) : new Random();
         protected double TIMER() => DateTime.Now.TimeOfDay.TotalSeconds;
+        protected double FRE(double arg) => 65536;
+        protected string INPUT_STR(double count)
+        {
+            var sb = new StringBuilder();
+            int n = Math.Max(0, (int)count);
+            for (int i = 0; i < n; i++)
+            {
+                try { sb.Append(Console.ReadKey(intercept: true).KeyChar); } catch { break; }
+            }
+            return sb.ToString();
+        }
+        protected void PSET(double x, double y, double? c = null) { }
+        protected void PRESET(double x, double y, double? c = null) { }
+        protected void LINE(double? x1, double? y1, double x2, double y2, double? c = null, string box = """") { }
+        protected void CIRCLE(double x, double y, double r, double? c = null) { }
+        protected void PAINT(double x, double y, double? fill = null, double? border = null) { }
+        protected void GET_SPRITE(double x1, double y1, double x2, double y2, string arrayName) { }
+        protected void PUT_SPRITE(double x, double y, string arrayName, string action = ""XOR"") { }
+        protected void DEF_SEG(double? seg = null) { }
+        protected void BSAVE(string fileName, double offset, double length) { }
+        protected void BLOAD(string fileName, double offset = 0) { }
+        protected void RUN_PROGRAM(string fileName) { }
+        protected void SHELL(string cmd) { }
 
         protected void SET_ARRAY(string name, object val, params double[] idx)
         {

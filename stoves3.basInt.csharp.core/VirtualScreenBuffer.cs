@@ -175,11 +175,20 @@ namespace stoves3.basInt.csharp.core
     public class VirtualScreenBuffer
     {
         private readonly object _lock = new object();
-        private ScreenCell[,] _cells;
-        private byte[] _pixels; // Indexed palette byte per pixel (PixelWidth * PixelHeight)
+        private ScreenCell[][,] _pageCells;
+        private byte[][] _pagePixels; // Indexed palette byte per pixel per page (PixelWidth * PixelHeight)
+        private bool[] _pageDirty;
         private int _graphicsOpsCount;
+        private long _pageCopyCount;
+        private long _pageSwitchCount;
+        private string _lastPcopySummary = "None yet";
         private readonly Palette _vga256 = new Palette(ColorAttributes.TwoFiftySix, ColorDepth.d8Bit);
         private byte[] _paletteRgb; // 256 * 3 RGB bytes (mutable via PALETTE)
+
+        private ScreenCell[,] ActiveCells => _pageCells[ActivePage];
+        private ScreenCell[,] VisualCells => _pageCells[VisualPage];
+        private byte[] ActivePixels => _pagePixels[ActivePage];
+        private byte[] VisualPixels => _pagePixels[VisualPage];
 
         public int ScreenModeNumber { get; private set; } = 0;
         public ScreenModeSpec ModeSpec => ScreenModeSpec.Get(ScreenModeNumber);
@@ -215,6 +224,10 @@ namespace stoves3.basInt.csharp.core
         public int VisualPage { get; private set; } = 0;
         public int TotalPages { get; private set; } = 4;
 
+        public long PageCopyCount { get { lock (_lock) return _pageCopyCount; } }
+        public long PageSwitchCount { get { lock (_lock) return _pageSwitchCount; } }
+        public string LastPcopySummary { get { lock (_lock) return _lastPcopySummary; } }
+
         public int ViewPrintTop { get; private set; } = 1;
         public int ViewPrintBottom { get; private set; } = 25;
 
@@ -230,10 +243,26 @@ namespace stoves3.basInt.csharp.core
             Columns = columns;
             Rows = rows;
             ViewPrintBottom = rows;
-            _cells = new ScreenCell[rows, columns];
-            _pixels = Array.Empty<byte>();
+            TotalPages = ScreenModeSpec.Get(0).SupportedPages;
             InitDefaultPalette();
-            ClearInternal();
+            AllocateAllPagesInternal(isGraphics: false);
+        }
+
+        private void AllocateAllPagesInternal(bool isGraphics)
+        {
+            int pages = Math.Max(1, TotalPages);
+            _pageCells = new ScreenCell[pages][,];
+            _pagePixels = new byte[pages][];
+            _pageDirty = new bool[pages];
+            for (int p = 0; p < pages; p++)
+            {
+                _pageCells[p] = new ScreenCell[Rows, Columns];
+                _pagePixels[p] = isGraphics ? new byte[PixelWidth * PixelHeight] : Array.Empty<byte>();
+                ClearPageCellsInternal(p);
+            }
+            CursorRow = ViewPrintTop;
+            CursorCol = 1;
+            _pendingWrap = false;
         }
 
         private void InitDefaultPalette()
@@ -289,44 +318,122 @@ namespace stoves3.basInt.csharp.core
             Changed?.Invoke();
         }
 
-        public void SetScreenMode(int mode, int colorSwitch = 0, int activePage = 0, int visualPage = 0)
+        public void SetScreenMode(int mode, int colorSwitch = 0, int activePage = 0, int visualPage = 0, bool forceReset = false)
         {
+            bool notify = false;
             lock (_lock)
             {
                 var spec = ScreenModeSpec.Get(mode);
-                ScreenModeNumber = spec.Mode;
-                Columns = spec.TextColumns;
-                Rows = spec.TextRows;
-                PixelWidth = spec.PixelWidth;
-                PixelHeight = spec.PixelHeight;
-                TotalPages = spec.SupportedPages;
-                ActivePage = Math.Clamp(activePage, 0, Math.Max(0, TotalPages - 1));
-                VisualPage = Math.Clamp(visualPage, 0, Math.Max(0, TotalPages - 1));
 
-                // Authentic QBasic defaults on SCREEN switch:
-                // cursor hidden, default foreground white (15 / max color in graphics, 7 in SCREEN 0)
-                CursorVisible = false;
-                _pendingWrap = false;
-                CurrentBlink = false;
-                CurrentBackground = 0;
-                CurrentForeground = spec.IsGraphics
-                    ? (spec.SimultaneousColors >= 16 ? 15 : Math.Max(1, spec.SimultaneousColors - 1))
-                    : 7;
+                // Authentic QBasic behavior: calling SCREEN with the SAME mode only switches
+                // ActivePage (draw target) and VisualPage (CRT display) without erasing VRAM!
+                if (!forceReset && spec.Mode == ScreenModeNumber && _pageCells != null && _pageCells.Length == spec.SupportedPages)
+                {
+                    int newActive = Math.Clamp(activePage, 0, Math.Max(0, TotalPages - 1));
+                    int newVisual = Math.Clamp(visualPage, 0, Math.Max(0, TotalPages - 1));
+                    bool visualChanged = newVisual != VisualPage;
+                    bool activeChanged = newActive != ActivePage;
+                    ActivePage = newActive;
+                    VisualPage = newVisual;
+                    if (activeChanged || visualChanged)
+                    {
+                        _pageSwitchCount++;
+                        Version++;
+                    }
+                    if (visualChanged)
+                    {
+                        PixelVersion++;
+                        notify = true;
+                    }
+                }
+                else
+                {
+                    ScreenModeNumber = spec.Mode;
+                    Columns = spec.TextColumns;
+                    Rows = spec.TextRows;
+                    PixelWidth = spec.PixelWidth;
+                    PixelHeight = spec.PixelHeight;
+                    TotalPages = spec.SupportedPages;
+                    ActivePage = Math.Clamp(activePage, 0, Math.Max(0, TotalPages - 1));
+                    VisualPage = Math.Clamp(visualPage, 0, Math.Max(0, TotalPages - 1));
 
-                ViewPrintTop = 1;
-                ViewPrintBottom = Rows;
-                _cells = new ScreenCell[Rows, Columns];
-                _pixels = spec.IsGraphics ? new byte[PixelWidth * PixelHeight] : Array.Empty<byte>();
-                _graphicsOpsCount = 0;
-                LastGfxX = PixelWidth / 2;
-                LastGfxY = PixelHeight / 2;
-                InitDefaultPalette();
-                GraphicsCommands.Clear();
-                ClearInternal();
-                PixelVersion++;
-                Version++;
+                    // Authentic QBasic defaults on SCREEN switch:
+                    // cursor hidden, default foreground white (15 / max color in graphics, 7 in SCREEN 0)
+                    CursorVisible = false;
+                    _pendingWrap = false;
+                    CurrentBlink = false;
+                    CurrentBackground = 0;
+                    CurrentForeground = spec.IsGraphics
+                        ? (spec.SimultaneousColors >= 16 ? 15 : Math.Max(1, spec.SimultaneousColors - 1))
+                        : 7;
+
+                    ViewPrintTop = 1;
+                    ViewPrintBottom = Rows;
+                    _graphicsOpsCount = 0;
+                    _pageCopyCount = 0;
+                    _pageSwitchCount = 0;
+                    _lastPcopySummary = "None yet";
+                    LastGfxX = PixelWidth / 2;
+                    LastGfxY = PixelHeight / 2;
+                    InitDefaultPalette();
+                    GraphicsCommands.Clear();
+                    AllocateAllPagesInternal(spec.IsGraphics);
+                    PixelVersion++;
+                    Version++;
+                    notify = true;
+                }
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
+        }
+
+        /// <summary>
+        /// Authentic QBasic PCOPY sourcePage, destPage — copies the entire video memory page
+        /// (both character cells and graphics pixel plane) from sourcePage to destPage for
+        /// flicker-free double-buffered animation and instant screen transitions.
+        /// </summary>
+        public void CopyPage(int sourcePage, int destPage)
+        {
+            bool notify = false;
+            lock (_lock)
+            {
+                int maxPage = Math.Max(0, TotalPages - 1);
+                int src = Math.Clamp(sourcePage, 0, maxPage);
+                int dst = Math.Clamp(destPage, 0, maxPage);
+
+                if (src != dst)
+                {
+                    Array.Copy(_pageCells[src], _pageCells[dst], _pageCells[src].Length);
+                    if (IsGraphicsMode && _pagePixels[src].Length > 0 && _pagePixels[dst].Length == _pagePixels[src].Length)
+                    {
+                        Array.Copy(_pagePixels[src], _pagePixels[dst], _pagePixels[src].Length);
+                    }
+                    _pageDirty[dst] = _pageDirty[src] || true;
+                }
+
+                _pageCopyCount++;
+                _lastPcopySummary = $"PCOPY {src} → {dst} ({CalculateBytesPerPage() / 1024.0:F1} KB)";
+                Version++;
+
+                if (dst == VisualPage)
+                {
+                    PixelVersion++;
+                    notify = true;
+                }
+            }
+            if (notify) Changed?.Invoke();
+        }
+
+        public List<int> SnapshotPopulatedPages()
+        {
+            lock (_lock)
+            {
+                var list = new List<int>();
+                for (int p = 0; p < _pageDirty.Length; p++)
+                {
+                    if (_pageDirty[p]) list.Add(p);
+                }
+                return list;
+            }
         }
 
         public void SetWidth(int columns, int rows = 0)
@@ -337,13 +444,8 @@ namespace stoves3.basInt.csharp.core
                 if (rows == 25 || rows == 30 || rows == 43 || rows == 50 || rows == 60) Rows = rows;
                 ViewPrintTop = 1;
                 ViewPrintBottom = Rows;
-                _cells = new ScreenCell[Rows, Columns];
-                if (IsGraphicsMode && _pixels.Length > 0)
-                {
-                    Array.Clear(_pixels, 0, _pixels.Length);
-                    PixelVersion++;
-                }
-                ClearInternal();
+                AllocateAllPagesInternal(IsGraphicsMode);
+                if (IsGraphicsMode) PixelVersion++;
                 Version++;
             }
             Changed?.Invoke();
@@ -388,15 +490,20 @@ namespace stoves3.basInt.csharp.core
                 }
                 if (background.HasValue && background.Value >= 0)
                 {
-                    CurrentBackground = ScreenModeNumber == 13 ? background.Value % 256 : background.Value % 8;
+                    CurrentBackground = ScreenModeNumber == 13
+                        ? ((background.Value % 256) + 256) % 256
+                        : (ScreenModeNumber == 0
+                            ? ((background.Value % 8) + 8) % 8
+                            : ((background.Value % 16) + 16) % 16);
                 }
                 Version++;
             }
-            Changed?.Invoke();
+            if (ActivePage == VisualPage) Changed?.Invoke();
         }
 
         public void Locate(int? row, int? col, bool? cursorVisible = null)
         {
+            bool notify;
             lock (_lock)
             {
                 if (row.HasValue && row.Value > 0)
@@ -408,51 +515,59 @@ namespace stoves3.basInt.csharp.core
                 if (cursorVisible.HasValue)
                     CursorVisible = cursorVisible.Value;
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void Cls(int mode = 0)
         {
+            bool notify;
             lock (_lock)
             {
                 if (mode == 0 || mode == 2)
                 {
-                    ClearInternal();
+                    ClearPageCellsInternal(ActivePage);
+                    CursorRow = ViewPrintTop;
+                    CursorCol = 1;
+                    _pendingWrap = false;
                 }
-                if ((mode == 0 || mode == 1) && _pixels.Length > 0)
+                if ((mode == 0 || mode == 1) && ActivePixels.Length > 0)
                 {
-                    Array.Clear(_pixels, 0, _pixels.Length);
-                    _graphicsOpsCount = 0;
-                    GraphicsCommands.Clear();
-                    PixelVersion++;
+                    Array.Clear(ActivePixels, 0, ActivePixels.Length);
+                    if (ActivePage == VisualPage)
+                    {
+                        _graphicsOpsCount = 0;
+                        GraphicsCommands.Clear();
+                        PixelVersion++;
+                    }
                 }
+                if (mode == 0) _pageDirty[ActivePage] = false;
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
-        private void ClearInternal()
+        private void ClearPageCellsInternal(int page)
         {
+            var cells = _pageCells[page];
             for (int r = 0; r < Rows; r++)
             {
                 for (int c = 0; c < Columns; c++)
                 {
-                    _cells[r, c] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                    cells[r, c] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                 }
             }
-            CursorRow = ViewPrintTop;
-            CursorCol = 1;
-            _pendingWrap = false;
         }
 
         #region Pixel Graphics Primitives (PSET, PRESET, LINE, CIRCLE, PAINT, POINT, GET, PUT)
 
         private void EnsurePixelBuffer()
         {
-            if (_pixels.Length != PixelWidth * PixelHeight)
+            if (_pagePixels[ActivePage].Length != PixelWidth * PixelHeight)
             {
-                _pixels = new byte[PixelWidth * PixelHeight];
+                _pagePixels[ActivePage] = new byte[PixelWidth * PixelHeight];
             }
         }
 
@@ -460,7 +575,7 @@ namespace stoves3.basInt.csharp.core
         {
             if ((uint)x < (uint)PixelWidth && (uint)y < (uint)PixelHeight)
             {
-                _pixels[y * PixelWidth + x] = color;
+                _pagePixels[ActivePage][y * PixelWidth + x] = color;
             }
         }
 
@@ -468,33 +583,39 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
-                if (_pixels.Length == 0 || (uint)x >= (uint)PixelWidth || (uint)y >= (uint)PixelHeight)
+                var pixels = ActivePixels;
+                if (pixels.Length == 0 || (uint)x >= (uint)PixelWidth || (uint)y >= (uint)PixelHeight)
                     return -1;
-                return _pixels[y * PixelWidth + x];
+                return pixels[y * PixelWidth + x];
             }
         }
 
         public void DrawPset(int x, int y, int colorIndex)
         {
+            bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
                 SetPixelUnsafe(x, y, (byte)(colorIndex & 0xFF));
+                _pageDirty[ActivePage] = true;
                 LastGfxX = x;
                 LastGfxY = y;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void DrawLine(int x1, int y1, int x2, int y2, int colorIndex, bool isBox = false, bool filled = false)
         {
             byte col = (byte)(colorIndex & 0xFF);
+            bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
+                var pixels = ActivePixels;
                 if (isBox)
                 {
                     int minX = Math.Min(x1, x2);
@@ -514,7 +635,7 @@ namespace stoves3.basInt.csharp.core
                             {
                                 int rowOff = y * PixelWidth;
                                 for (int x = cMinX; x <= cMaxX; x++)
-                                    _pixels[rowOff + x] = col;
+                                    pixels[rowOff + x] = col;
                             }
                         }
                     }
@@ -552,18 +673,21 @@ namespace stoves3.basInt.csharp.core
                     }
                 }
 
+                _pageDirty[ActivePage] = true;
                 LastGfxX = x2;
                 LastGfxY = y2;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void DrawCircle(int cx, int cy, int radius, int colorIndex)
         {
             byte col = (byte)(colorIndex & 0xFF);
+            bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
@@ -599,44 +723,50 @@ namespace stoves3.basInt.csharp.core
                     }
                 }
 
+                _pageDirty[ActivePage] = true;
                 LastGfxX = cx;
                 LastGfxY = cy;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void DrawPaint(int startX, int startY, int fillColorIndex, int? borderColorIndex = null)
         {
             byte fill = (byte)(fillColorIndex & 0xFF);
+            bool notify = false;
             lock (_lock)
             {
                 EnsurePixelBuffer();
+                var pixels = ActivePixels;
                 if ((uint)startX >= (uint)PixelWidth || (uint)startY >= (uint)PixelHeight) return;
 
-                byte targetColor = _pixels[startY * PixelWidth + startX];
+                byte targetColor = pixels[startY * PixelWidth + startX];
                 if (borderColorIndex.HasValue)
                 {
                     byte border = (byte)(borderColorIndex.Value & 0xFF);
                     if (targetColor == border || targetColor == fill) return;
-                    ScanlineFloodFill(startX, startY, fill, p => p != border && p != fill);
+                    ScanlineFloodFill(pixels, startX, startY, fill, p => p != border && p != fill);
                 }
                 else
                 {
                     if (targetColor == fill) return;
-                    ScanlineFloodFill(startX, startY, fill, p => p == targetColor);
+                    ScanlineFloodFill(pixels, startX, startY, fill, p => p == targetColor);
                 }
 
+                _pageDirty[ActivePage] = true;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
-        private void ScanlineFloodFill(int sx, int sy, byte fill, Func<byte, bool> canFill)
+        private void ScanlineFloodFill(byte[] pixels, int sx, int sy, byte fill, Func<byte, bool> canFill)
         {
             var stack = new Stack<(int X, int Y)>();
             stack.Push((sx, sy));
@@ -649,11 +779,11 @@ namespace stoves3.basInt.csharp.core
 
                 int row = y * PixelWidth;
                 int lx = x;
-                while (lx >= 0 && canFill(_pixels[row + lx])) lx--;
+                while (lx >= 0 && canFill(pixels[row + lx])) lx--;
                 lx++;
 
                 int rx = x;
-                while (rx < PixelWidth && canFill(_pixels[row + rx])) rx++;
+                while (rx < PixelWidth && canFill(pixels[row + rx])) rx++;
                 rx--;
 
                 if (lx > rx) continue;
@@ -661,17 +791,17 @@ namespace stoves3.basInt.csharp.core
                 bool spanAbove = false, spanBelow = false;
                 for (int px = lx; px <= rx; px++)
                 {
-                    _pixels[row + px] = fill;
+                    pixels[row + px] = fill;
 
                     if (y > 0)
                     {
-                        bool aboveOk = canFill(_pixels[(y - 1) * PixelWidth + px]);
+                        bool aboveOk = canFill(pixels[(y - 1) * PixelWidth + px]);
                         if (!spanAbove && aboveOk) { stack.Push((px, y - 1)); spanAbove = true; }
                         else if (spanAbove && !aboveOk) spanAbove = false;
                     }
                     if (y < PixelHeight - 1)
                     {
-                        bool belowOk = canFill(_pixels[(y + 1) * PixelWidth + px]);
+                        bool belowOk = canFill(pixels[(y + 1) * PixelWidth + px]);
                         if (!spanBelow && belowOk) { stack.Push((px, y + 1)); spanBelow = true; }
                         else if (spanBelow && !belowOk) spanBelow = false;
                     }
@@ -679,15 +809,23 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        private bool IsFourPlanePlanarMode() =>
+            ScreenModeNumber == 7 || ScreenModeNumber == 8 || ScreenModeNumber == 9 || ScreenModeNumber == 12;
+
         /// <summary>
         /// Authentic QBasic GET (x1, y1)-(x2, y2), array binary sprite capture.
-        /// In SCREEN 13 (8bpp): 2-byte LE widthInBits (w*8), 2-byte LE height (h), followed by w*h raw palette bytes.
+        /// - SCREEN 13 (8bpp): 2-byte LE widthInBits (w*8), 2-byte LE height (h), w*h packed palette bytes.
+        /// - SCREEN 7/8/9/12 (4bpp planar): 2-byte LE widthInPixels (w), 2-byte LE height (h),
+        ///   and per row: 4 bit-planes of ceil(w/8) bytes (MSB = leftmost pixel).
+        /// - SCREEN 1 (2bpp): 2-byte LE widthInBits (w*2), 2-byte LE height (h), ceil(w*2/8) B/row.
+        /// - SCREEN 2/3/4/11 (1bpp): 2-byte LE widthInBits (w), 2-byte LE height (h), ceil(w/8) B/row.
         /// </summary>
         public byte[] CaptureSpriteBytes(int x1, int y1, int x2, int y2)
         {
             lock (_lock)
             {
                 EnsurePixelBuffer();
+                var pixels = ActivePixels;
                 int minX = Math.Clamp(Math.Min(x1, x2), 0, PixelWidth - 1);
                 int maxX = Math.Clamp(Math.Max(x1, x2), 0, PixelWidth - 1);
                 int minY = Math.Clamp(Math.Min(y1, y2), 0, PixelHeight - 1);
@@ -695,14 +833,86 @@ namespace stoves3.basInt.csharp.core
 
                 int w = maxX - minX + 1;
                 int h = maxY - minY + 1;
-                int bpp = Math.Max(1, ModeSpec.BitDepthBpp);
-                int widthHeader = ScreenModeNumber == 13 ? w * 8 : w;
 
-                byte[] buf = new byte[4 + w * h];
-                buf[0] = (byte)(widthHeader & 0xFF);
-                buf[1] = (byte)((widthHeader >> 8) & 0xFF);
-                buf[2] = (byte)(h & 0xFF);
-                buf[3] = (byte)((h >> 8) & 0xFF);
+                if (IsFourPlanePlanarMode())
+                {
+                    int planeBytes = (w + 7) / 8;
+                    int rowStride = planeBytes * 4;
+                    byte[] buf = new byte[4 + h * rowStride];
+                    buf[0] = (byte)(w & 0xFF);
+                    buf[1] = (byte)((w >> 8) & 0xFF);
+                    buf[2] = (byte)(h & 0xFF);
+                    buf[3] = (byte)((h >> 8) & 0xFF);
+
+                    for (int y = 0; y < h; y++)
+                    {
+                        int srcRow = (minY + y) * PixelWidth;
+                        int dstRow = 4 + y * rowStride;
+                        for (int x = 0; x < w; x++)
+                        {
+                            byte c = (byte)(pixels[srcRow + minX + x] & 0x0F);
+                            int byteOff = x >> 3;
+                            byte bit = (byte)(0x80 >> (x & 7));
+                            if ((c & 1) != 0) buf[dstRow + byteOff] |= bit;
+                            if ((c & 2) != 0) buf[dstRow + planeBytes + byteOff] |= bit;
+                            if ((c & 4) != 0) buf[dstRow + 2 * planeBytes + byteOff] |= bit;
+                            if ((c & 8) != 0) buf[dstRow + 3 * planeBytes + byteOff] |= bit;
+                        }
+                    }
+                    return buf;
+                }
+
+                if (ModeSpec.BitDepthBpp == 2)
+                {
+                    int rowBytes = (w * 2 + 7) / 8;
+                    int widthBits = w * 2;
+                    byte[] buf = new byte[4 + h * rowBytes];
+                    buf[0] = (byte)(widthBits & 0xFF);
+                    buf[1] = (byte)((widthBits >> 8) & 0xFF);
+                    buf[2] = (byte)(h & 0xFF);
+                    buf[3] = (byte)((h >> 8) & 0xFF);
+                    for (int y = 0; y < h; y++)
+                    {
+                        int srcRow = (minY + y) * PixelWidth;
+                        int dstRow = 4 + y * rowBytes;
+                        for (int x = 0; x < w; x++)
+                        {
+                            byte c = (byte)(pixels[srcRow + minX + x] & 0x03);
+                            int shift = 6 - ((x & 3) * 2);
+                            buf[dstRow + (x >> 2)] |= (byte)(c << shift);
+                        }
+                    }
+                    return buf;
+                }
+
+                if (ModeSpec.BitDepthBpp == 1)
+                {
+                    int rowBytes = (w + 7) / 8;
+                    byte[] buf = new byte[4 + h * rowBytes];
+                    buf[0] = (byte)(w & 0xFF);
+                    buf[1] = (byte)((w >> 8) & 0xFF);
+                    buf[2] = (byte)(h & 0xFF);
+                    buf[3] = (byte)((h >> 8) & 0xFF);
+                    for (int y = 0; y < h; y++)
+                    {
+                        int srcRow = (minY + y) * PixelWidth;
+                        int dstRow = 4 + y * rowBytes;
+                        for (int x = 0; x < w; x++)
+                        {
+                            if ((pixels[srcRow + minX + x] & 0x01) != 0)
+                                buf[dstRow + (x >> 3)] |= (byte)(0x80 >> (x & 7));
+                        }
+                    }
+                    return buf;
+                }
+
+                // SCREEN 13 (8bpp packed)
+                int widthHeader = ScreenModeNumber == 13 ? w * 8 : w;
+                byte[] packed = new byte[4 + w * h];
+                packed[0] = (byte)(widthHeader & 0xFF);
+                packed[1] = (byte)((widthHeader >> 8) & 0xFF);
+                packed[2] = (byte)(h & 0xFF);
+                packed[3] = (byte)((h >> 8) & 0xFF);
 
                 int dst = 4;
                 for (int y = minY; y <= maxY; y++)
@@ -710,67 +920,189 @@ namespace stoves3.basInt.csharp.core
                     int rowOff = y * PixelWidth;
                     for (int x = minX; x <= maxX; x++)
                     {
-                        buf[dst++] = _pixels[rowOff + x];
+                        packed[dst++] = pixels[rowOff + x];
                     }
                 }
-                return buf;
+                return packed;
             }
+        }
+
+        private static byte ApplyPutAction(byte dst, byte sp, PutAction action, byte mask)
+        {
+            byte res = action switch
+            {
+                PutAction.Pset => sp,
+                PutAction.Preset => (byte)(~sp),
+                PutAction.Xor => (byte)(dst ^ sp),
+                PutAction.Or => (byte)(dst | sp),
+                PutAction.And => (byte)(dst & sp),
+                _ => (byte)(dst ^ sp)
+            };
+            return (byte)(res & mask);
         }
 
         /// <summary>
         /// Authentic QBasic PUT (x, y), array [, PSET|PRESET|XOR|OR|AND] sprite blitting.
-        /// Compatible with both runtime GET buffers and genuine DOS BSAVE'd .SQR/.PIC sprite files!
+        /// Supports runtime GET buffers, genuine DOS BSAVE'd .SQR/.PIC sprite files, and
+        /// embedded DATA/READ integer arrays in 8bpp packed (SCREEN 13), 4-plane EGA/VGA planar
+        /// (SCREEN 7/8/9/12), 2bpp CGA (SCREEN 1), and 1bpp monochrome modes.
         /// </summary>
         public void BlitSpriteBytes(int dstX, int dstY, byte[] spriteBytes, PutAction action)
         {
             if (spriteBytes == null || spriteBytes.Length < 4) return;
 
+            bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
+                var pixels = ActivePixels;
                 int rawW = spriteBytes[0] | (spriteBytes[1] << 8);
                 int h = spriteBytes[2] | (spriteBytes[3] << 8);
                 if (rawW <= 0 || h <= 0) return;
 
-                // In SCREEN 13, QBasic stores width in bits (w * 8). Handle both w*8 and plain w gracefully.
-                int w = (ScreenModeNumber == 13 && rawW >= 8 && (rawW % 8 == 0)) ? rawW / 8 : rawW;
-                if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return;
-
-                int src = 4;
-                for (int y = 0; y < h; y++)
+                if (IsFourPlanePlanarMode())
                 {
-                    int py = dstY + y;
-                    if ((uint)py >= (uint)PixelHeight)
-                    {
-                        src += w;
-                        continue;
-                    }
-                    int rowOff = py * PixelWidth;
-                    for (int x = 0; x < w; x++)
-                    {
-                        if (src >= spriteBytes.Length) break;
-                        byte sp = spriteBytes[src++];
-                        int px = dstX + x;
-                        if ((uint)px >= (uint)PixelWidth) continue;
+                    int w = rawW;
+                    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return;
+                    int planeBytes = (w + 7) / 8;
+                    int rowStride = planeBytes * 4;
+                    int len = spriteBytes.Length;
 
-                        int idx = rowOff + px;
-                        _pixels[idx] = action switch
+                    for (int y = 0; y < h; y++)
+                    {
+                        int py = dstY + y;
+                        if ((uint)py >= (uint)PixelHeight) continue;
+                        int rowSrc = 4 + y * rowStride;
+                        if (rowSrc >= len) break;
+                        int rowDst = py * PixelWidth;
+
+                        for (int x = 0; x < w; x++)
                         {
-                            PutAction.Pset => sp,
-                            PutAction.Preset => (byte)(~sp),
-                            PutAction.Xor => (byte)(_pixels[idx] ^ sp),
-                            PutAction.Or => (byte)(_pixels[idx] | sp),
-                            PutAction.And => (byte)(_pixels[idx] & sp),
-                            _ => (byte)(_pixels[idx] ^ sp)
-                        };
+                            int px = dstX + x;
+                            if ((uint)px >= (uint)PixelWidth) continue;
+
+                            int byteOff = x >> 3;
+                            int bitMask = 0x80 >> (x & 7);
+                            byte sp = 0;
+                            if (rowSrc + byteOff < len && (spriteBytes[rowSrc + byteOff] & bitMask) != 0) sp |= 1;
+                            if (rowSrc + planeBytes + byteOff < len && (spriteBytes[rowSrc + planeBytes + byteOff] & bitMask) != 0) sp |= 2;
+                            if (rowSrc + 2 * planeBytes + byteOff < len && (spriteBytes[rowSrc + 2 * planeBytes + byteOff] & bitMask) != 0) sp |= 4;
+                            if (rowSrc + 3 * planeBytes + byteOff < len && (spriteBytes[rowSrc + 3 * planeBytes + byteOff] & bitMask) != 0) sp |= 8;
+
+                            int idx = rowDst + px;
+                            pixels[idx] = ApplyPutAction(pixels[idx], sp, action, 0x0F);
+                        }
+                    }
+                }
+                else if (ModeSpec.BitDepthBpp == 2)
+                {
+                    int w = (rawW >= 2 && (rawW % 2 == 0)) ? rawW / 2 : rawW;
+                    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return;
+                    int rowBytes = (w * 2 + 7) / 8;
+                    for (int y = 0; y < h; y++)
+                    {
+                        int py = dstY + y;
+                        if ((uint)py >= (uint)PixelHeight) continue;
+                        int rowSrc = 4 + y * rowBytes;
+                        int rowDst = py * PixelWidth;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int px = dstX + x;
+                            if ((uint)px >= (uint)PixelWidth) continue;
+                            int bIdx = rowSrc + (x >> 2);
+                            if (bIdx >= spriteBytes.Length) break;
+                            int shift = 6 - ((x & 3) * 2);
+                            byte sp = (byte)((spriteBytes[bIdx] >> shift) & 0x03);
+                            int idx = rowDst + px;
+                            pixels[idx] = ApplyPutAction(pixels[idx], sp, action, 0x03);
+                        }
+                    }
+                }
+                else if (ModeSpec.BitDepthBpp == 1)
+                {
+                    int w = rawW;
+                    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return;
+                    int rowBytes = (w + 7) / 8;
+                    for (int y = 0; y < h; y++)
+                    {
+                        int py = dstY + y;
+                        if ((uint)py >= (uint)PixelHeight) continue;
+                        int rowSrc = 4 + y * rowBytes;
+                        int rowDst = py * PixelWidth;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int px = dstX + x;
+                            if ((uint)px >= (uint)PixelWidth) continue;
+                            int bIdx = rowSrc + (x >> 3);
+                            if (bIdx >= spriteBytes.Length) break;
+                            byte sp = (byte)(((spriteBytes[bIdx] & (0x80 >> (x & 7))) != 0) ? 1 : 0);
+                            int idx = rowDst + px;
+                            pixels[idx] = ApplyPutAction(pixels[idx], sp, action, 0x01);
+                        }
+                    }
+                }
+                else
+                {
+                    // In SCREEN 13 (8bpp), QBasic stores width in bits (w * 8). Handle both w*8 and plain w gracefully.
+                    int w = (ScreenModeNumber == 13 && rawW >= 8 && (rawW % 8 == 0)) ? rawW / 8 : rawW;
+                    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return;
+
+                    int src = 4;
+                    for (int y = 0; y < h; y++)
+                    {
+                        int py = dstY + y;
+                        if ((uint)py >= (uint)PixelHeight)
+                        {
+                            src += w;
+                            continue;
+                        }
+                        int rowOff = py * PixelWidth;
+                        for (int x = 0; x < w; x++)
+                        {
+                            if (src >= spriteBytes.Length) break;
+                            byte sp = spriteBytes[src++];
+                            int px = dstX + x;
+                            if ((uint)px >= (uint)PixelWidth) continue;
+
+                            int idx = rowOff + px;
+                            pixels[idx] = ApplyPutAction(pixels[idx], sp, action, 0xFF);
+                        }
                     }
                 }
 
+                _pageDirty[ActivePage] = true;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
+        }
+
+        /// <summary>Reads a pixel color from the currently displayed VisualPage (for diagnostics/tests).</summary>
+        public int GetVisualPixelColor(int x, int y)
+        {
+            lock (_lock)
+            {
+                var pixels = VisualPixels;
+                if (pixels.Length == 0 || (uint)x >= (uint)PixelWidth || (uint)y >= (uint)PixelHeight)
+                    return -1;
+                return pixels[y * PixelWidth + x];
+            }
+        }
+
+        /// <summary>Counts non-zero pixels on the currently displayed VisualPage (or a specific page).</summary>
+        public int CountNonZeroPixels(int? page = null)
+        {
+            lock (_lock)
+            {
+                int p = page.HasValue ? Math.Clamp(page.Value, 0, Math.Max(0, TotalPages - 1)) : VisualPage;
+                var pixels = _pagePixels[p];
+                int count = 0;
+                for (int i = 0; i < pixels.Length; i++)
+                    if (pixels[i] != 0) count++;
+                return count;
+            }
         }
 
         /// <summary>Reads raw pixel bytes from VGA framebuffer (for DEF SEG = &amp;HA000 + BSAVE).</summary>
@@ -779,9 +1111,10 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 EnsurePixelBuffer();
-                int len = Math.Clamp(length, 0, Math.Max(0, _pixels.Length - Math.Max(0, offset)));
+                var pixels = ActivePixels;
+                int len = Math.Clamp(length, 0, Math.Max(0, pixels.Length - Math.Max(0, offset)));
                 byte[] res = new byte[len];
-                if (len > 0 && offset >= 0) Array.Copy(_pixels, offset, res, 0, len);
+                if (len > 0 && offset >= 0) Array.Copy(pixels, offset, res, 0, len);
                 return res;
             }
         }
@@ -790,36 +1123,41 @@ namespace stoves3.basInt.csharp.core
         public void WriteVideoMemory(int offset, byte[] data)
         {
             if (data == null || data.Length == 0) return;
+            bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
-                if (offset < 0 || offset >= _pixels.Length) return;
-                int len = Math.Min(data.Length, _pixels.Length - offset);
-                Array.Copy(data, 0, _pixels, offset, len);
+                var pixels = ActivePixels;
+                if (offset < 0 || offset >= pixels.Length) return;
+                int len = Math.Min(data.Length, pixels.Length - offset);
+                Array.Copy(data, 0, pixels, offset, len);
+                _pageDirty[ActivePage] = true;
                 _graphicsOpsCount++;
-                PixelVersion++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
                 Version++;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         /// <summary>
-        /// Renders the current indexed pixel buffer to an RGBA byte array (4 bytes/pixel)
+        /// Renders the currently displayed VisualPage indexed pixel buffer to an RGBA byte array (4 bytes/pixel)
         /// using the active VGA 256-color palette (or monochrome phosphor palette if MDA/Hercules).
         /// </summary>
         public byte[] SnapshotRgbaPixels(SystemConfig config)
         {
             lock (_lock)
             {
-                if (!IsGraphicsMode || _pixels.Length == 0) return Array.Empty<byte>();
-                byte[] rgba = new byte[_pixels.Length * 4];
+                var pixels = VisualPixels;
+                if (!IsGraphicsMode || pixels.Length == 0) return Array.Empty<byte>();
+                byte[] rgba = new byte[pixels.Length * 4];
                 var mon = config?.ActiveMonitor;
                 bool isGreen = mon?.Id == MonitorProfileId.HerculesGreen;
                 bool isAmber = mon?.Id == MonitorProfileId.MdaAmber;
 
-                for (int i = 0; i < _pixels.Length; i++)
+                for (int i = 0; i < pixels.Length; i++)
                 {
-                    byte idx = _pixels[i];
+                    byte idx = pixels[i];
                     int dst = i * 4;
                     if (idx == 0)
                     {
@@ -861,6 +1199,7 @@ namespace stoves3.basInt.csharp.core
 
         public void PrintZoneAdvance()
         {
+            bool notify;
             lock (_lock)
             {
                 int currentZeroCol = CursorCol - 1;
@@ -878,28 +1217,33 @@ namespace stoves3.basInt.csharp.core
                     }
                 }
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void PrintTab(int column)
         {
+            bool notify;
             lock (_lock)
             {
                 int target = Math.Clamp(column, 1, Columns);
                 if (target < CursorCol) NewLineInternal();
                 while (CursorCol < target) WriteCharInternal(' ');
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void WriteText(string text, bool appendNewLine = false)
         {
+            bool notify;
             lock (_lock)
             {
                 if (!string.IsNullOrEmpty(text))
                 {
+                    var cells = ActiveCells;
                     foreach (char rawCh in text)
                     {
                         if (rawCh == '\0') continue;
@@ -925,13 +1269,13 @@ namespace stoves3.basInt.csharp.core
                             if (_pendingWrap)
                             {
                                 _pendingWrap = false;
-                                _cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                                cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                                 RasterizeCharToPixelsInternal(CursorRow - 1, CursorCol - 1, ' ', CurrentForeground);
                             }
                             else if (CursorCol > 1)
                             {
                                 CursorCol--;
-                                _cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                                cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                                 RasterizeCharToPixelsInternal(CursorRow - 1, CursorCol - 1, ' ', CurrentForeground);
                             }
                         }
@@ -946,19 +1290,22 @@ namespace stoves3.basInt.csharp.core
                     NewLineInternal();
                 }
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public void AddGraphicsCommand(GraphicsDrawCommand cmd)
         {
+            bool notify;
             lock (_lock)
             {
                 GraphicsCommands.Add(cmd);
                 if (GraphicsCommands.Count > 2000) GraphicsCommands.RemoveAt(0);
                 Version++;
+                notify = ActivePage == VisualPage;
             }
-            Changed?.Invoke();
+            if (notify) Changed?.Invoke();
         }
 
         public List<GraphicsDrawCommand> SnapshotGraphicsCommands()
@@ -983,13 +1330,14 @@ namespace stoves3.basInt.csharp.core
 
             int r0 = CursorRow - 1;
             int c0 = CursorCol - 1;
-            _cells[r0, c0] = new ScreenCell
+            ActiveCells[r0, c0] = new ScreenCell
             {
                 Character = ch,
                 Foreground = CurrentForeground,
                 Background = CurrentBackground,
                 Blink = CurrentBlink
             };
+            _pageDirty[ActivePage] = true;
 
             RasterizeCharToPixelsInternal(r0, c0, ch, CurrentForeground);
 
@@ -1007,6 +1355,7 @@ namespace stoves3.basInt.csharp.core
         {
             if (!IsGraphicsMode) return;
             EnsurePixelBuffer();
+            var pixels = ActivePixels;
 
             int cw = CharCellPixelWidth;
             int chH = CharCellPixelHeight;
@@ -1033,15 +1382,16 @@ namespace stoves3.basInt.csharp.core
                     if ((uint)dstX >= (uint)PixelWidth) break;
                     int srcCol = cw == 8 ? px : (px * 8) / cw;
                     bool on = srcCol < 8 && (rowBits & (0x80 >> srcCol)) != 0;
-                    _pixels[rowOff + dstX] = on ? fg : (byte)0;
+                    pixels[rowOff + dstX] = on ? fg : (byte)0;
                 }
             }
-            PixelVersion++;
+            if (ActivePage == VisualPage) PixelVersion++;
         }
 
         private void ScrollGraphicsPixelsUpInternal(int topRow0, int botRow0)
         {
-            if (!IsGraphicsMode || _pixels.Length == 0) return;
+            var pixels = ActivePixels;
+            if (!IsGraphicsMode || pixels.Length == 0) return;
             int chH = CharCellPixelHeight;
             int topY = topRow0 * chH;
             int botEndY = Math.Min(PixelHeight, (botRow0 + 1) * chH);
@@ -1051,14 +1401,14 @@ namespace stoves3.basInt.csharp.core
             int copyLen = regionEnd - regionStart - shiftBytes;
             if (copyLen > 0)
             {
-                Array.Copy(_pixels, regionStart + shiftBytes, _pixels, regionStart, copyLen);
-                Array.Clear(_pixels, regionEnd - shiftBytes, shiftBytes);
+                Array.Copy(pixels, regionStart + shiftBytes, pixels, regionStart, copyLen);
+                Array.Clear(pixels, regionEnd - shiftBytes, shiftBytes);
             }
             else if (regionEnd > regionStart)
             {
-                Array.Clear(_pixels, regionStart, regionEnd - regionStart);
+                Array.Clear(pixels, regionStart, regionEnd - regionStart);
             }
-            PixelVersion++;
+            if (ActivePage == VisualPage) PixelVersion++;
         }
 
         private void NewLineInternal()
@@ -1071,44 +1421,49 @@ namespace stoves3.basInt.csharp.core
             }
             else
             {
+                var cells = ActiveCells;
                 int topIdx = ViewPrintTop - 1;
                 int botIdx = ViewPrintBottom - 1;
                 for (int r = topIdx; r < botIdx; r++)
                 {
                     for (int c = 0; c < Columns; c++)
                     {
-                        _cells[r, c] = _cells[r + 1, c];
+                        cells[r, c] = cells[r + 1, c];
                     }
                 }
                 for (int c = 0; c < Columns; c++)
                 {
-                    _cells[botIdx, c] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
+                    cells[botIdx, c] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                 }
                 ScrollGraphicsPixelsUpInternal(topIdx, botIdx);
                 CursorRow = ViewPrintBottom;
             }
         }
 
-        public ScreenCell[,] SnapshotCells()
+        public ScreenCell[,] SnapshotCells(int? page = null)
         {
             lock (_lock)
             {
+                int p = page.HasValue ? Math.Clamp(page.Value, 0, Math.Max(0, TotalPages - 1)) : VisualPage;
+                var src = _pageCells[p];
                 var copy = new ScreenCell[Rows, Columns];
-                Array.Copy(_cells, copy, _cells.Length);
+                Array.Copy(src, copy, src.Length);
                 return copy;
             }
         }
 
-        public string SnapshotPlainText()
+        public string SnapshotPlainText(int? page = null)
         {
             lock (_lock)
             {
+                int p = page.HasValue ? Math.Clamp(page.Value, 0, Math.Max(0, TotalPages - 1)) : VisualPage;
+                var cells = _pageCells[p];
                 var sb = new StringBuilder();
                 for (int r = 0; r < Rows; r++)
                 {
                     for (int c = 0; c < Columns; c++)
                     {
-                        sb.Append(_cells[r, c].Character == '\0' ? ' ' : _cells[r, c].Character);
+                        sb.Append(cells[r, c].Character == '\0' ? ' ' : cells[r, c].Character);
                     }
                     if (r < Rows - 1) sb.AppendLine();
                 }
@@ -1120,10 +1475,11 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
+                var cells = VisualCells;
                 int count = 0;
                 for (int r = 0; r < Rows; r++)
                     for (int c = 0; c < Columns; c++)
-                        if (_cells[r, c].Character != ' ' && _cells[r, c].Character != '\0')
+                        if (cells[r, c].Character != ' ' && cells[r, c].Character != '\0')
                             count++;
                 return count;
             }
@@ -1133,10 +1489,11 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
+                var cells = VisualCells;
                 int count = 0;
                 for (int r = 0; r < Rows; r++)
                     for (int c = 0; c < Columns; c++)
-                        if (_cells[r, c].Blink && _cells[r, c].Character != ' ' && _cells[r, c].Character != '\0')
+                        if (cells[r, c].Blink && cells[r, c].Character != ' ' && cells[r, c].Character != '\0')
                             count++;
                 return count;
             }

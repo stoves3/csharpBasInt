@@ -96,6 +96,10 @@ namespace stoves3.basInt.csharp.core
         public bool CursorVisible { get; init; }
         public int ActivePage { get; init; }
         public int VisualPage { get; init; }
+        public long PageCopyCount { get; init; }
+        public long PageSwitchCount { get; init; }
+        public string LastPcopySummary { get; init; }
+        public List<int> PopulatedVideoPages { get; init; } = new List<int>();
         public int ForegroundColor { get; init; }
         public int BackgroundColor { get; init; }
         public bool BlinkEnabled { get; init; }

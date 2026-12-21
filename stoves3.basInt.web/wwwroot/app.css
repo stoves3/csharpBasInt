@@ -1396,6 +1396,105 @@ html, body {
     margin: 4px 0;
 }
 
+/* Simulated Multi-Page VRAM Bank Visualizer (PCOPY / ActivePage / VisualPage) */
+.vram-page-bank {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+}
+
+.vram-page-bank-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 7px;
+}
+
+.vram-bank-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.vram-bank-legend {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.legend-chip {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    padding: 1px 5px;
+    border-radius: 3px;
+}
+
+.legend-chip.chip-draw { background: rgba(77, 159, 255, 0.18); color: #8cc2ff; border: 1px solid rgba(77, 159, 255, 0.35); }
+.legend-chip.chip-show { background: rgba(54, 194, 128, 0.18); color: #7be8b3; border: 1px solid rgba(54, 194, 128, 0.35); }
+.legend-chip.chip-data { background: rgba(242, 184, 75, 0.14); color: #f2cb77; border: 1px solid rgba(242, 184, 75, 0.3); }
+
+.vram-page-chips {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(62px, 1fr));
+    gap: 5px;
+}
+
+.vram-page-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 4px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid var(--border-subtle);
+}
+
+.vram-page-chip.is-populated {
+    background: rgba(242, 184, 75, 0.06);
+    border-color: rgba(242, 184, 75, 0.32);
+}
+
+.vram-page-chip.is-draw {
+    border-color: #4d9fff;
+    background: rgba(77, 159, 255, 0.12);
+}
+
+.vram-page-chip.is-show {
+    border-color: #36c280;
+    box-shadow: inset 0 0 0 1px rgba(54, 194, 128, 0.35);
+}
+
+.vram-page-chip .page-id {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.vram-page-chip .page-roles {
+    display: flex;
+    gap: 3px;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.role-tag {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 4px;
+    border-radius: 3px;
+}
+
+.role-tag.role-draw { background: #1d3c63; color: #9bcaff; }
+.role-tag.role-show { background: #16402d; color: #83f0ba; }
+.role-tag.role-data { background: #3b2f14; color: #f2cb77; }
+.role-tag.role-idle { background: transparent; color: var(--text-muted); }
+
 /* Responsive adjustments */
 @media (max-width: 1140px) {
     .studio-shell {

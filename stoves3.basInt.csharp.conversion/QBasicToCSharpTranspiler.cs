@@ -29,6 +29,7 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<int, List<int>> _basToCs = new Dictionary<int, List<int>>();
         private readonly Dictionary<int, int> _csToBas = new Dictionary<int, int>();
         private readonly HashSet<string> _sharedVarNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _stringArrayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int _indent;
 
         private QBasicToCSharpTranspiler(QBasicProgram program)
@@ -79,6 +80,12 @@ namespace stoves3.basInt.csharp.conversion
                 EmitLine("", 0);
             }
 
+            // Emit embedded QBasic DATA table (available to READ / RESTORE as numeric, hex sprite, or string data)
+            if (_program.DataItems.Count > 0)
+            {
+                EmitEmbeddedDataTable();
+            }
+
             // Emit shared/module fields
             if (_sharedVarNames.Count > 0)
             {
@@ -97,6 +104,12 @@ namespace stoves3.basInt.csharp.conversion
             EmitLine("public override void Run()", 0);
             EmitLine("{", 0);
             _indent++;
+            if (_program.DataItems.Count > 0)
+            {
+                EmitLine(_program.DataLabelOffsets.Count > 0
+                    ? "INIT_DATA(_dataTable, _dataLabelOffsets);"
+                    : "INIT_DATA(_dataTable);", 0);
+            }
             EmitStatementList(_program.MainStatements, isMain: true, localVars: new HashSet<string>(StringComparer.OrdinalIgnoreCase), declaredLabels: CollectLabels(_program.MainStatements));
             EmitLine("_PROGRAM_END: ;", 0);
             _indent--;
@@ -275,7 +288,14 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case ScreenStmt scr:
-                    EmitLine($"SCREEN({(scr.Mode != null ? EmitExpr(scr.Mode) : "0")}, {(scr.ColorSwitch != null ? EmitExpr(scr.ColorSwitch) : "0")});", line);
+                    if (scr.ActivePage != null || scr.VisualPage != null)
+                        EmitLine($"SCREEN({(scr.Mode != null ? EmitExpr(scr.Mode) : "0")}, {(scr.ColorSwitch != null ? EmitExpr(scr.ColorSwitch) : "0")}, {(scr.ActivePage != null ? EmitExpr(scr.ActivePage) : "0")}, {(scr.VisualPage != null ? EmitExpr(scr.VisualPage) : "0")});", line);
+                    else
+                        EmitLine($"SCREEN({(scr.Mode != null ? EmitExpr(scr.Mode) : "0")}, {(scr.ColorSwitch != null ? EmitExpr(scr.ColorSwitch) : "0")});", line);
+                    break;
+
+                case PcopyStmt pcopy:
+                    EmitLine($"PCOPY({(pcopy.SourcePage != null ? EmitExpr(pcopy.SourcePage) : "0")}, {(pcopy.DestPage != null ? EmitExpr(pcopy.DestPage) : "0")}); // Copies VRAM page source -> dest (multi-page swap)", line);
                     break;
 
                 case ColorStmt col:
@@ -513,6 +533,41 @@ namespace stoves3.basInt.csharp.conversion
                     EmitLine($"BLOAD({EmitExpr(bl.FileName)}, {(bl.OffsetExpr != null ? EmitExpr(bl.OffsetExpr) : "0")});", line);
                     break;
 
+                case ReadStmt r:
+                {
+                    var targets = r.Targets.Count > 0
+                        ? r.Targets
+                        : r.TargetVariables.Select(v => new AssignTarget { VariableName = v }).ToList();
+                    foreach (var t in targets)
+                    {
+                        bool isStr = IsStringTarget(t);
+                        string readCall = isStr ? "READ_STR()" : "READ_NUM()";
+                        if (t.ArrayIndices != null && t.ArrayIndices.Count > 0)
+                        {
+                            EmitLine($"SET_ARRAY(\"{t.VariableName}\", {readCall}, {string.Join(", ", t.ArrayIndices.Select(EmitExpr))});", line);
+                        }
+                        else if (!string.IsNullOrEmpty(t.MemberField))
+                        {
+                            EmitLine($"{SanitizeVar(t.VariableName)}.{SanitizeVar(t.MemberField)} = {readCall};", line);
+                        }
+                        else
+                        {
+                            EmitLine($"{SanitizeVar(t.VariableName)} = {readCall};", line);
+                        }
+                    }
+                    break;
+                }
+
+                case RestoreStmt rest:
+                    EmitLine(string.IsNullOrEmpty(rest.TargetLabel)
+                        ? "RESTORE();"
+                        : $"RESTORE(\"{rest.TargetLabel}\");", line);
+                    break;
+
+                case DataStmt data:
+                    EmitLine($"// DATA block loaded into _dataTable[{data.StartOffset}..{data.StartOffset + Math.Max(0, data.Items.Count - 1)}] ({data.Items.Count} item{(data.Items.Count == 1 ? "" : "s")})", line);
+                    break;
+
                 case RunProgramStmt rp:
                     EmitLine($"RUN_PROGRAM({(rp.TargetProgram != null ? EmitExpr(rp.TargetProgram) : "\"\"")});", line);
                     break;
@@ -638,14 +693,95 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private void EmitEmbeddedDataTable()
+        {
+            EmitLine($"// Embedded QBasic DATA table ({_program.DataItems.Count:N0} items — loaded at runtime for READ / RESTORE & raw sprite arrays)", 0);
+            EmitLine("private static readonly object[] _dataTable = new object[]", 0);
+            EmitLine("{", 0);
+            _indent++;
+            const int perLine = 8;
+            for (int i = 0; i < _program.DataItems.Count; i += perLine)
+            {
+                var chunk = new List<string>();
+                int end = Math.Min(_program.DataItems.Count, i + perLine);
+                for (int j = i; j < end; j++)
+                {
+                    object item = _program.DataItems[j];
+                    if (item is double d)
+                    {
+                        if (Math.Abs(d - Math.Truncate(d)) < 1e-10 && d >= 0 && d <= 65535)
+                            chunk.Add($"0x{(int)d:X4}");
+                        else
+                            chunk.Add(d.ToString(CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        chunk.Add(EscapeString(item?.ToString() ?? string.Empty));
+                    }
+                }
+                string suffix = end < _program.DataItems.Count ? "," : "";
+                EmitLine(string.Join(", ", chunk) + suffix, 0);
+            }
+            _indent--;
+            EmitLine("};", 0);
+
+            if (_program.DataLabelOffsets.Count > 0)
+            {
+                EmitLine("private static readonly Dictionary<string, int> _dataLabelOffsets = new(StringComparer.OrdinalIgnoreCase)", 0);
+                EmitLine("{", 0);
+                _indent++;
+                int idx = 0;
+                foreach (var kv in _program.DataLabelOffsets.OrderBy(k => k.Value))
+                {
+                    idx++;
+                    string comma = idx < _program.DataLabelOffsets.Count ? "," : "";
+                    EmitLine($"[{EscapeString(kv.Key)}] = {kv.Value}{comma}", 0);
+                }
+                _indent--;
+                EmitLine("};", 0);
+            }
+            EmitLine("", 0);
+        }
+
+        private bool IsStringTarget(AssignTarget target)
+        {
+            if (target == null) return false;
+            if (!string.IsNullOrEmpty(target.MemberField))
+                return _program.ResolveDefaultType(target.MemberField) == QBasicDataType.String;
+            if (target.ArrayIndices != null && target.ArrayIndices.Count > 0 && _stringArrayNames.Contains(target.VariableName))
+                return true;
+            return _program.ResolveDefaultType(target.VariableName) == QBasicDataType.String;
+        }
+
         private void CollectSharedAndMainVariables()
         {
             foreach (var v in CollectAssignedVars(_program.MainStatements))
                 _sharedVarNames.Add(v);
+            CollectStringArrayDeclarations(_program.MainStatements);
             foreach (var proc in _program.Procedures.Values)
             {
                 foreach (var v in CollectProcedureShared(proc.Body))
                     _sharedVarNames.Add(v);
+                CollectStringArrayDeclarations(proc.Body);
+            }
+        }
+
+        private void CollectStringArrayDeclarations(IEnumerable<BasStatement> stmts)
+        {
+            foreach (var s in stmts)
+            {
+                if (s is DimStmt dim)
+                {
+                    foreach (var d in dim.Declarations)
+                    {
+                        if (d.Dimensions.Count > 0 &&
+                            (string.Equals(d.ExplicitType, "STRING", StringComparison.OrdinalIgnoreCase) ||
+                             d.Name.EndsWith("$", StringComparison.Ordinal)))
+                        {
+                            _stringArrayNames.Add(d.Name);
+                        }
+                    }
+                }
             }
         }
 
@@ -676,7 +812,12 @@ namespace stoves3.basInt.csharp.conversion
                         case DoLoopStmt d: Walk(d.Body); break;
                         case IfStmt i: foreach (var b in i.Branches) Walk(b.Statements); break;
                         case SelectCaseStmt sc: foreach (var c in sc.Cases) Walk(c.Statements); break;
-                        case ReadStmt r: foreach (var v in r.TargetVariables) vars.Add(v); break;
+                        case ReadStmt r:
+                            foreach (var t in r.Targets)
+                                if (t.ArrayIndices == null || t.ArrayIndices.Count == 0) vars.Add(t.VariableName);
+                            if (r.Targets.Count == 0)
+                                foreach (var v in r.TargetVariables) vars.Add(v);
+                            break;
                     }
                 }
             }

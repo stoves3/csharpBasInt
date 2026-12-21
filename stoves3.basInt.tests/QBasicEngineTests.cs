@@ -750,6 +750,156 @@ END SUB";
             Assert.Equal(ExecutionStatus.Completed, interp.Status);
         }
 
+        [Fact]
+        public async Task SubAndFunctionRecognition_CaseInsensitive_AboveOrBelow_WithoutDeclare_Works()
+        {
+            var host = new ScriptedTestHost();
+            string bas = @"DEFINT A-Z
+DEF Fnr (X) = X * 2 + 1
+
+SUB AboveSub
+  PRINT ""ABOVE:"" + STR$(Fnr(4))
+END SUB
+
+aboveSub
+belowSub 7
+BelowSub(9)
+PRINT ""BONUS:"" + STR$(calcBonus(5))
+END
+
+SUB BelowSub (n)
+  PRINT ""BELOW:"" + STR$(n)
+END SUB
+
+FUNCTION CalcBonus% (v)
+  CalcBonus% = v * 10
+END FUNCTION";
+
+            var prog = QBasicParser.Parse(bas, "SUBTEST.BAS");
+            Assert.True(prog.Procedures.ContainsKey("ABOVESUB"));
+            Assert.True(prog.Procedures.ContainsKey("BELOWSUB"));
+            Assert.True(prog.Procedures.ContainsKey("FNR"));
+            Assert.True(prog.Procedures.ContainsKey("CALCBONUS%"));
+
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.Contains("ABOVE: 9", screen);
+            Assert.Contains("BELOW: 7", screen);
+            Assert.Contains("BELOW: 9", screen);
+            Assert.Contains("BONUS: 50", screen);
+        }
+
+        [Fact]
+        public async Task PcopyAndMultiPageVideoRam_SimulatesActiveVisualPagesAndCopiesCleanly()
+        {
+            var host = new ScriptedTestHost();
+            string bas = @"SCREEN 7, 0, 1, 0
+LINE (4, 4)-(12, 12), 12, BF
+SCREEN 7, 0, 2, 0
+PCOPY 1, 2
+PSET (20, 20), 14
+PCOPY 2, 0
+END";
+
+            var prog = QBasicParser.Parse(bas, "PCOPYTEST.BAS");
+            var transpiled = QBasicToCSharpTranspiler.Transpile(prog);
+            Assert.Contains("PCOPY(1, 2);", transpiled.CSharpCode);
+            Assert.Contains("PCOPY(2, 0);", transpiled.CSharpCode);
+            Assert.Contains("SCREEN(7, 0, 1, 0);", transpiled.CSharpCode);
+
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Equal(7, host.Screen.ScreenModeNumber);
+            Assert.Equal(8, host.Screen.TotalPages);
+            Assert.Equal(2, host.Screen.ActivePage);
+            Assert.Equal(0, host.Screen.VisualPage);
+            Assert.Equal(12, host.Screen.GetVisualPixelColor(8, 8));
+            Assert.Equal(14, host.Screen.GetVisualPixelColor(20, 20));
+            Assert.Equal(2, host.Screen.PageCopyCount);
+            Assert.True(host.Screen.PageSwitchCount >= 1);
+
+            var telemetry = interp.CaptureTelemetry();
+            Assert.Equal(2, telemetry.PageCopyCount);
+            Assert.Contains("PCOPY 2", telemetry.LastPcopySummary);
+            Assert.Contains(0, telemetry.PopulatedVideoPages);
+            Assert.Contains(1, telemetry.PopulatedVideoPages);
+            Assert.Contains(2, telemetry.PopulatedVideoPages);
+        }
+
+        [Fact]
+        public async Task BalloonXBas_ParsesTranspilesLoadsAllSpritesAndRendersIntroAndTitleScreen()
+        {
+            string basPath = "/home/antigravity/upload/a49f70e3-3a13-4b6a-8881-13cfca3d47a9/BALLOONX.BAS";
+            if (!File.Exists(basPath)) return;
+
+            string src = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(basPath));
+            var prog = QBasicParser.Parse(src, "BALLOONX.BAS");
+            var transpiled = QBasicToCSharpTranspiler.Transpile(prog);
+
+            Assert.Equal(1, prog.OptionBase);
+            Assert.True(prog.Procedures.Count >= 34, $"Expected >= 34 SUB/FUNCTION/DEF FN procedures, got {prog.Procedures.Count}");
+            Assert.True(prog.DataItems.Count > 4000, $"Expected > 4000 DATA items, got {prog.DataItems.Count}");
+
+            // C# output must emit live _dataTable, READ_NUM/READ_STR, and PCOPY (not commented out)
+            Assert.Contains("private static readonly object[] _dataTable", transpiled.CSharpCode);
+            Assert.Contains("READ_NUM()", transpiled.CSharpCode);
+            Assert.Contains("READ_STR()", transpiled.CSharpCode);
+            Assert.Contains("PCOPY(1, 0);", transpiled.CSharpCode);
+            Assert.Contains("PCOPY(2, 0);", transpiled.CSharpCode);
+
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(prog, host);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var runTask = interp.RunAsync(cts.Token);
+
+            // Wait until BALLOONX finishes loading sprites, builds pages 0/1/3/4/5/6, and pauses at DoIntro A$ = INPUT$(1)
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+            while (DateTime.UtcNow < deadline && interp.Status != ExecutionStatus.WaitingForInput && interp.Status != ExecutionStatus.Error)
+            {
+                await Task.Delay(25);
+            }
+
+            Assert.NotEqual(ExecutionStatus.Error, interp.Status);
+            Assert.Equal(ExecutionStatus.WaitingForInput, interp.Status);
+            Assert.Equal(7, host.Screen.ScreenModeNumber);
+            Assert.True(host.Screen.PageCopyCount >= 1, "PCOPY 1, 0 should have copied intro screen to VisualPage 0.");
+
+            // Verify Manny sprite (54x27 at x=133, y=87) rendered non-zero pixels on VisualPage 0!
+            int mannyLit = 0;
+            for (int y = 87; y < 87 + 27; y++)
+                for (int x = 133; x < 133 + 54; x++)
+                    if (host.Screen.GetVisualPixelColor(x, y) != 0) mannyLit++;
+            Assert.True(mannyLit > 100, $"Expected Manny sprite from DATA to render > 100 lit pixels on Page 0, got {mannyLit}.");
+
+            // Verify off-screen Page 4 (Help) and Page 6 (Author Info) were populated with sprites & text
+            Assert.Contains("CONTROLS", host.Screen.SnapshotPlainText(page: 4));
+            Assert.Contains("Manny Najera", host.Screen.SnapshotPlainText(page: 6));
+            Assert.True(host.Screen.CountNonZeroPixels(page: 6) > 2000, "Author Info portrait sprite me(2002) should render on Page 6.");
+
+            // Press a key to pass DoIntro INPUT$(1) -> plays star explosion & curtain wipe -> MakeTitleScreen -> DoMenu!
+            host.EnqueueKeys(" ");
+            bool reachedTitle = await WaitForScreenTextAsync(host.Screen, "Start Game", TimeSpan.FromSeconds(6));
+            Assert.True(reachedTitle, $"Expected Title Screen ('Start Game') after pressing key in DoIntro. Status={interp.Status}, Error={interp.ErrorMessage}");
+
+            // Verify Title sprite (99x21 at x=108, y=47) rendered lit pixels on VisualPage 0!
+            int titleLit = 0;
+            for (int y = 47; y < 47 + 21; y++)
+                for (int x = 108; x < 108 + 99; x++)
+                    if (host.Screen.GetVisualPixelColor(x, y) != 0) titleLit++;
+            Assert.True(titleLit > 200, $"Expected Title sprite from DATA to render > 200 lit pixels on Page 0, got {titleLit}.");
+            Assert.True(host.Screen.PageCopyCount > 20, $"Expected many PCOPY swaps during intro/title wipe, got {host.Screen.PageCopyCount}.");
+
+            cts.Cancel();
+            await runTask;
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

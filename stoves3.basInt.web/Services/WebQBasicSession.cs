@@ -146,7 +146,7 @@ namespace stoves3.basInt.web.Services
             Interpreter = new QBasicInterpreter(CurrentProgram, this, CurrentTranspile.BasToCSharpLineMap);
             Interpreter.StateChanged += NotifyChanged;
 
-            Screen.SetScreenMode(0);
+            Screen.SetScreenMode(0, forceReset: true);
             Screen.SetColor(11, 0);
             Screen.Locate(2, 4);
             Screen.WriteText($"csharpBasInt Virtual PC — {Config.ActiveCpu.Name}", true);
@@ -442,6 +442,7 @@ namespace stoves3.basInt.web.Services
                 "F8" => "\0B",
                 "F9" => "\0C",
                 "F10" => "\0D",
+                "AltQ" => "\0\x10",
                 _ => key
             };
 
@@ -449,6 +450,26 @@ namespace stoves3.basInt.web.Services
             {
                 _keyQueue.Enqueue(mapped);
             }
+        }
+
+        public void SendKeyWithModifiers(string key, bool altKey)
+        {
+            if (altKey && !string.IsNullOrEmpty(key) && key.Length == 1)
+            {
+                int altScan = char.ToUpperInvariant(key[0]) switch
+                {
+                    'Q' => 16, 'W' => 17, 'E' => 18, 'R' => 19, 'T' => 20, 'Y' => 21, 'U' => 22, 'I' => 23, 'O' => 24, 'P' => 25,
+                    'A' => 30, 'S' => 31, 'D' => 32, 'F' => 33, 'G' => 34, 'H' => 35, 'J' => 36, 'K' => 37, 'L' => 38,
+                    'Z' => 44, 'X' => 45, 'C' => 46, 'V' => 47, 'B' => 48, 'N' => 49, 'M' => 50,
+                    _ => 0
+                };
+                if (altScan > 0)
+                {
+                    _keyQueue.Enqueue("\0" + (char)altScan);
+                    return;
+                }
+            }
+            SendKey(key);
         }
 
         public bool TryResolveBasProgram(string programName, out string resolvedName, out string sourceText)

@@ -167,8 +167,46 @@
                         <div class="kv-item"><span>Hardware Palette (DAC)</span><strong class="mono">@Telemetry.PaletteColors.ToString("N0") colors</strong></div>
                         <div class="kv-item"><span>Video Pages (Active / Visual / Total)</span><strong class="mono">Page @Telemetry.ActivePage / Page @Telemetry.VisualPage (@Telemetry.TotalVideoPages @(Telemetry.TotalVideoPages == 1 ? "page" : "pages"))</strong></div>
                         <div class="kv-item"><span>Memory Per Page</span><strong class="mono">@Telemetry.BytesPerVideoPage.ToString("N0") B (@((Telemetry.BytesPerVideoPage / 1024.0).ToString("F1")) KB)</strong></div>
+                        <div class="kv-item"><span>PCOPY Swaps / Page Switches</span><strong class="mono">@Telemetry.PageCopyCount.ToString("N0") swaps · @Telemetry.PageSwitchCount.ToString("N0") switches</strong></div>
+                        <div class="kv-item"><span>Last PCOPY Transfer</span><strong class="mono">@(string.IsNullOrEmpty(Telemetry.LastPcopySummary) ? "None yet" : Telemetry.LastPcopySummary)</strong></div>
                         <div class="kv-item kv-span-2"><span>Video Memory Layout</span><strong class="mono">@Telemetry.VideoMemoryLayout</strong></div>
                     </div>
+
+                    @if (Telemetry.TotalVideoPages > 1)
+                    {
+                        <div class="vram-page-bank" id="vram-page-bank" aria-label="Simulated Video RAM Page Banks">
+                            <div class="vram-page-bank-header">
+                                <span class="vram-bank-title">Simulated VRAM Page Banks (@Telemetry.TotalVideoPages × @((Telemetry.BytesPerVideoPage / 1024.0).ToString("F1")) KB)</span>
+                                <span class="vram-bank-legend">
+                                    <span class="legend-chip chip-draw">DRAW = ActivePage</span>
+                                    <span class="legend-chip chip-show">SHOW = VisualPage</span>
+                                    <span class="legend-chip chip-data">POPULATED</span>
+                                </span>
+                            </div>
+                            <div class="vram-page-chips">
+                                @for (int p = 0; p < Telemetry.TotalVideoPages; p++)
+                                {
+                                    bool isDraw = p == Telemetry.ActivePage;
+                                    bool isShow = p == Telemetry.VisualPage;
+                                    bool hasData = Telemetry.PopulatedVideoPages != null && Telemetry.PopulatedVideoPages.Contains(p);
+                                    string kbStr = (Telemetry.BytesPerVideoPage / 1024.0).ToString("F1");
+                                    string pageTooltip = $"VRAM Page {p} ({kbStr} KB): " +
+                                        (isDraw ? "Active drawing target. " : "") +
+                                        (isShow ? "Currently displayed on CRT. " : "") +
+                                        (hasData ? "Contains rendered pixels/text." : "Blank.");
+                                    <div class="vram-page-chip @(isDraw ? "is-draw" : "") @(isShow ? "is-show" : "") @(hasData ? "is-populated" : "")"
+                                         title="@pageTooltip">
+                                        <span class="page-id mono">P@(p)</span>
+                                        <span class="page-roles">
+                                            @if (isDraw) { <span class="role-tag role-draw">DRAW</span> }
+                                            @if (isShow) { <span class="role-tag role-show">SHOW</span> }
+                                            @if (!isDraw && !isShow) { <span class="role-tag @(hasData ? "role-data" : "role-idle")">@(hasData ? "BUF" : "IDLE")</span> }
+                                        </span>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
                 </div>
 
                 <div class="int-section">

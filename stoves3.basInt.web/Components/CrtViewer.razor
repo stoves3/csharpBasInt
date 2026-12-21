@@ -257,7 +257,7 @@
             or "F1" or "F2" or "F3" or "F4" or "F5" or "F6" or "F7" or "F8" or "F9" or "F10"
             || e.Key.Length == 1)
         {
-            Session.SendKey(e.Key);
+            Session.SendKeyWithModifiers(e.Key, e.AltKey);
         }
     }
 
