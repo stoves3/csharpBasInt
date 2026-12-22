@@ -32,6 +32,7 @@ namespace stoves3.basInt.csharp.conversion
         public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
         public int OptionBase { get; set; } = 0;
+        public List<string> IncludedFiles { get; } = new List<string>();
         public List<string> ParseWarnings { get; } = new List<string>();
 
         public QBasicDataType ResolveDefaultType(string varName)
@@ -51,6 +52,7 @@ namespace stoves3.basInt.csharp.conversion
     {
         public string Name { get; init; }
         public bool IsFunction { get; init; }
+        public bool IsStatic { get; set; }
         public List<string> Parameters { get; } = new List<string>();
         public Dictionary<string, string> ParameterTypes { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public List<BasStatement> Body { get; } = new List<BasStatement>();
@@ -91,6 +93,7 @@ namespace stoves3.basInt.csharp.conversion
     {
         public bool IsShared { get; init; }
         public bool IsRedim { get; init; }
+        public bool IsStatic { get; init; }
         public List<DimDeclaration> Declarations { get; } = new List<DimDeclaration>();
     }
 
@@ -100,6 +103,7 @@ namespace stoves3.basInt.csharp.conversion
         public List<BasExpr> LowerBounds { get; } = new List<BasExpr>();
         public List<BasExpr> Dimensions { get; } = new List<BasExpr>();
         public string ExplicitType { get; init; }
+        public int FixedStringLength { get; init; }
     }
 
     public class EraseStmt : BasStatement
@@ -368,6 +372,8 @@ namespace stoves3.basInt.csharp.conversion
 
     public class GetGraphicsStmt : BasStatement
     {
+        public bool Step1 { get; init; }
+        public bool Step2 { get; init; }
         public BasExpr X1 { get; init; }
         public BasExpr Y1 { get; init; }
         public BasExpr X2 { get; init; }
@@ -378,11 +384,52 @@ namespace stoves3.basInt.csharp.conversion
 
     public class PutGraphicsStmt : BasStatement
     {
+        public bool Step1 { get; init; }
         public BasExpr X { get; init; }
         public BasExpr Y { get; init; }
         public string ArrayName { get; init; }
         public BasExpr IndexExpr { get; init; }
         public string Action { get; init; } // XOR, PSET, PRESET, AND, OR
+    }
+
+    public class MidAssignStmt : BasStatement
+    {
+        public AssignTarget Target { get; init; }
+        public BasExpr StartExpr { get; init; }
+        public BasExpr LengthExpr { get; init; }
+        public BasExpr ValueExpr { get; init; }
+    }
+
+    public class GetFileStmt : BasStatement
+    {
+        public BasExpr FileHandle { get; init; }
+        public BasExpr RecordPosition { get; init; }
+        public AssignTarget Target { get; init; }
+    }
+
+    public class PutFileStmt : BasStatement
+    {
+        public BasExpr FileHandle { get; init; }
+        public BasExpr RecordPosition { get; init; }
+        public AssignTarget Target { get; init; }
+    }
+
+    public class SeekStmt : BasStatement
+    {
+        public BasExpr FileHandle { get; init; }
+        public BasExpr PositionExpr { get; init; }
+    }
+
+    public class ViewGraphicsStmt : BasStatement
+    {
+        public bool IsReset { get; init; }
+        public bool IsScreenCoords { get; init; }
+        public BasExpr X1 { get; init; }
+        public BasExpr Y1 { get; init; }
+        public BasExpr X2 { get; init; }
+        public BasExpr Y2 { get; init; }
+        public BasExpr FillColor { get; init; }
+        public BasExpr BorderColor { get; init; }
     }
 
     public class DefSegStmt : BasStatement

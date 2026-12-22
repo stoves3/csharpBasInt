@@ -61,6 +61,7 @@ namespace stoves3.basInt.web.Services
         public SystemConfig Config { get; } = new();
         public PcSpeakerState Speaker { get; } = new();
         public PcMemoryMap Memory { get; } = new();
+        public VirtualMouseState Mouse { get; } = new();
 
         public List<ConvertedProgramEntry> ProgramCatalog { get; } = new();
         public ConvertedProgramEntry ActiveCatalogEntry { get; private set; }
@@ -589,6 +590,21 @@ namespace stoves3.basInt.web.Services
             foreach (char ch in effectiveLine)
             {
                 _keyQueue.Enqueue(ch.ToString());
+            }
+        }
+
+        public void UpdateMouseState(double normX, double normY, int buttonsMask)
+        {
+            Mouse.SetFromNormalized(normX, normY, Screen.PixelWidth, Screen.PixelHeight);
+            Mouse.SetButtonsMask(buttonsMask);
+        }
+
+        public void SetKeyScanState(string key, bool isDown)
+        {
+            int scan = PcMemoryMap.MapKeyToScanCode(key);
+            if (scan > 0)
+            {
+                Memory.SetKeyScanCode(scan, isDown);
             }
         }
 

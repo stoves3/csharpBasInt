@@ -231,6 +231,15 @@ namespace stoves3.basInt.csharp.core
         public int ViewPrintTop { get; private set; } = 1;
         public int ViewPrintBottom { get; private set; } = 25;
 
+        // Graphics clipping viewport (VIEW [SCREEN] (x1, y1)-(x2, y2))
+        private bool _gfxClipActive;
+        private int _gfxClipMinX;
+        private int _gfxClipMinY;
+        private int _gfxClipMaxX;
+        private int _gfxClipMaxY;
+        private int _gfxOriginX;
+        private int _gfxOriginY;
+
         public long Version { get; private set; }
         public long PixelVersion { get; private set; }
         public int GraphicsOperationsCount { get { lock (_lock) return _graphicsOpsCount; } }
@@ -427,6 +436,9 @@ namespace stoves3.basInt.csharp.core
 
                     ViewPrintTop = 1;
                     ViewPrintBottom = Rows;
+                    _gfxClipActive = false;
+                    _gfxOriginX = 0;
+                    _gfxOriginY = 0;
                     _graphicsOpsCount = 0;
                     _pageCopyCount = 0;
                     _pageSwitchCount = 0;
@@ -621,6 +633,70 @@ namespace stoves3.basInt.csharp.core
 
         #region Pixel Graphics Primitives (PSET, PRESET, LINE, CIRCLE, PAINT, POINT, GET, PUT)
 
+        public void SetGraphicsViewport(int x1, int y1, int x2, int y2, bool screenCoords, int? fillColor = null, int? borderColor = null)
+        {
+            bool notify = false;
+            lock (_lock)
+            {
+                EnsurePixelBuffer();
+                int minX = Math.Clamp(Math.Min(x1, x2), 0, Math.Max(0, PixelWidth - 1));
+                int maxX = Math.Clamp(Math.Max(x1, x2), 0, Math.Max(0, PixelWidth - 1));
+                int minY = Math.Clamp(Math.Min(y1, y2), 0, Math.Max(0, PixelHeight - 1));
+                int maxY = Math.Clamp(Math.Max(y1, y2), 0, Math.Max(0, PixelHeight - 1));
+
+                _gfxClipActive = true;
+                _gfxClipMinX = minX;
+                _gfxClipMaxX = maxX;
+                _gfxClipMinY = minY;
+                _gfxClipMaxY = maxY;
+                _gfxOriginX = screenCoords ? 0 : minX;
+                _gfxOriginY = screenCoords ? 0 : minY;
+
+                if (fillColor.HasValue)
+                {
+                    byte col = (byte)(fillColor.Value & 0xFF);
+                    var pixels = ActivePixels;
+                    for (int y = minY; y <= maxY; y++)
+                    {
+                        int rowOff = y * PixelWidth;
+                        for (int x = minX; x <= maxX; x++) pixels[rowOff + x] = col;
+                    }
+                    _pageDirty[ActivePage] = true;
+                    notify = ActivePage == VisualPage;
+                }
+                if (borderColor.HasValue)
+                {
+                    byte bcol = (byte)(borderColor.Value & 0xFF);
+                    var pixels = ActivePixels;
+                    int bx1 = Math.Max(0, minX - 1), bx2 = Math.Min(PixelWidth - 1, maxX + 1);
+                    int by1 = Math.Max(0, minY - 1), by2 = Math.Min(PixelHeight - 1, maxY + 1);
+                    for (int x = bx1; x <= bx2; x++) { pixels[by1 * PixelWidth + x] = bcol; pixels[by2 * PixelWidth + x] = bcol; }
+                    for (int y = by1; y <= by2; y++) { pixels[y * PixelWidth + bx1] = bcol; pixels[y * PixelWidth + bx2] = bcol; }
+                    _pageDirty[ActivePage] = true;
+                    notify = ActivePage == VisualPage;
+                }
+                if (notify) { PixelVersion++; Version++; }
+            }
+            if (notify) Changed?.Invoke();
+        }
+
+        public void ResetGraphicsViewport()
+        {
+            lock (_lock)
+            {
+                _gfxClipActive = false;
+                _gfxOriginX = 0;
+                _gfxOriginY = 0;
+            }
+        }
+
+        private bool IsInsideClip(int px, int py)
+        {
+            if ((uint)px >= (uint)PixelWidth || (uint)py >= (uint)PixelHeight) return false;
+            if (!_gfxClipActive) return true;
+            return px >= _gfxClipMinX && px <= _gfxClipMaxX && py >= _gfxClipMinY && py <= _gfxClipMaxY;
+        }
+
         private void EnsurePixelBuffer()
         {
             if (_pagePixels[ActivePage].Length != PixelWidth * PixelHeight)
@@ -631,9 +707,11 @@ namespace stoves3.basInt.csharp.core
 
         private void SetPixelUnsafe(int x, int y, byte color)
         {
-            if ((uint)x < (uint)PixelWidth && (uint)y < (uint)PixelHeight)
+            int px = x + _gfxOriginX;
+            int py = y + _gfxOriginY;
+            if (IsInsideClip(px, py))
             {
-                _pagePixels[ActivePage][y * PixelWidth + x] = color;
+                _pagePixels[ActivePage][py * PixelWidth + px] = color;
             }
         }
 
@@ -642,9 +720,11 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 var pixels = ActivePixels;
-                if (pixels.Length == 0 || (uint)x >= (uint)PixelWidth || (uint)y >= (uint)PixelHeight)
+                int px = x + _gfxOriginX;
+                int py = y + _gfxOriginY;
+                if (pixels.Length == 0 || (uint)px >= (uint)PixelWidth || (uint)py >= (uint)PixelHeight)
                     return -1;
-                return pixels[y * PixelWidth + x];
+                return pixels[py * PixelWidth + px];
             }
         }
 
@@ -683,11 +763,19 @@ namespace stoves3.basInt.csharp.core
 
                     if (filled)
                     {
-                        int cMinX = Math.Clamp(minX, 0, PixelWidth - 1);
-                        int cMaxX = Math.Clamp(maxX, 0, PixelWidth - 1);
-                        int cMinY = Math.Clamp(minY, 0, PixelHeight - 1);
-                        int cMaxY = Math.Clamp(maxY, 0, PixelHeight - 1);
-                        if (minX < PixelWidth && maxX >= 0 && minY < PixelHeight && maxY >= 0)
+                        int clipX0 = _gfxClipActive ? _gfxClipMinX : 0;
+                        int clipX1 = _gfxClipActive ? _gfxClipMaxX : PixelWidth - 1;
+                        int clipY0 = _gfxClipActive ? _gfxClipMinY : 0;
+                        int clipY1 = _gfxClipActive ? _gfxClipMaxY : PixelHeight - 1;
+                        int pMinX = minX + _gfxOriginX;
+                        int pMaxX = maxX + _gfxOriginX;
+                        int pMinY = minY + _gfxOriginY;
+                        int pMaxY = maxY + _gfxOriginY;
+                        int cMinX = Math.Clamp(pMinX, clipX0, clipX1);
+                        int cMaxX = Math.Clamp(pMaxX, clipX0, clipX1);
+                        int cMinY = Math.Clamp(pMinY, clipY0, clipY1);
+                        int cMaxY = Math.Clamp(pMaxY, clipY0, clipY1);
+                        if (pMinX <= clipX1 && pMaxX >= clipX0 && pMinY <= clipY1 && pMaxY >= clipY0)
                         {
                             for (int y = cMinY; y <= cMaxY; y++)
                             {
@@ -1014,6 +1102,8 @@ namespace stoves3.basInt.csharp.core
             {
                 EnsurePixelBuffer();
                 var pixels = ActivePixels;
+                dstX += _gfxOriginX;
+                dstY += _gfxOriginY;
                 int rawW = spriteBytes[0] | (spriteBytes[1] << 8);
                 int h = spriteBytes[2] | (spriteBytes[3] << 8);
                 if (rawW <= 0 || h <= 0) return;
@@ -1029,7 +1119,7 @@ namespace stoves3.basInt.csharp.core
                     for (int y = 0; y < h; y++)
                     {
                         int py = dstY + y;
-                        if ((uint)py >= (uint)PixelHeight) continue;
+                        if ((uint)py >= (uint)PixelHeight || (_gfxClipActive && (py < _gfxClipMinY || py > _gfxClipMaxY))) continue;
                         int rowSrc = 4 + y * rowStride;
                         if (rowSrc >= len) break;
                         int rowDst = py * PixelWidth;
@@ -1037,7 +1127,7 @@ namespace stoves3.basInt.csharp.core
                         for (int x = 0; x < w; x++)
                         {
                             int px = dstX + x;
-                            if ((uint)px >= (uint)PixelWidth) continue;
+                            if (!IsInsideClip(px, py)) continue;
 
                             int byteOff = x >> 3;
                             int bitMask = 0x80 >> (x & 7);
@@ -1060,13 +1150,13 @@ namespace stoves3.basInt.csharp.core
                     for (int y = 0; y < h; y++)
                     {
                         int py = dstY + y;
-                        if ((uint)py >= (uint)PixelHeight) continue;
+                        if ((uint)py >= (uint)PixelHeight || (_gfxClipActive && (py < _gfxClipMinY || py > _gfxClipMaxY))) continue;
                         int rowSrc = 4 + y * rowBytes;
                         int rowDst = py * PixelWidth;
                         for (int x = 0; x < w; x++)
                         {
                             int px = dstX + x;
-                            if ((uint)px >= (uint)PixelWidth) continue;
+                            if (!IsInsideClip(px, py)) continue;
                             int bIdx = rowSrc + (x >> 2);
                             if (bIdx >= spriteBytes.Length) break;
                             int shift = 6 - ((x & 3) * 2);
@@ -1084,13 +1174,13 @@ namespace stoves3.basInt.csharp.core
                     for (int y = 0; y < h; y++)
                     {
                         int py = dstY + y;
-                        if ((uint)py >= (uint)PixelHeight) continue;
+                        if ((uint)py >= (uint)PixelHeight || (_gfxClipActive && (py < _gfxClipMinY || py > _gfxClipMaxY))) continue;
                         int rowSrc = 4 + y * rowBytes;
                         int rowDst = py * PixelWidth;
                         for (int x = 0; x < w; x++)
                         {
                             int px = dstX + x;
-                            if ((uint)px >= (uint)PixelWidth) continue;
+                            if (!IsInsideClip(px, py)) continue;
                             int bIdx = rowSrc + (x >> 3);
                             if (bIdx >= spriteBytes.Length) break;
                             byte sp = (byte)(((spriteBytes[bIdx] & (0x80 >> (x & 7))) != 0) ? 1 : 0);
@@ -1109,7 +1199,7 @@ namespace stoves3.basInt.csharp.core
                     for (int y = 0; y < h; y++)
                     {
                         int py = dstY + y;
-                        if ((uint)py >= (uint)PixelHeight)
+                        if ((uint)py >= (uint)PixelHeight || (_gfxClipActive && (py < _gfxClipMinY || py > _gfxClipMaxY)))
                         {
                             src += w;
                             continue;
@@ -1120,7 +1210,7 @@ namespace stoves3.basInt.csharp.core
                             if (src >= spriteBytes.Length) break;
                             byte sp = spriteBytes[src++];
                             int px = dstX + x;
-                            if ((uint)px >= (uint)PixelWidth) continue;
+                            if (!IsInsideClip(px, py)) continue;
 
                             int idx = rowOff + px;
                             pixels[idx] = ApplyPutAction(pixels[idx], sp, action, 0xFF);

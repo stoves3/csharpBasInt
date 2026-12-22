@@ -27,23 +27,152 @@ namespace stoves3.basInt.csharp.core
     }
 
     /// <summary>
+    /// Simulated Microsoft Mouse Driver (INT 33h) state.
+    /// Uses authentic DOS virtual coordinates (0..639 horizontal in 320px modes, matching CX \ 2 in QBasic/QuickBASIC apps like DEBUILD.BAS).
+    /// </summary>
+    public class VirtualMouseState
+    {
+        private readonly object _lock = new object();
+        private int _x = 320;
+        private int _y = 100;
+        private int _buttons; // bit 0 = LMB, bit 1 = RMB, bit 2 = MMB
+        private int _minX = 0;
+        private int _maxX = 639;
+        private int _minY = 0;
+        private int _maxY = 199;
+        private int _lastMotionX = 320;
+        private int _lastMotionY = 100;
+        private bool _visible;
+
+        public bool IsInstalled { get; set; } = true;
+
+        public bool Visible
+        {
+            get { lock (_lock) return _visible; }
+            set { lock (_lock) _visible = value; }
+        }
+
+        public void Reset(int screenPixelWidth = 320, int screenPixelHeight = 200)
+        {
+            lock (_lock)
+            {
+                _minX = 0;
+                _maxX = screenPixelWidth <= 320 ? 639 : Math.Max(639, screenPixelWidth - 1);
+                _minY = 0;
+                _maxY = Math.Max(199, screenPixelHeight - 1);
+                _x = (_minX + _maxX) / 2;
+                _y = (_minY + _maxY) / 2;
+                _lastMotionX = _x;
+                _lastMotionY = _y;
+                _buttons = 0;
+                _visible = false;
+            }
+        }
+
+        public void SetVirtualPosition(int vx, int vy)
+        {
+            lock (_lock)
+            {
+                _x = Math.Clamp(vx, _minX, _maxX);
+                _y = Math.Clamp(vy, _minY, _maxY);
+            }
+        }
+
+        public void SetFromNormalized(double normX, double normY, int screenPixelWidth, int screenPixelHeight)
+        {
+            lock (_lock)
+            {
+                int virtualMaxX = screenPixelWidth <= 320 ? 639 : Math.Max(639, screenPixelWidth - 1);
+                int virtualMaxY = Math.Max(199, screenPixelHeight - 1);
+                int vx = (int)Math.Round(Math.Clamp(normX, 0.0, 1.0) * virtualMaxX);
+                int vy = (int)Math.Round(Math.Clamp(normY, 0.0, 1.0) * virtualMaxY);
+                _x = Math.Clamp(vx, _minX, _maxX);
+                _y = Math.Clamp(vy, _minY, _maxY);
+            }
+        }
+
+        public void SetButton(int buttonIndex, bool pressed)
+        {
+            if (buttonIndex < 0 || buttonIndex > 2) return;
+            int mask = 1 << buttonIndex;
+            lock (_lock)
+            {
+                if (pressed) _buttons |= mask;
+                else _buttons &= ~mask;
+            }
+        }
+
+        public void SetButtonsMask(int mask)
+        {
+            lock (_lock) _buttons = mask & 0x07;
+        }
+
+        public void SetBoundsX(int minX, int maxX)
+        {
+            lock (_lock)
+            {
+                _minX = Math.Min(minX, maxX);
+                _maxX = Math.Max(minX, maxX);
+                _x = Math.Clamp(_x, _minX, _maxX);
+            }
+        }
+
+        public void SetBoundsY(int minY, int maxY)
+        {
+            lock (_lock)
+            {
+                _minY = Math.Min(minY, maxY);
+                _maxY = Math.Max(minY, maxY);
+                _y = Math.Clamp(_y, _minY, _maxY);
+            }
+        }
+
+        public (int X, int Y, int Buttons) GetStatus()
+        {
+            lock (_lock) return (_x, _y, _buttons);
+        }
+
+        public (int DeltaX, int DeltaY) ReadMotionCounters()
+        {
+            lock (_lock)
+            {
+                int dx = _x - _lastMotionX;
+                int dy = _y - _lastMotionY;
+                _lastMotionX = _x;
+                _lastMotionY = _y;
+                return (dx, dy);
+            }
+        }
+    }
+
+    /// <summary>
     /// Authentic IBM PC 1 MB Real-Mode Memory Map (20-bit physical addressing: seg * 16 + off)
-    /// supporting live BIOS Data Area (0040:xxxx / 0000:04xx), VGA Save Pointer Tables (C000:xxxx),
-    /// Video RAM (A000:0000 graphics / B800:0000 text), writable RAM for POKE/PEEK,
-    /// and VGA DAC hardware I/O ports (03C8h/03C9h).
+    /// supporting live BIOS Data Area (0040:xxxx / 0000:04xx), Real-Mode Interrupt Vector Table (IVT),
+    /// DOS Memory Allocator (INT 21h AH=48h/49h), Custom ISR 9 Keyboard Scan-Code Matrix,
+    /// VGA Save Pointer Tables (C000:xxxx), Video RAM (A000:0000 / B800:0000), writable RAM for POKE/PEEK,
+    /// and 8253 PIT (0040h/0043h) + VGA DAC (03C8h/03C9h) hardware I/O ports.
     /// </summary>
     public class PcMemoryMap
     {
         private readonly object _lock = new object();
         private readonly Dictionary<int, byte> _ram = new Dictionary<int, byte>();
+        private readonly Dictionary<int, int> _dosAllocations = new Dictionary<int, int>(); // segment -> paragraphs
+        private readonly byte[] _scanCodesDown = new byte[129];
         private byte _keyboardLockFlags; // Bits 4..7 of 0040:0017h (Scroll/Num/Caps/Ins)
         private int _dacWriteIndex;
         private int _dacComponent;
         private byte _dacR, _dacG;
+        private int _nextDosSegment = 0x7000;
+        private int _customIsr9Segment;
+        private byte _lastScanCodeByte;
+        private ushort _pitLatchedCount = 0xFFFF;
+        private bool _pitReadHighByte;
+        private byte _vgaStatusToggle;
 
         public bool IsCapsLockOn { get { lock (_lock) return (_keyboardLockFlags & 0x40) != 0; } }
         public bool IsNumLockOn { get { lock (_lock) return (_keyboardLockFlags & 0x20) != 0; } }
         public bool IsScrollLockOn { get { lock (_lock) return (_keyboardLockFlags & 0x10) != 0; } }
+        public int CustomIsr9Segment { get { lock (_lock) return _customIsr9Segment; } }
 
         public PcMemoryMap()
         {
@@ -55,15 +184,34 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 _ram.Clear();
+                _dosAllocations.Clear();
+                // Physical keys currently held remain held across a program (re)start.
                 _keyboardLockFlags = 0x20; // Default IBM PC boot state: NumLock ON, CapsLock OFF
                 _dacWriteIndex = 0;
                 _dacComponent = 0;
+                _nextDosSegment = 0x7000;
+                _customIsr9Segment = 0;
+                _lastScanCodeByte = 0;
+                _pitLatchedCount = 0xFFFF;
+                _pitReadHighByte = false;
                 SeedRomAndBiosTablesLocked();
             }
         }
 
         private void SeedRomAndBiosTablesLocked()
         {
+            // Real-Mode Interrupt Vector Table (0000:0000 - 0000:03FF, 4 bytes per vector: offset LE, segment LE)
+            SetInterruptVectorLocked(0x08, 0xF000, 0xFEA5); // IRQ 0 System Timer
+            SetInterruptVectorLocked(0x09, 0xF000, 0xE987); // IRQ 1 Keyboard ISR
+            SetInterruptVectorLocked(0x10, 0xC000, 0x0010); // VGA Video BIOS
+            SetInterruptVectorLocked(0x16, 0xF000, 0xE82E); // Keyboard BIOS
+            SetInterruptVectorLocked(0x21, 0x0070, 0x0100); // MS-DOS Kernel Services
+            SetInterruptVectorLocked(0x33, 0xC800, 0x0010); // Microsoft Mouse Driver (non-null so MouseInit% detects mouse!)
+
+            // BIOS Keyboard Ring Buffer pointers (0040:001A head, 0040:001C tail)
+            WriteWordLocked(0x0041A, 0x001E);
+            WriteWordLocked(0x0041C, 0x001E);
+
             // 0040:00A8 -> VGA Save Pointer Table far pointer: C000:0100 (offset LE, segment LE)
             WriteWordLocked(0x004A8, 0x0100);
             WriteWordLocked(0x004AA, 0xC000);
@@ -107,6 +255,193 @@ namespace stoves3.basInt.csharp.core
             _ram[0xFFFFE] = 0xFC; // IBM PC/AT machine model ID byte
         }
 
+        private void SetInterruptVectorLocked(byte intNum, int segment, int offset)
+        {
+            int ivtAddr = intNum * 4;
+            WriteWordLocked(ivtAddr, offset & 0xFFFF);
+            WriteWordLocked(ivtAddr + 2, segment & 0xFFFF);
+        }
+
+        public (int Segment, int Offset) GetInterruptVector(byte intNum)
+        {
+            lock (_lock)
+            {
+                int ivtAddr = intNum * 4;
+                int off = (_ram.TryGetValue(ivtAddr, out byte b0) ? b0 : 0) |
+                          ((_ram.TryGetValue(ivtAddr + 1, out byte b1) ? b1 : 0) << 8);
+                int seg = (_ram.TryGetValue(ivtAddr + 2, out byte b2) ? b2 : 0) |
+                          ((_ram.TryGetValue(ivtAddr + 3, out byte b3) ? b3 : 0) << 8);
+                return (seg, off);
+            }
+        }
+
+        /// <summary>
+        /// Sets an interrupt vector via INT 21h AH=25h. When INT 09h is replaced with a custom
+        /// POKEd machine-code keyboard handler (like DEBUILD.BAS GetKey%), automatically mirrors
+        /// live IBM XT/AT scancode press/release state into the handler's 129-byte key table at DS:0..128.
+        /// </summary>
+        public void SetInterruptVector(byte intNum, int segment, int offset)
+        {
+            lock (_lock)
+            {
+                SetInterruptVectorLocked(intNum, segment, offset);
+
+                if (intNum == 0x09)
+                {
+                    int seg16 = segment & 0xFFFF;
+                    if (seg16 == 0xF000 || seg16 == 0)
+                    {
+                        _customIsr9Segment = 0;
+                    }
+                    else
+                    {
+                        _customIsr9Segment = seg16;
+                        // Sync current live scancode matrix into DS:0..128
+                        for (int sc = 0; sc <= 128; sc++)
+                        {
+                            _ram[ToPhysicalAddress(_customIsr9Segment, sc)] = _scanCodesDown[sc];
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>Allocates conventional RAM paragraphs for INT 21h AH=48h.</summary>
+        public bool AllocateDosParagraphs(int paragraphs, out int allocatedSegment)
+        {
+            lock (_lock)
+            {
+                int paras = Math.Max(1, paragraphs);
+                if (_nextDosSegment + paras >= 0x9F00)
+                {
+                    allocatedSegment = 0;
+                    return false;
+                }
+                allocatedSegment = _nextDosSegment;
+                _dosAllocations[allocatedSegment] = paras;
+                _nextDosSegment += paras + 1;
+                return true;
+            }
+        }
+
+        /// <summary>Releases a DOS memory block allocated via INT 21h AH=48h (INT 21h AH=49h).</summary>
+        public bool FreeDosSegment(int segment)
+        {
+            lock (_lock)
+            {
+                int seg16 = segment & 0xFFFF;
+                if (_customIsr9Segment == seg16) _customIsr9Segment = 0;
+                return _dosAllocations.Remove(seg16);
+            }
+        }
+
+        /// <summary>Updates IBM XT/AT Set-1 keyboard scancode state (and mirrors into custom ISR 9 table if installed).</summary>
+        public void SetKeyScanCode(int scanCode, bool isDown)
+        {
+            if (scanCode < 0 || scanCode > 128) return;
+            lock (_lock)
+            {
+                byte state = isDown ? (byte)1 : (byte)0;
+                _scanCodesDown[scanCode] = state;
+                _lastScanCodeByte = isDown ? (byte)scanCode : (byte)(scanCode | 0x80);
+                if (_customIsr9Segment != 0)
+                {
+                    _ram[ToPhysicalAddress(_customIsr9Segment, scanCode)] = state;
+                }
+            }
+        }
+
+        public bool IsScanCodeDown(int scanCode)
+        {
+            if (scanCode < 0 || scanCode > 128) return false;
+            lock (_lock) return _scanCodesDown[scanCode] != 0;
+        }
+
+        /// <summary>Maps a DOM / browser key name to its authentic IBM PC Set-1 hardware scancode (1..127).</summary>
+        public static int MapKeyToScanCode(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return 0;
+            return key switch
+            {
+                "Escape" or "Esc" => 0x01,
+                "1" or "!" => 0x02,
+                "2" or "@" => 0x03,
+                "3" or "#" => 0x04,
+                "4" or "$" => 0x05,
+                "5" or "%" => 0x06,
+                "6" or "^" => 0x07,
+                "7" or "&" => 0x08,
+                "8" or "*" => 0x09,
+                "9" or "(" => 0x0A,
+                "0" or ")" => 0x0B,
+                "-" or "_" => 0x0C,
+                "=" or "+" => 0x0D,
+                "Backspace" => 0x0E,
+                "Tab" => 0x0F,
+                "q" or "Q" => 0x10,
+                "w" or "W" => 0x11,
+                "e" or "E" => 0x12,
+                "r" or "R" => 0x13,
+                "t" or "T" => 0x14,
+                "y" or "Y" => 0x15,
+                "u" or "U" => 0x16,
+                "i" or "I" => 0x17,
+                "o" or "O" => 0x18,
+                "p" or "P" => 0x19,
+                "[" or "{" => 0x1A,
+                "]" or "}" => 0x1B,
+                "Enter" or "Return" => 0x1C,
+                "Control" => 0x1D,
+                "a" or "A" => 0x1E,
+                "s" or "S" => 0x1F,
+                "d" or "D" => 0x20,
+                "f" or "F" => 0x21,
+                "g" or "G" => 0x22,
+                "h" or "H" => 0x23,
+                "j" or "J" => 0x24,
+                "k" or "K" => 0x25,
+                "l" or "L" => 0x26,
+                ";" or ":" => 0x27,
+                "'" or "\"" => 0x28,
+                "`" or "~" => 0x29,
+                "Shift" => 0x2A,
+                "\\" or "|" => 0x2B,
+                "z" or "Z" => 0x2C,
+                "x" or "X" => 0x2D,
+                "c" or "C" => 0x2E,
+                "v" or "V" => 0x2F,
+                "b" or "B" => 0x30,
+                "n" or "N" => 0x31,
+                "m" or "M" => 0x32,
+                "," or "<" => 0x33,
+                "." or ">" => 0x34,
+                "/" or "?" => 0x35,
+                "Alt" => 0x38,
+                " " or "Spacebar" => 0x39,
+                "F1" => 0x3B,
+                "F2" => 0x3C,
+                "F3" => 0x3D,
+                "F4" => 0x3E,
+                "F5" => 0x3F,
+                "F6" => 0x40,
+                "F7" => 0x41,
+                "F8" => 0x42,
+                "F9" => 0x43,
+                "F10" => 0x44,
+                "Home" => 0x47,
+                "ArrowUp" or "Up" => 0x48,
+                "PageUp" => 0x49,
+                "ArrowLeft" or "Left" => 0x4B,
+                "ArrowRight" or "Right" => 0x4D,
+                "End" => 0x4F,
+                "ArrowDown" or "Down" => 0x50,
+                "PageDown" => 0x51,
+                "Insert" or "Ins" => 0x52,
+                "Delete" or "Del" => 0x53,
+                _ => 0
+            };
+        }
+
         private void WriteWordLocked(int physAddr, int word)
         {
             _ram[physAddr & 0xFFFFF] = (byte)(word & 0xFF);
@@ -135,6 +470,15 @@ namespace stoves3.basInt.csharp.core
 
         public static uint CurrentBiosTimerTicks() =>
             (uint)(DateTime.Now.TimeOfDay.TotalSeconds * 18.2064819336);
+
+        private static ushort CurrentPitChannel0Count()
+        {
+            // Fractional position within the current 18.2065 Hz tick (counts down 0xFFFF -> 0x0000 at 1.193182 MHz)
+            double exactTicks = DateTime.Now.TimeOfDay.TotalSeconds * 18.2064819336;
+            double frac = exactTicks - Math.Floor(exactTicks);
+            int down = (int)(65535.0 * (1.0 - frac));
+            return (ushort)Math.Clamp(down, 0, 65535);
+        }
 
         public byte ReadByte(int segment, int offset, IQBasicHost host)
         {
@@ -202,14 +546,23 @@ namespace stoves3.basInt.csharp.core
         }
 
         /// <summary>
-        /// Emulates IBM VGA DAC hardware I/O ports for QBasic OUT statements (e.g. 3DEXP2.BAS):
-        /// OUT &amp;H3C8, colorIndex followed by three OUT &amp;H3C9, r/g/b (0..63) writes.
+        /// Emulates IBM PC hardware I/O ports for QBasic OUT statements:
+        /// - Port 0043h: 8253/8254 PIT Mode/Command (latches channel 0 countdown for DEBUILD.BAS GetPIT&amp;)
+        /// - Port 03C8h/03C9h: VGA DAC Palette Write Index &amp; 6-bit RGB data (3DEXP2.BAS)
         /// </summary>
         public void HandleOutPort(int port, byte value, VirtualScreenBuffer screen)
         {
-            if (screen == null) return;
             lock (_lock)
             {
+                if (port == 0x43)
+                {
+                    // Latch PIT channel 0 counter (command bits 7..6 == 00 -> channel 0)
+                    _pitLatchedCount = CurrentPitChannel0Count();
+                    _pitReadHighByte = false;
+                    return;
+                }
+
+                if (screen == null) return;
                 if (port == 0x3C8)
                 {
                     _dacWriteIndex = value;
@@ -235,6 +588,42 @@ namespace stoves3.basInt.csharp.core
                         _dacComponent = 0;
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Emulates IBM PC hardware I/O port reads for QBasic INP(port):
+        /// - Port 0040h: 8253/8254 PIT Channel 0 counter (alternating low byte / high byte)
+        /// - Port 0060h: 8042 Keyboard Controller scancode byte
+        /// - Port 03DAh: VGA Input Status Register 1 (VSync / HSync toggle)
+        /// </summary>
+        public byte HandleInPort(int port, IQBasicHost host)
+        {
+            lock (_lock)
+            {
+                if (port == 0x40)
+                {
+                    if (!_pitReadHighByte)
+                    {
+                        _pitReadHighByte = true;
+                        return (byte)(_pitLatchedCount & 0xFF);
+                    }
+                    _pitReadHighByte = false;
+                    return (byte)((_pitLatchedCount >> 8) & 0xFF);
+                }
+
+                if (port == 0x60)
+                {
+                    return _lastScanCodeByte;
+                }
+
+                if (port == 0x3DA)
+                {
+                    _vgaStatusToggle ^= 0x09;
+                    return _vgaStatusToggle;
+                }
+
+                return 0;
             }
         }
 
@@ -376,6 +765,9 @@ namespace stoves3.basInt.csharp.core
             new() { SegmentOffset = "B800:0000", PhysicalAddress = 0xB8000, Segment = 0xB800, Offset = 0x0000, ByteLength = 4000, Name = "Color Text-Mode Video RAM (B800h)", Category = "Video RAM", Summary = "CGA/EGA/VGA text framebuffer (SCREEN 0): 2 bytes per cell (even byte = CP437 character, odd byte = color/blink attribute).", QBasicExample = "DEF SEG = &HB800 : POKE 0, 65 : POKE 1, 14" },
             new() { SegmentOffset = "C000:0000", PhysicalAddress = 0xC0000, Segment = 0xC000, Offset = 0x0000, ByteLength = 32768, Name = "VGA Video BIOS Option ROM", Category = "VGA/System ROM", Summary = "Starts with signature 55h AAh; holds VGA hardware initialization code, bitmap fonts, and Save Pointer Tables.", QBasicExample = "DEF SEG = &HC000 : PRINT HEX$(PEEK(0)); HEX$(PEEK(1))" },
             new() { SegmentOffset = "F000:FFF5", PhysicalAddress = 0xFFFF5, Segment = 0xF000, Offset = 0xFFF5, ByteLength = 8, Name = "IBM System BIOS Release Date", Category = "VGA/System ROM", Summary = "8-byte ASCII BIOS ROM build date (MM/DD/YY) stored near the top of the 1 MB real-mode address space.", QBasicExample = "DEF SEG = &HF000 : FOR i=0 TO 7: PRINT CHR$(PEEK(&HFFF5+i));: NEXT" },
+            new() { SegmentOffset = "PORT 0040h", PhysicalAddress = 0x0040, Segment = 0, Offset = 0x0040, ByteLength = 1, Name = "8253/8254 PIT Channel 0 Counter", Category = "Hardware I/O Port", Summary = "Reads alternating low/high bytes of the latched 1.193 MHz system timer countdown (used by DEBUILD.BAS GetPIT& for sub-millisecond timing).", QBasicExample = "OUT &H43, &H4 : lo% = INP(&H40) : hi% = &HFF - INP(&H40)", IsIoPort = true },
+            new() { SegmentOffset = "PORT 0043h", PhysicalAddress = 0x0043, Segment = 0, Offset = 0x0043, ByteLength = 1, Name = "8253/8254 PIT Mode/Command Port", Category = "Hardware I/O Port", Summary = "Latches or configures IBM PC Programmable Interval Timer channels. Writing &H04 latches Channel 0 for reading via INP(&H40).", QBasicExample = "OUT &H43, &H4 ' Latch PIT channel 0", IsIoPort = true },
+            new() { SegmentOffset = "PORT 0060h", PhysicalAddress = 0x0060, Segment = 0, Offset = 0x0060, ByteLength = 1, Name = "8042 Keyboard Scancode Data Port", Category = "Hardware I/O Port", Summary = "Hardware port returning IBM PC Set-1 keyboard make/break scancodes (bit 7 = 1 on key release); read by custom ISR 9 handlers.", QBasicExample = "scan% = INP(&H60)", IsIoPort = true },
             new() { SegmentOffset = "PORT 03C8h", PhysicalAddress = 0x03C8, Segment = 0, Offset = 0x03C8, ByteLength = 1, Name = "VGA DAC Palette Write Index", Category = "Hardware I/O Port", Summary = "Hardware I/O port selecting which VGA palette register (0–255) will be written by the next three OUT &H3C9 calls (R, G, B).", QBasicExample = "OUT &H3C8, colorIdx : OUT &H3C9, r : OUT &H3C9, g : OUT &H3C9, b", IsIoPort = true },
             new() { SegmentOffset = "PORT 03C9h", PhysicalAddress = 0x03C9, Segment = 0, Offset = 0x03C9, ByteLength = 1, Name = "VGA DAC Palette RGB Data Port", Category = "Hardware I/O Port", Summary = "Receives sequential 6-bit (0–63) Red, Green, Blue color components for the VGA palette index selected via port 03C8h.", QBasicExample = "OUT &H3C9, 63 ' Max intensity (6-bit DAC)", IsIoPort = true },
             new() { SegmentOffset = "PORT 03DAh", PhysicalAddress = 0x03DA, Segment = 0, Offset = 0x03DA, ByteLength = 1, Name = "VGA Input Status Register 1 (VSync)", Category = "Hardware I/O Port", Summary = "Bit 3 (mask 8) signals vertical retrace. QBasic demos call WAIT &H3DA, 8 to sync frame drawing to monitor VSync.", QBasicExample = "WAIT &H3DA, 8 ' Wait for vertical retrace", IsIoPort = true }
@@ -387,12 +779,14 @@ namespace stoves3.basInt.csharp.core
         /// </summary>
         public static BiosAddressEntry LookupKnownAddress(int value, int? activeSegment = null)
         {
-            // 1. Direct segment matches (&H40, &HA000, &HB800, &HC000, &HF000)
+            // 1. Direct segment matches (&HA000, &HB800, &HC000)
             if (value == 0xA000) return KnownAddresses.FirstOrDefault(e => e.PhysicalAddress == 0xA0000);
             if (value == 0xB800) return KnownAddresses.FirstOrDefault(e => e.PhysicalAddress == 0xB8000);
             if (value == 0xC000) return KnownAddresses.FirstOrDefault(e => e.PhysicalAddress == 0xC0000);
 
-            // 2. Hardware I/O port matches (&H3C7, &H3C8, &H3C9, &H3DA)
+            // 2. Hardware I/O port matches (&H43, &H60, &H3C7, &H3C8, &H3C9, &H3DA)
+            if (value == 0x0043) return KnownAddresses.FirstOrDefault(e => e.IsIoPort && e.Offset == 0x0043);
+            if (value == 0x0060) return KnownAddresses.FirstOrDefault(e => e.IsIoPort && e.Offset == 0x0060);
             if (value == 0x03C7 || value == 0x03C8) return KnownAddresses.FirstOrDefault(e => e.IsIoPort && e.Offset == 0x03C8);
             if (value == 0x03C9) return KnownAddresses.FirstOrDefault(e => e.IsIoPort && e.Offset == 0x03C9);
             if (value == 0x03DA) return KnownAddresses.FirstOrDefault(e => e.IsIoPort && e.Offset == 0x03DA);
@@ -436,6 +830,9 @@ namespace stoves3.basInt.csharp.core
             {
                 string portDecoded = entry.Offset switch
                 {
+                    0x0040 => $"PIT Ch0 = 0x{CurrentPitChannel0Count():X4}",
+                    0x0043 => $"Latched = 0x{_pitLatchedCount:X4}",
+                    0x0060 => $"Last Scancode = 0x{_lastScanCodeByte:X2}" + (_customIsr9Segment != 0 ? $" (ISR9 @{_customIsr9Segment:X4}h)" : ""),
                     0x03C8 => $"DAC Write Index = {_dacWriteIndex}",
                     0x03C9 => $"Last RGB = ({_dacR}, {_dacG}, ...)",
                     0x03DA => "VSync Active (bit 3)",

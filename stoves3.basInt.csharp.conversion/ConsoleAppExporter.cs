@@ -460,6 +460,34 @@ namespace GeneratedQBasicApp
         protected void DEF_SEG(double? seg = null) { }
         protected void POKE(double addr, double val) { }
         protected void OUT(double port, double val) { }
+        protected double INP(double port) => 0;
+        protected double SETMEM(double delta) => 327680;
+        protected double SADD(string s) => 0;
+        protected double CVI(string s) => s != null && s.Length >= 2 ? BitConverter.ToInt16(new[] { (byte)s[0], (byte)s[1] }, 0) : 0;
+        protected double CVL(string s) => s != null && s.Length >= 4 ? BitConverter.ToInt32(new[] { (byte)s[0], (byte)s[1], (byte)s[2], (byte)s[3] }, 0) : 0;
+        protected string MKI_STR(double v) { var b = BitConverter.GetBytes((short)v); return new string(new[] { (char)b[0], (char)b[1] }); }
+        protected string MKL_STR(double v) { var b = BitConverter.GetBytes((int)v); return new string(new[] { (char)b[0], (char)b[1], (char)b[2], (char)b[3] }); }
+        protected void VIEW_SCREEN(double x1, double y1, double x2, double y2, bool screenCoords = true) { }
+        protected void VIEW_SCREEN_RESET() { }
+        protected void SEEK(double handle, double pos) { }
+        protected void GET_FILE(double handle, double? pos, ref double target) { }
+        protected void PUT_FILE(double handle, double? pos, object val) { }
+        protected string MID_ASSIGN(string target, double start, double? len, string repl)
+        {
+            target ??= string.Empty;
+            repl ??= string.Empty;
+            int idx = Math.Max(0, (int)start - 1);
+            int maxLen = len.HasValue ? Math.Max(0, (int)len.Value) : repl.Length;
+            int count = Math.Min(Math.Min(maxLen, repl.Length), Math.Max(0, target.Length - idx));
+            var chars = target.ToCharArray();
+            for (int i = 0; i < count; i++) chars[idx + i] = repl[i];
+            return new string(chars);
+        }
+        protected void INTERRUPT(double intNum, object inReg, object outReg) { }
+        protected void INTERRUPTX(double intNum, object inReg, object outReg) { }
+        protected void INT86OLD(double intNum, object inArr, object outArr) { }
+        protected void INT86XOLD(double intNum, object inArr, object outArr) { }
+        protected void ABSOLUTE(params object[] args) { }
         protected void BSAVE(string fileName, double offset, double length) { }
         protected void BLOAD(string fileName, double offset = 0) { }
         protected void RUN_PROGRAM(string fileName) { }

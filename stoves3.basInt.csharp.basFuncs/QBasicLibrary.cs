@@ -237,20 +237,85 @@ namespace stoves3.basInt.csharp.basFuncs
                 case "PEEK":
                 {
                     int addr = GetInt(args, 0);
+                    if (host?.Memory != null) return QBasicValue.FromInt(host.Memory.ReadByte(0, addr, host));
                     if (addr == 0x0417) return QBasicValue.FromInt(host.KeyboardShiftStatus);
                     return QBasicValue.FromInt(0);
                 }
 
                 case "LOC":
-                    return QBasicValue.FromInt(0);
+                    return QBasicValue.FromNumber(args.Count >= 1 ? fileManager.GetPosition(GetInt(args, 0)) : 0, QBasicDataType.Long);
 
                 case "INP":
+                    return QBasicValue.FromInt(host?.Memory != null ? host.Memory.HandleInPort(GetInt(args, 0), host) : 0);
+
                 case "FRE":
-                    return QBasicValue.FromInt(0);
+                {
+                    if (args.Count >= 1 && !args[0].IsString && args[0].AsInt() == -1)
+                        return QBasicValue.FromNumber(327680, QBasicDataType.Long);
+                    return QBasicValue.FromNumber(49152, QBasicDataType.Long);
+                }
+
+                case "SETMEM":
+                    return QBasicValue.FromNumber(327680, QBasicDataType.Long);
+
+                // Binary string <-> numeric conversion functions (QuickBASIC CVI/CVL/CVS/CVD & MKI$/MKL$/MKS$/MKD$)
+                case "CVI":
+                {
+                    byte[] b = StringToFixedBytes(GetStr(args, 0), 2);
+                    return QBasicValue.FromInt(BitConverter.ToInt16(b, 0));
+                }
+                case "CVL":
+                {
+                    byte[] b = StringToFixedBytes(GetStr(args, 0), 4);
+                    return QBasicValue.FromNumber(BitConverter.ToInt32(b, 0), QBasicDataType.Long);
+                }
+                case "CVS":
+                {
+                    byte[] b = StringToFixedBytes(GetStr(args, 0), 4);
+                    return QBasicValue.FromNumber(BitConverter.ToSingle(b, 0), QBasicDataType.Single);
+                }
+                case "CVD":
+                {
+                    byte[] b = StringToFixedBytes(GetStr(args, 0), 8);
+                    return QBasicValue.FromNumber(BitConverter.ToDouble(b, 0), QBasicDataType.Double);
+                }
+                case "MKI$":
+                    return QBasicValue.FromString(BytesToQBasicString(BitConverter.GetBytes((short)GetInt(args, 0))));
+                case "MKL$":
+                    return QBasicValue.FromString(BytesToQBasicString(BitConverter.GetBytes((int)GetLong(args, 0))));
+                case "MKS$":
+                    return QBasicValue.FromString(BytesToQBasicString(BitConverter.GetBytes((float)GetDouble(args, 0))));
+                case "MKD$":
+                    return QBasicValue.FromString(BytesToQBasicString(BitConverter.GetBytes(GetDouble(args, 0))));
 
                 default:
                     throw new InvalidOperationException($"Unknown QBasic built-in function: {name}");
             }
+        }
+
+        public static byte[] StringToFixedBytes(string s, int length)
+        {
+            byte[] buf = new byte[length];
+            if (string.IsNullOrEmpty(s)) return buf;
+            int n = Math.Min(length, s.Length);
+            for (int i = 0; i < n; i++)
+            {
+                char ch = s[i];
+                buf[i] = ch < 128 ? (byte)ch : (byte)Cp437.UnicodeToCp437Byte(ch);
+            }
+            return buf;
+        }
+
+        public static string BytesToQBasicString(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0) return string.Empty;
+            var chars = new char[bytes.Length];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                byte b = bytes[i];
+                chars[i] = b < 128 ? (char)b : Cp437.ByteToUnicode(b);
+            }
+            return new string(chars);
         }
 
         public void Randomize(double? seed)
@@ -276,7 +341,9 @@ namespace stoves3.basInt.csharp.basFuncs
             "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND",
             "TIMER", "DATE$", "TIME$",
             "EOF", "LOF", "LOC", "FREEFILE", "INPUT$", "ENVIRON$", "COMMAND$", "UBOUND", "LBOUND",
-            "POINT", "PEEK", "VARSEG", "VARPTR", "ERR", "ERL", "INP", "FRE"
+            "POINT", "PEEK", "VARSEG", "VARPTR", "VARPTR$", "SADD", "SSEG", "SETMEM",
+            "CVI", "CVL", "CVS", "CVD", "MKI$", "MKL$", "MKS$", "MKD$",
+            "ERR", "ERL", "INP", "FRE"
         };
 
         /// <summary>

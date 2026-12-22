@@ -293,6 +293,81 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        public record DosFindEntry(string Name, int SizeBytes, byte Attributes);
+
+        /// <summary>
+        /// Enumerates subdirectories and files matching an MS-DOS wildcard mask (e.g. "C:\QBASIC\*.*", "DATA\*.DN1")
+        /// for INT 21h AH=4Eh/4Fh (FindFirst / FindNext).
+        /// </summary>
+        public List<DosFindEntry> EnumerateDosEntries(string maskPath, int attrMask)
+        {
+            var (drive, dir, pattern) = ParseDosPath(string.IsNullOrWhiteSpace(maskPath) ? "*.*" : maskPath);
+            if (pattern == "*.*") pattern = "*";
+            string normDir = NormalizeDir(dir);
+            string dirPrefix = normDir == "\\" ? "\\" : normDir + "\\";
+
+            string rxPattern = "^" + System.Text.RegularExpressions.Regex.Escape(pattern)
+                .Replace("\\*", ".*")
+                .Replace("\\?", ".") + "$";
+            var rx = new System.Text.RegularExpressions.Regex(rxPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+            var results = new List<DosFindEntry>();
+            bool includeDirs = (attrMask & 0x10) != 0;
+
+            lock (_lock)
+            {
+                // Collect unique immediate child directories under normDir on this drive
+                if (includeDirs)
+                {
+                    var childDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var f in _files.Values)
+                    {
+                        if (f.DriveLetter != drive) continue;
+                        string fDir = NormalizeDir(f.Directory);
+                        if (fDir.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) && fDir.Length > dirPrefix.Length)
+                        {
+                            string remainder = fDir.Substring(dirPrefix.Length);
+                            int slashIdx = remainder.IndexOf('\\');
+                            string immediate = slashIdx >= 0 ? remainder.Substring(0, slashIdx) : remainder;
+                            if (!string.IsNullOrEmpty(immediate) && rx.IsMatch(immediate))
+                                childDirs.Add(immediate.ToUpperInvariant());
+                        }
+                    }
+                    foreach (var d in childDirs.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    {
+                        results.Add(new DosFindEntry(d, 0, 0x10));
+                    }
+                }
+
+                // Collect files directly inside normDir on this drive
+                foreach (var f in _files.Values.OrderBy(x => x.FileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (f.DriveLetter != drive) continue;
+                    string fDir = NormalizeDir(f.Directory);
+                    if (!fDir.Equals(normDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (rx.IsMatch(f.FileName))
+                    {
+                        results.Add(new DosFindEntry(f.FileName.ToUpperInvariant(), f.Content?.Length ?? 0, 0x20));
+                    }
+                }
+
+                // Fallback: if searching for a specific literal filename (no wildcards) not found in exact dir,
+                // check TryGetFile fallback across current drive / mounted assets (consistent with QBasic OPEN)
+                if (results.Count == 0 && !pattern.Contains('*') && !pattern.Contains('?'))
+                {
+                    var fallback = _files.Values.FirstOrDefault(f =>
+                        f.DriveLetter == drive && f.FileName.Equals(pattern, StringComparison.OrdinalIgnoreCase))
+                        ?? _files.Values.FirstOrDefault(f => f.FileName.Equals(pattern, StringComparison.OrdinalIgnoreCase));
+                    if (fallback != null)
+                    {
+                        results.Add(new DosFindEntry(fallback.FileName.ToUpperInvariant(), fallback.Content?.Length ?? 0, 0x20));
+                    }
+                }
+            }
+
+            return results;
+        }
+
         public (char Drive, string Directory, string FileName) ParseDosPath(string path)
         {
             if (string.IsNullOrWhiteSpace(path))

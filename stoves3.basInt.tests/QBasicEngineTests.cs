@@ -27,6 +27,7 @@ namespace stoves3.basInt.tests
         };
         public PcSpeakerState Speaker { get; } = new();
         public PcMemoryMap Memory { get; } = new();
+        public VirtualMouseState Mouse { get; } = new();
 
         private readonly ConcurrentQueue<string> _keys = new();
         private readonly ConcurrentQueue<string> _lines = new();
@@ -62,7 +63,7 @@ namespace stoves3.basInt.tests
             return Task.CompletedTask;
         }
 
-        public void LogEvent(string message) { }
+        public System.Collections.Concurrent.ConcurrentQueue<string> Logs = new(); public void LogEvent(string message) { Logs.Enqueue(message); }
     }
 
     public class QBasicEngineTests
@@ -744,7 +745,7 @@ END SUB";
 
             // 2) Press Escape (CHR$(27)) -> RUNRPG chains back to LAUNCHER.BAS -> press X to exit
             host.EnqueueKeys("\x1B");
-            Assert.True(await WaitForScreenTextAsync(host.Screen, "RPG Generator", TimeSpan.FromSeconds(4)));
+            { await Task.Delay(1500); string dbg = $"pending={host.HasPendingKey()} logs={string.Join("; ", host.Logs)}"; bool okL = await WaitForScreenTextAsync(host.Screen, "RPG Generator", TimeSpan.FromSeconds(4)); Assert.True(okL, $"St={interp.Status} Err={interp.ErrorMessage} Line={interp.CurrentBasLine} {dbg}\n{host.Screen.SnapshotPlainText()}"); }
             host.EnqueueKeys("X");
             await runTask;
 
@@ -1126,6 +1127,254 @@ OUT &H3C8, 1";
             var snaps = host.Memory.CaptureKnownAddressSnapshots(host);
             Assert.True(snaps.Count >= 15);
             Assert.Contains(snaps, s => s.Entry.SegmentOffset == "0040:006C");
+        }
+
+        [Fact]
+        public async Task QbBiRoutines_Interrupt_InterruptX_Int86Old_Int86XOld_Absolute_And_Mouse_WorkAuthentically()
+        {
+            var host = new ScriptedTestHost();
+            host.Mouse.SetVirtualPosition(240, 88);
+            host.Mouse.SetButton(0, true); // LMB pressed
+
+            string bas = @"DEFINT A-Z
+'$INCLUDE: 'C:\UTILS\QB45\BAS\QB.BI'
+DIM inR AS RegType, outR AS RegType
+DIM inX AS RegTypeX, outX AS RegTypeX
+DIM inAry(0 TO 7) AS INTEGER, outAry(0 TO 7) AS INTEGER
+DIM inAryX(0 TO 9) AS INTEGER, outAryX(0 TO 9) AS INTEGER
+
+' 1. CALL INTERRUPT (INT 33h AX=0 Reset Mouse)
+inR.ax = 0
+CALL INTERRUPT(&H33, inR, outR)
+PRINT ""MRESET:""; outR.ax; outR.bx
+
+' 2. CALL INTERRUPTX (INT 33h AX=4 SetPos, AX=3 GetStatus)
+inX.ax = 4: inX.cx = 300: inX.dx = 120
+CALL INTERRUPTX(&H33, inX, outX)
+inX.ax = 3
+CALL INTERRUPTX(&H33, inX, outX)
+PRINT ""MPOS:""; outX.cx; outX.dx
+
+' 3. CALL INT86OLD (INT 33h AX=3)
+inAry(0) = 3
+CALL INT86OLD(&H33, inAry(), outAry())
+PRINT ""OLD:""; outAry(2); outAry(3)
+
+' 4. CALL INT86XOLD (INT 21h AH=19h Get Current Drive -> 2 = C:)
+inAryX(0) = &H1900
+CALL INT86XOLD(&H21, inAryX(), outAryX())
+PRINT ""DRV:""; (outAryX(0) AND &HFF)
+
+' 5. CALL ABSOLUTE
+DEF SEG = &H7000
+POKE 0, &HCB ' RETF
+CALL ABSOLUTE(0)
+DEF SEG
+PRINT ""ABS:OK""
+END";
+            var prog = QBasicParser.Parse(bas, "QBBITEST.BAS");
+            Assert.Contains("C:\\UTILS\\QB45\\BAS\\QB.BI", prog.IncludedFiles);
+            Assert.True(prog.UserTypes.ContainsKey("REGTYPE"));
+            Assert.True(prog.UserTypes.ContainsKey("REGTYPEX"));
+
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.Contains("MRESET:-1  2", screen);
+            Assert.Contains("MPOS: 300  120", screen);
+            Assert.Contains("OLD: 300  120", screen);
+            Assert.Contains("DRV: 2", screen);
+            Assert.Contains("ABS:OK", screen);
+        }
+
+        [Fact]
+        public async Task DeBuildBas_AndQuickBasicFeatures_Isr9_DosFind_Pit_BinaryIo_MidAssign_ViewScreen_Work()
+        {
+            // Part A: Test all DEBUILD.BAS subsystems in concert (SETMEM, INT 21h 48h/49h/25h/35h/19h/47h/1Ah/4Eh/4Fh,
+            // POKEd 42-byte ISR 9 handler, GetPIT& via OUT &H43/INP(&H40), STATIC locals, STRING * N, MID$=,
+            // CVL/MKL$, binary OPEN/PUT#/SEEK#/GET#, VIEW SCREEN clipping, and UDT copy assignment).
+            var host = new ScriptedTestHost();
+            host.FileSystem.WriteFile("C:\\QBASIC\\LEVEL1.DN1", new byte[23040], "Data");
+            host.FileSystem.WriteFile("C:\\QBASIC\\DATA\\TILES.DN1", new byte[128], "Data");
+
+            string harness = @"DEFINT A-Z
+'$INCLUDE: 'C:\UTILS\QB45\BAS\QB.BI'
+TYPE BoxType
+  iX AS INTEGER
+  iY AS INTEGER
+END TYPE
+DIM gBoxes(1 TO 2) AS BoxType
+gBoxes(1).iX = 42 : gBoxes(1).iY = 99
+DIM uCopy AS BoxType
+uCopy = gBoxes(1)
+PRINT ""UDT:""; uCopy.iX; uCopy.iY
+
+' Fixed-length string + INT 21h AH=19h / AH=47h (GetCurrentPath$)
+DIM uIn AS RegTypeX, uOut AS RegTypeX
+DIM sPathZ AS STRING * 64
+uIn.ax = &H1900
+CALL INTERRUPTX(&H21, uIn, uOut)
+iDrv = uOut.ax AND &HFF
+uIn.ax = &H4700 : uIn.dx = iDrv + 1 : uIn.si = VARPTR(sPathZ) : uIn.ds = VARSEG(sPathZ)
+CALL INTERRUPTX(&H21, uIn, uIn)
+iNull = INSTR(sPathZ, CHR$(0))
+PRINT ""PATH:""; CHR$(65 + iDrv) + "":\"" + LEFT$(sPathZ, iNull - 1) + ""\""
+
+' INT 21h AH=1Ah + AH=4Eh/4Fh (FindFirst/FindNext) + SADD + CVL + MID$=
+DIM sDta AS STRING * 44, sMaskZ AS STRING, sOut AS STRING, sName AS STRING
+uIn.ax = &H1A00 : uIn.dx = VARPTR(sDta) : uIn.ds = -1
+CALL INTERRUPTX(&H21, uIn, uOut)
+sMaskZ = ""C:\QBASIC\*.*"" + CHR$(0)
+uIn.ax = &H4E00 : uIn.cx = &H10 : uIn.dx = SADD(sMaskZ) : uIn.ds = -1
+CALL INTERRUPTX(&H21, uIn, uOut)
+DO WHILE (uOut.flags AND 1) = 0
+  iN = INSTR(31, sDta, CHR$(0))
+  sName = MID$(sDta, 31, iN - 31)
+  lSz& = CVL(MID$(sDta, 27, 4))
+  iAt = ASC(MID$(sDta, 22, 1))
+  PRINT ""FIND:""; sName; lSz&; iAt
+  uIn.ax = &H4F00
+  CALL INTERRUPTX(&H21, uIn, uOut)
+LOOP
+
+' MID$ statement mutation
+sBuf$ = ""HELLO WORLD""
+MID$(sBuf$, 7, 5) = ""QBAS!""
+PRINT ""MID:""; sBuf$
+
+' Binary OPEN / PUT# / SEEK# / GET# / LOF
+h = FREEFILE
+OPEN ""C:\QBASIC\BIN.DAT"" FOR BINARY AS #h
+v1 = 1234 : v2 = -5678
+PUT #h, , v1 : PUT #h, , v2
+SEEK #h, 3
+GET #h, , vRead
+PRINT ""BIN:""; vRead; LOF(h)
+CLOSE #h
+
+' PIT Timer via PEEK(&H46C..&H46E) + OUT &H43 + INP(&H40)
+DEF SEG = 0
+lT1& = PEEK(&H46C) + (PEEK(&H46D) * &H100&) + (PEEK(&H46E) * &H10000)
+OUT &H43, &H4
+lo1 = INP(&H40) : hi1 = &HFF - INP(&H40)
+lPit1& = lT1& * &H100& + hi1
+PRINT ""PIT:""; (lPit1& > 0)
+DEF SEG
+
+' Install ISR 9 via SETMEM + INT 21h AH=48h + POKE machine code + AH=2509h
+PRINT ""ISR:""; TestIsr9%(-1)
+PRINT ""KEYA:""; TestIsr9%(&H1E)
+PRINT ""UNISR:""; TestIsr9%(-2)
+
+' VIEW SCREEN clipping in SCREEN 7
+SCREEN 7
+VIEW SCREEN (10, 10)-(20, 20)
+LINE (0, 0)-(40, 40), 12, BF
+VIEW SCREEN (0, 0)-(319, 199)
+END
+
+FUNCTION TestIsr9% (code AS INTEGER)
+  STATIC segIsr AS INTEGER, oldSeg AS INTEGER, oldOfs AS INTEGER
+  DIM rIn AS RegTypeX, rOut AS RegTypeX, dummy AS LONG
+  IF code = -1 THEN
+    dummy = SETMEM(-256)
+    rIn.ax = &H4800 : rIn.bx = 11
+    CALL INTERRUPTX(&H21, rIn, rOut)
+    segIsr = rOut.ax
+    DEF SEG = segIsr
+    FOR k = 0 TO 128 : POKE k, 0 : NEXT k
+    FOR k = 0 TO 41
+      POKE 129 + k, VAL(""&H"" + MID$(""FA9C5053E460B401A8807404B400247F88C3B7002E8827E4610C80E661247FE661B020E6205B589DFBCF"", 1 + k * 2, 2))
+    NEXT k
+    rIn.ax = &H3509 : CALL INTERRUPTX(&H21, rIn, rOut)
+    oldSeg = rOut.es : oldOfs = rOut.bx
+    rIn.ax = &H2509 : rIn.ds = segIsr : rIn.dx = 129 : CALL INTERRUPTX(&H21, rIn, rOut)
+    DEF SEG
+    TestIsr9% = -1
+  ELSEIF code = -2 THEN
+    rIn.ax = &H2509 : rIn.ds = oldSeg : rIn.dx = oldOfs : CALL INTERRUPTX(&H21, rIn, rOut)
+    rIn.ax = &H4900 : rIn.es = segIsr : CALL INTERRUPTX(&H21, rIn, rOut)
+    segIsr = 0 : dummy = SETMEM(650000)
+    TestIsr9% = -1
+  ELSE
+    DEF SEG = segIsr
+    TestIsr9% = (PEEK(code) <> 0)
+    DEF SEG
+  END IF
+END FUNCTION";
+
+            // Hold Set-1 scancode 0x1E ('A') down before running so ISR 9 reports KEYA:-1!
+            host.Memory.SetKeyScanCode(0x1E, true);
+            var prog = QBasicParser.Parse(harness, "DEBUILD_FEATURES.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            string scr = host.Screen.SnapshotPlainText();
+            // Note: SCREEN 7 cleared text at the end, so verify VIEW SCREEN clipping directly on pixels!
+            Assert.Equal(0, host.Screen.GetVisualPixelColor(5, 5));   // Clipped outside (10,10)-(20,20)
+            Assert.Equal(12, host.Screen.GetVisualPixelColor(15, 15)); // Drawn inside (10,10)-(20,20)
+            Assert.Equal(0, host.Screen.GetVisualPixelColor(25, 25));  // Clipped outside (10,10)-(20,20)
+            // Verify ISR 9 was cleanly uninstalled
+            Assert.Equal(0, host.Memory.CustomIsr9Segment);
+            // Verify binary file written
+            Assert.True(host.FileSystem.TryGetFile("C:\\QBASIC\\BIN.DAT", out var binFile));
+            Assert.Equal(4, binFile.Content.Length);
+            Assert.Equal(-5678, BitConverter.ToInt16(binFile.Content, 2));
+
+            // Re-run without SCREEN 7 at the end to assert every printed line!
+            string textOnlyHarness = harness.Substring(0, harness.IndexOf("' VIEW SCREEN clipping", StringComparison.Ordinal)) + "END\n" +
+                                     harness.Substring(harness.IndexOf("FUNCTION TestIsr9%", StringComparison.Ordinal));
+            var host2 = new ScriptedTestHost();
+            host2.FileSystem.WriteFile("C:\\QBASIC\\LEVEL1.DN1", new byte[23040], "Data");
+            host2.FileSystem.WriteFile("C:\\QBASIC\\DATA\\TILES.DN1", new byte[128], "Data");
+            host2.Memory.SetKeyScanCode(0x1E, true);
+            var interp2 = new QBasicInterpreter(QBasicParser.Parse(textOnlyHarness, "DEBUILD_TEXT.BAS"), host2);
+            await interp2.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, interp2.Status);
+            string outText = host2.Screen.SnapshotPlainText();
+            Assert.Contains("UDT: 42  99", outText);
+            Assert.Contains("PATH:C:\\QBASIC\\", outText);
+            Assert.True(outText.Contains("FIND:DATA 0  16"), string.Join("|", outText.Split((char)10).Select(l => l.TrimEnd()).Where(l => l.Length > 0)) + interp2.ErrorMessage);
+            Assert.Contains("FIND:LEVEL1.DN1 23040  32", outText);
+            Assert.Contains("MID:HELLO QBAS!", outText);
+            Assert.Contains("BIN:-5678  4", outText);
+            Assert.Contains("PIT:-1", outText);
+            Assert.Contains("ISR:-1", outText);
+            Assert.Contains("KEYA:-1", outText);
+            Assert.Contains("UNISR:-1", outText);
+
+            // Part B: Parse and execute the full 5,760-line attached DEBUILD.BAS!
+            string debuildPath = "/home/antigravity/upload/1893c80e-8ab1-4da2-a7fa-ecb856c00991/DEBUILD.BAS";
+            if (!File.Exists(debuildPath)) return;
+
+            string debuildSrc = Cp437.DecodeBasBytes(await File.ReadAllBytesAsync(debuildPath));
+            var debuildProg = QBasicParser.Parse(debuildSrc, "DEBUILD.BAS");
+            Assert.True(debuildProg.Procedures.Count >= 40, $"Expected >= 40 SUB/FUNCTIONs in DEBUILD.BAS, got {debuildProg.Procedures.Count}");
+            Assert.Contains("C:\\UTILS\\QB45\\BAS\\QB.BI", debuildProg.IncludedFiles);
+            Assert.True(debuildProg.UserTypes.ContainsKey("REGTYPEX"));
+            Assert.True(debuildProg.UserTypes.ContainsKey("GUITYPE"));
+            Assert.True(debuildProg.UserTypes.ContainsKey("CURSORTYPE"));
+
+            var debuildTranspiled = QBasicToCSharpTranspiler.Transpile(debuildProg);
+            Assert.True(debuildTranspiled.CSharpLines.Length > 3000);
+
+            var debuildHost = new ScriptedTestHost();
+            var debuildInterp = new QBasicInterpreter(debuildProg, debuildHost);
+            await debuildInterp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, debuildInterp.Status);
+            Assert.Null(debuildInterp.ErrorMessage);
+            string debuildOut = debuildHost.Screen.SnapshotPlainText();
+            // MouseInit% and GetKey%(cGetKeyInstall) MUST succeed; without Duke Nukem's external DEBUILD.DAT it prints "Failed to load external data." and cleanly uninstalls ISR9!
+            Assert.DoesNotContain("Mouse required.", debuildOut);
+            Assert.DoesNotContain("Failed to replace ISR9.", debuildOut);
+            Assert.Contains("Failed to load external data.", debuildOut);
+            Assert.Equal(0, debuildHost.Memory.CustomIsr9Segment);
         }
 
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)

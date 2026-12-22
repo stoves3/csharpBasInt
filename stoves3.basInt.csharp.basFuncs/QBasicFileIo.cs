@@ -167,6 +167,8 @@ namespace stoves3.basInt.csharp.basFuncs
         public bool IsEof(int handle)
         {
             var s = GetStream(handle);
+            if (s.Mode == "BINARY" || s.Mode == "RANDOM")
+                return s.Stream.Position >= s.Stream.Length;
             return s.Reader == null || s.Reader.EndOfStream;
         }
 
@@ -174,6 +176,60 @@ namespace stoves3.basInt.csharp.basFuncs
         {
             var s = GetStream(handle);
             return s.Stream.Length;
+        }
+
+        public long GetPosition(int handle)
+        {
+            var s = GetStream(handle);
+            return s.Stream.Position;
+        }
+
+        /// <summary>QBasic SEEK #handle, pos (1-based byte offset in BINARY mode).</summary>
+        public void Seek(int handle, long position1Based)
+        {
+            var s = GetStream(handle);
+            long byteOffset = Math.Max(0, position1Based - 1);
+            s.Writer?.Flush();
+            s.Stream.Position = byteOffset;
+            s.Reader?.DiscardBufferedData();
+            _vfs.UpdateHandlePosition(handle, s.Stream.Position);
+        }
+
+        public byte[] ReadBinaryBytes(int handle, int count, long? position1Based = null)
+        {
+            var s = GetStream(handle);
+            if (position1Based.HasValue)
+            {
+                Seek(handle, position1Based.Value);
+            }
+            byte[] buf = new byte[Math.Max(0, count)];
+            if (buf.Length > 0)
+            {
+                int total = 0;
+                while (total < buf.Length)
+                {
+                    int n = s.Stream.Read(buf, total, buf.Length - total);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+            _vfs.UpdateHandlePosition(handle, s.Stream.Position);
+            return buf;
+        }
+
+        public void WriteBinaryBytes(int handle, byte[] bytes, long? position1Based = null)
+        {
+            var s = GetStream(handle);
+            if (position1Based.HasValue)
+            {
+                Seek(handle, position1Based.Value);
+            }
+            if (bytes != null && bytes.Length > 0)
+            {
+                s.Stream.Write(bytes, 0, bytes.Length);
+            }
+            _vfs.UpdateHandlePosition(handle, s.Stream.Position);
+            FlushToVfs(s);
         }
 
         public void Close(int? handle = null)

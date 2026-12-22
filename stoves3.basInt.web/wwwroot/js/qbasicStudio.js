@@ -146,5 +146,30 @@ window.qbasicStudio = {
         handle.addEventListener('dblclick', function () {
             container.style.setProperty(cssVarName, (defaultPct || 50) + '%');
         });
+    },
+
+    attachCrtMouse: function (elementId, dotNetRef) {
+        const el = document.getElementById(elementId);
+        if (!el || !dotNetRef || el.dataset.qbMouseBound === '1') return;
+        el.dataset.qbMouseBound = '1';
+
+        let lastMoveTs = 0;
+        const sendMouse = function (e, force) {
+            const now = performance.now();
+            if (!force && now - lastMoveTs < 32) return;
+            lastMoveTs = now;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+            // DOM e.buttons bit0=LMB, bit1=RMB, bit2=MMB matches MS-DOS INT 33h AX=3 BX directly!
+            const mask = (e.buttons || 0) & 7;
+            try { dotNetRef.invokeMethodAsync('OnCrtMouse', nx, ny, mask); } catch (_) { }
+        };
+
+        el.addEventListener('mousemove', function (e) { sendMouse(e, false); });
+        el.addEventListener('mousedown', function (e) { sendMouse(e, true); });
+        el.addEventListener('mouseup', function (e) { sendMouse(e, true); });
+        el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     }
 };

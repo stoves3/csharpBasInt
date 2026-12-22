@@ -1,4 +1,5 @@
 @inject IJSRuntime JS
+@implements IDisposable
 
 <section class="crt-stage" aria-label="QBasic Program Display">
     <div class="crt-bezel @GetMonitorClass()">
@@ -143,12 +144,15 @@
     private int _lastRenderedScreenMode = -1;
     private MonitorProfileId _lastMonitorProfile;
     private bool _wasWaitingForLineInput;
+    private DotNetObjectReference<CrtViewer> _dotNetRef;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
+            _dotNetRef = DotNetObjectReference.Create(this);
             try { await JS.InvokeVoidAsync("qbasicStudio.attachCrtKeyGuard", "qbasic-crt-screen"); } catch { }
+            try { await JS.InvokeVoidAsync("qbasicStudio.attachCrtMouse", "qbasic-crt-screen", _dotNetRef); } catch { }
         }
 
         bool waiting = Session.IsWaitingForLineInput;
@@ -191,6 +195,17 @@
             _lastRenderedPixelVersion = -1;
             _lastRenderedScreenMode = Session.Screen.ScreenModeNumber;
         }
+    }
+
+    [JSInvokable]
+    public void OnCrtMouse(double normX, double normY, int buttonsMask)
+    {
+        Session.UpdateMouseState(normX, normY, buttonsMask);
+    }
+
+    public void Dispose()
+    {
+        _dotNetRef?.Dispose();
     }
 
     private string GetMonitorClass() => Session.Config.MonitorProfileId switch
@@ -251,6 +266,7 @@
     private void HandleKeyDown(KeyboardEventArgs e)
     {
         Session.UpdateKeyModifiers(e.ShiftKey, e.CtrlKey, e.AltKey);
+        Session.SetKeyScanState(e.Key, isDown: true);
 
         if (e.CtrlKey || e.MetaKey)
         {
@@ -270,6 +286,7 @@
     private void HandleKeyUp(KeyboardEventArgs e)
     {
         Session.UpdateKeyModifiers(e.ShiftKey, e.CtrlKey, e.AltKey);
+        Session.SetKeyScanState(e.Key, isDown: false);
     }
 
     private async Task SendQuickKey(string key)

@@ -324,8 +324,35 @@ namespace stoves3.basInt.csharp.conversion
                     EmitLine($"WIDTH({(w.Columns != null ? EmitExpr(w.Columns) : "80")}, {(w.Rows != null ? EmitExpr(w.Rows) : "25")});", line);
                     break;
 
+                case MidAssignStmt midA:
+                {
+                    string tName = SanitizeVar(midA.Target.VariableName);
+                    string lenArg = midA.LengthExpr != null ? EmitExpr(midA.LengthExpr) : "null";
+                    EmitLine($"{tName} = MID_ASSIGN({tName}, {EmitExpr(midA.StartExpr)}, {lenArg}, {EmitExpr(midA.ValueExpr)});", line);
+                    break;
+                }
+
                 case ViewPrintStmt vp:
                     EmitLine($"VIEW_PRINT({(vp.TopRow != null ? EmitExpr(vp.TopRow) : "1")}, {(vp.BottomRow != null ? EmitExpr(vp.BottomRow) : "25")});", line);
+                    break;
+
+                case ViewGraphicsStmt vg:
+                    if (vg.IsReset)
+                        EmitLine("VIEW_SCREEN_RESET();", line);
+                    else
+                        EmitLine($"VIEW_SCREEN({EmitExpr(vg.X1)}, {EmitExpr(vg.Y1)}, {EmitExpr(vg.X2)}, {EmitExpr(vg.Y2)}, {(vg.IsScreenCoords ? "true" : "false")});", line);
+                    break;
+
+                case SeekStmt sk:
+                    EmitLine($"SEEK({EmitExpr(sk.FileHandle)}, {EmitExpr(sk.PositionExpr)});", line);
+                    break;
+
+                case GetFileStmt gf:
+                    EmitLine($"GET_FILE({EmitExpr(gf.FileHandle)}, {(gf.RecordPosition != null ? EmitExpr(gf.RecordPosition) : "null")}, ref {(gf.Target != null ? SanitizeVar(gf.Target.VariableName) : "_tmp")});", line);
+                    break;
+
+                case PutFileStmt pf:
+                    EmitLine($"PUT_FILE({EmitExpr(pf.FileHandle)}, {(pf.RecordPosition != null ? EmitExpr(pf.RecordPosition) : "null")}, {(pf.Target != null ? SanitizeVar(pf.Target.VariableName) : "0")});", line);
                     break;
 
                 case PrintStmt p:
