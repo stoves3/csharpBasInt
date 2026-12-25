@@ -141,9 +141,25 @@ namespace stoves3.basInt.csharp.basFuncs
                     return QBasicValue.FromString(new string(ch, count));
                 }
                 case "HEX$":
-                    return QBasicValue.FromString(GetLong(args, 0).ToString("X", CultureInfo.InvariantCulture));
+                {
+                    if (args.Count == 0) return QBasicValue.FromString("0");
+                    long v = GetLong(args, 0);
+                    bool isShort = args[0].DataType == QBasicDataType.Integer || (v < 0 && v >= short.MinValue);
+                    string hex = isShort
+                        ? unchecked((ushort)v).ToString("X", CultureInfo.InvariantCulture)
+                        : unchecked((uint)v).ToString("X", CultureInfo.InvariantCulture);
+                    return QBasicValue.FromString(hex);
+                }
                 case "OCT$":
-                    return QBasicValue.FromString(Convert.ToString(GetLong(args, 0), 8));
+                {
+                    if (args.Count == 0) return QBasicValue.FromString("0");
+                    long v = GetLong(args, 0);
+                    bool isShort = args[0].DataType == QBasicDataType.Integer || (v < 0 && v >= short.MinValue);
+                    string oct = isShort
+                        ? Convert.ToString(unchecked((ushort)v), 8)
+                        : Convert.ToString(unchecked((uint)v), 8);
+                    return QBasicValue.FromString(oct);
+                }
                 case "SPC":
                     return QBasicValue.FromString(new string(' ', Math.Clamp(GetInt(args, 0), 0, 255)));
 
@@ -219,7 +235,12 @@ namespace stoves3.basInt.csharp.basFuncs
                     return QBasicValue.FromString(string.Empty);
                 }
                 case "ENVIRON$":
-                    return QBasicValue.FromString(Environment.GetEnvironmentVariable(GetStr(args, 0)) ?? string.Empty);
+                {
+                    string key = GetStr(args, 0);
+                    if (key.Equals("BLASTER", StringComparison.OrdinalIgnoreCase))
+                        return QBasicValue.FromString("A220 I5 D1 H5 P330 T6");
+                    return QBasicValue.FromString(Environment.GetEnvironmentVariable(key) ?? string.Empty);
+                }
 
                 case "COMMAND$":
                     return QBasicValue.FromString(string.Empty);

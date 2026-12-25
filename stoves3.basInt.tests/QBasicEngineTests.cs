@@ -1442,6 +1442,76 @@ END
         }
 
         [Fact]
+        public async Task SetupBas_DetectsSoundBlaster16_Opl_Dma_Mpu401_Ems_And_SbMidi()
+        {
+            // Verify direct OPL2/OPL3, MPU-401, DSP v4.05, and BLASTER env var emulation
+            var audio = new VirtualAudioHardware();
+            audio.Reset();
+
+            // AdLib / OPL2 timer-1 detection sequence (same as SETUP.BAS DetectCard)
+            audio.OutPort(0x388, 0x04); audio.OutPort(0x389, 0x60);
+            audio.OutPort(0x388, 0x04); audio.OutPort(0x389, 0x80);
+            Assert.Equal(0x00, audio.InPort(0x388).Value & 0xE0);
+            audio.OutPort(0x388, 0x02); audio.OutPort(0x389, 0xFF);
+            audio.OutPort(0x388, 0x04); audio.OutPort(0x389, 0x21);
+            byte status = 0;
+            for (int i = 0; i < 10; i++) status = audio.InPort(0x388).Value;
+            Assert.Equal(0xC0, status & 0xE0);
+            audio.OutPort(0x388, 0x04); audio.OutPort(0x389, 0x60);
+            audio.OutPort(0x388, 0x04); audio.OutPort(0x389, 0x80);
+            Assert.Equal(0x00, audio.InPort(0x388).Value & 0xE0);
+
+            // MPU-401 UART mode ACK
+            audio.OutPort(0x331, 0xFF);
+            Assert.Equal(0x00, audio.InPort(0x331).Value & 0x80);
+            Assert.Equal(0xFE, audio.InPort(0x330).Value);
+            audio.OutPort(0x331, 0x3F);
+            Assert.Equal(0xFE, audio.InPort(0x330).Value);
+            Assert.True(audio.MpuUartMode);
+
+            // SB16 DSP version 4.05
+            audio.OutPort(0x226, 1); audio.OutPort(0x226, 0);
+            Assert.Equal(0xAA, audio.InPort(0x22A).Value);
+            audio.OutPort(0x22C, 0xE1);
+            Assert.Equal(4, audio.InPort(0x22A).Value);
+            Assert.Equal(5, audio.InPort(0x22A).Value);
+
+            // ENVIRON$("BLASTER")
+            var lib = new QBasicLibrary();
+            var blaster = lib.InvokeFunction("ENVIRON$", new[] { QBasicValue.FromString("BLASTER") }, new ScriptedTestHost(), new QBasicFileManager(new VirtualFileSystem()));
+            Assert.Contains("A220", blaster.AsString());
+            Assert.Contains("D1", blaster.AsString());
+            Assert.Contains("P330", blaster.AsString());
+
+            // End-to-end SETUP.BAS hardware detection check
+            string setupPath = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2/SETUP.BAS";
+            if (!File.Exists(setupPath)) return;
+
+            var host = new ScriptedTestHost();
+            string src = Cp437.DecodeBasBytes(File.ReadAllBytes(setupPath));
+            var prog = QBasicParser.Parse(src, "SETUP.BAS", new VfsBasSourceResolver(host.FileSystem));
+            var interp = new QBasicInterpreter(prog, host);
+
+            using var cts = new CancellationTokenSource();
+            var runTask = interp.RunAsync(cts.Token);
+
+            // Wait for SETUP.BAS Init to complete hardware probing and draw menu
+            bool ready = await WaitForScreenTextAsync(host.Screen, "Sound menu", TimeSpan.FromSeconds(6));
+            string screen = host.Screen.SnapshotPlainText();
+            cts.Cancel();
+            try { await runTask; } catch { }
+
+            Assert.True(screen.Contains("A sound card is available"), $"Screen:\n{screen}");
+            Assert.True(ready, $"Expected SETUP.BAS main menu (past EMS & SBMIDI checks). Status={interp.Status} Err={interp.ErrorMessage}\nScreen:\n{screen}");
+            Assert.Contains("Sound card base address: 220h", screen);
+            Assert.Contains("DMA channel: 1", screen);
+            Assert.True(screen.Contains("EMS page frame located at D000h"), $"Actual screen:\n{screen}");
+            Assert.Contains("Joystick not detected", screen);
+            Assert.DoesNotContain("Sound card not available", screen);
+            Assert.DoesNotContain("Unable to detect the SBMIDI driver", screen);
+        }
+
+        [Fact]
         public async Task DeBuildBas_AndQuickBasicFeatures_Isr9_DosFind_Pit_BinaryIo_MidAssign_ViewScreen_Work()
         {
             // Part A: Test all DEBUILD.BAS subsystems in concert (SETMEM, INT 21h 48h/49h/25h/35h/19h/47h/1Ah/4Eh/4Fh,

@@ -277,9 +277,10 @@ namespace stoves3.basInt.csharp.core
             SetInterruptVectorLocked(0x67, VirtualEms.DeviceSegment, 0x0000);
             byte[] sig = Encoding.ASCII.GetBytes("EMMXXXX0");
             for (int i = 0; i < sig.Length; i++) _ram[VirtualEms.DeviceSegment * 16 + 0x0A + i] = sig[i];
-            // INT 80h -> resident SBMIDI MIDI driver
-            SetInterruptVectorLocked(0x80, SbMidiDriverImage.Segment, 0x0000);
-            for (int i = 0; i < SbMidiDriverImage.Bytes.Length; i++) _ram[SbMidiDriverImage.Segment * 16 + i] = SbMidiDriverImage.Bytes[i];
+            // INT 80h -> resident SBMIDI MIDI driver (non-zero offset so SETUP.BAS check segment<>0 AND offset<>0 passes)
+            SetInterruptVectorLocked(0x80, SbMidiDriverImage.Segment, SbMidiDriverImage.Offset);
+            int sbBase = SbMidiDriverImage.Segment * 16 + SbMidiDriverImage.Offset;
+            for (int i = 0; i < SbMidiDriverImage.Bytes.Length; i++) _ram[sbBase + i] = SbMidiDriverImage.Bytes[i];
         }
 
         /// <summary>Physical-address read without host hooks (EMS frame + RAM) - used by DMA.</summary>
@@ -712,6 +713,12 @@ namespace stoves3.basInt.csharp.core
                 {
                     _vgaStatusToggle ^= 0x09;
                     return _vgaStatusToggle;
+                }
+
+                if (port == 0x201)
+                {
+                    // IBM PC Game Port with no joystick connected (buttons active-low = 1, axis bits stay 1 -> timeout)
+                    return 0xFF;
                 }
 
                 return 0;

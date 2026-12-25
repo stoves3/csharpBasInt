@@ -7,6 +7,7 @@ namespace stoves3.basInt.csharp.core
     public static class SbMidiDriverImage
     {
         public const int Segment = 0xC900;
+        public const int Offset = 0x0010;
         public static readonly byte[] Bytes = new byte[]
         {
             0x9C, 0x1E, 0x06, 0x50, 0x53, 0x51, 0x52, 0x57, 0x56, 0x55, 0x8B, 0xEC, 0x50, 0xB8, 0x0E, 0x10,

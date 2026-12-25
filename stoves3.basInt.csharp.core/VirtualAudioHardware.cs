@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace stoves3.basInt.csharp.core
 {
@@ -15,8 +16,12 @@ namespace stoves3.basInt.csharp.core
     }
 
     /// <summary>
-    /// Emulated Sound Blaster 2.0-style DSP (reset/read/write/command ports, DMA single-cycle 8-bit playback),
-    /// the 8237 DMA controller subset used for it, and the state of the resident SBMIDI driver (INT 80h).
+    /// Emulated late-1990s MIDI-capable Sound Blaster 16-compatible audio subsystem:
+    /// - DSP (reset/read/write/command ports at 2x4h-2xEh, DSP version 4.05, 8-bit single-cycle DMA PCM)
+    /// - OPL2/OPL3 FM Synthesizer (ports 388h-38Bh and Sound Blaster mirrors 2x0h-2x3h / 2x8h-2x9h) with Timer 1/2 detection
+    /// - MPU-401 MIDI UART interface (ports 330h-331h)
+    /// - 8237 DMA controller subset (channels 0..3, page ports 87h/83h/81h/82h)
+    /// - Resident SBMIDI driver state (INT 80h)
     /// </summary>
     public sealed class VirtualAudioHardware
     {
@@ -24,15 +29,31 @@ namespace stoves3.basInt.csharp.core
         public Func<int, byte> ReadPhysical = p => 0;
         public IAudioSink Sink;
 
-        // ---- DSP ----
+        // ---- DSP (Sound Blaster 16) ----
         private readonly Queue<byte> _dspOut = new();
         private int _pendingCommand = -1, _paramsLeft;
         private readonly List<int> _params = new();
-        private int _timeConstant = 131; // 11 kHz-ish default
+        private int _timeConstant = 131; // ~11 kHz default
         public bool SpeakerOn { get; private set; }
         private int _lastResetWrite;
         private readonly byte[] _mixer = new byte[256];
         private int _mixerIndex;
+
+        // ---- OPL2/OPL3 FM Synthesizer (AdLib 388h-38Bh / SB 2x0h-2x3h, 2x8h-2x9h) ----
+        private readonly byte[] _oplRegs = new byte[256];
+        private readonly byte[] _oplRegsHigh = new byte[256];
+        private int _oplIndex;
+        private bool _oplSelectHigh;
+        private byte _oplStatus;
+        private int _oplT1Preset, _oplT2Preset;
+        private bool _oplT1Mask, _oplT2Mask;
+        private bool _oplT1Running, _oplT2Running;
+        private long _oplT1StartTicks, _oplT2StartTicks;
+        private int _oplT1Reads, _oplT2Reads;
+
+        // ---- MPU-401 MIDI UART (330h data / 331h status & command) ----
+        private readonly Queue<byte> _mpuIn = new();
+        public bool MpuUartMode { get; private set; }
 
         // ---- 8237 DMA (channels 0..3) ----
         private readonly int[] _dmaAddr = new int[4], _dmaCount = new int[4], _dmaPage = new int[4], _dmaMode = new int[4];
@@ -58,6 +79,10 @@ namespace stoves3.basInt.csharp.core
         public MidiSequence LastMidi { get; private set; }
 
         public static bool IsDspPort(int port) => port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x4 or 0x5 or 0x6 or 0xA or 0xC or 0xE);
+        public static bool IsOplPort(int port) =>
+            (port >= 0x388 && port <= 0x38B) ||
+            (port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x0 or 0x1 or 0x2 or 0x3 or 0x8 or 0x9));
+        public static bool IsMpuPort(int port) => port == 0x330 || port == 0x331;
         public static bool IsDmaPort(int port) => (port >= 0 && port <= 0x0F) || port == 0x81 || port == 0x82 || port == 0x83 || port == 0x87;
 
         public void Reset()
@@ -65,7 +90,18 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 _dspOut.Clear(); _pendingCommand = -1; _paramsLeft = 0; _params.Clear();
+                Array.Clear(_oplRegs, 0, _oplRegs.Length);
+                Array.Clear(_oplRegsHigh, 0, _oplRegsHigh.Length);
+                _oplIndex = 0; _oplSelectHigh = false; _oplStatus = 0;
+                _oplT1Preset = _oplT2Preset = 0;
+                _oplT1Mask = _oplT2Mask = false;
+                _oplT1Running = _oplT2Running = false;
+                _oplT1Reads = _oplT2Reads = 0;
+                _mpuIn.Clear(); MpuUartMode = false;
                 _playTotal = 0; _dmaFlipFlop = false; _countReadHigh = false; MidiPlaying = false; MidiSongSegment = MidiSongOffset = 0;
+                _mixer[0x22] = 0xCC; // Default SB master volume
+                _mixer[0x04] = 0xCC; // Default SB voice volume
+                _mixer[0x26] = 0xCC; // Default SB FM/MIDI volume
             }
         }
 
@@ -73,6 +109,29 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
+                if (IsOplPort(port))
+                {
+                    WriteOpl(port, v);
+                    return true;
+                }
+                if (IsMpuPort(port))
+                {
+                    if (port == 0x331)
+                    {
+                        if (v == 0xFF) // Reset MPU-401
+                        {
+                            MpuUartMode = false;
+                            _mpuIn.Clear();
+                            _mpuIn.Enqueue(0xFE); // ACK
+                        }
+                        else if (v == 0x3F) // Enter UART mode
+                        {
+                            MpuUartMode = true;
+                            _mpuIn.Enqueue(0xFE); // ACK
+                        }
+                    }
+                    return true;
+                }
                 if (IsDspPort(port))
                 {
                     switch (port & 0xF)
@@ -108,6 +167,99 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        private void WriteOpl(int port, byte v)
+        {
+            bool isAddrPort = port == 0x388 || port == 0x38A ||
+                              (port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x0 or 0x2 or 0x8));
+            if (isAddrPort)
+            {
+                _oplIndex = v;
+                _oplSelectHigh = port == 0x38A || (port >= 0x210 && port <= 0x28F && (port & 0xF) == 0x2);
+                return;
+            }
+
+            if (_oplSelectHigh)
+            {
+                _oplRegsHigh[_oplIndex & 0xFF] = v;
+                return;
+            }
+
+            _oplRegs[_oplIndex & 0xFF] = v;
+            switch (_oplIndex)
+            {
+                case 0x02:
+                    _oplT1Preset = v;
+                    break;
+                case 0x03:
+                    _oplT2Preset = v;
+                    break;
+                case 0x04:
+                    if ((v & 0x80) != 0)
+                    {
+                        // Reset Timer 1/2 overflow & IRQ status flags
+                        _oplStatus = 0;
+                        _oplT1Running = false;
+                        _oplT2Running = false;
+                        _oplT1Reads = 0;
+                        _oplT2Reads = 0;
+                    }
+                    else
+                    {
+                        _oplT1Mask = (v & 0x40) != 0;
+                        _oplT2Mask = (v & 0x20) != 0;
+                        if ((v & 0x01) != 0 && !_oplT1Mask)
+                        {
+                            _oplT1Running = true;
+                            _oplT1StartTicks = Stopwatch.GetTimestamp();
+                            _oplT1Reads = 0;
+                        }
+                        else if ((v & 0x01) == 0)
+                        {
+                            _oplT1Running = false;
+                        }
+                        if ((v & 0x02) != 0 && !_oplT2Mask)
+                        {
+                            _oplT2Running = true;
+                            _oplT2StartTicks = Stopwatch.GetTimestamp();
+                            _oplT2Reads = 0;
+                        }
+                        else if ((v & 0x02) == 0)
+                        {
+                            _oplT2Running = false;
+                        }
+                    }
+                    break;
+            }
+        }
+
+        private byte ReadOplStatus()
+        {
+            long now = Stopwatch.GetTimestamp();
+            double ticksToMs = 1000.0 / Stopwatch.Frequency;
+
+            if (_oplT1Running && !_oplT1Mask)
+            {
+                _oplT1Reads++;
+                double targetMs = Math.Max(0.08, (256 - _oplT1Preset) * 0.08);
+                if (_oplT1Reads >= 4 || (now - _oplT1StartTicks) * ticksToMs >= targetMs)
+                {
+                    _oplStatus |= 0xC0; // IRQ (bit 7) + Timer 1 overflow (bit 6)
+                }
+            }
+
+            if (_oplT2Running && !_oplT2Mask)
+            {
+                _oplT2Reads++;
+                double targetMs = Math.Max(0.32, (256 - _oplT2Preset) * 0.32);
+                if (_oplT2Reads >= 4 || (now - _oplT2StartTicks) * ticksToMs >= targetMs)
+                {
+                    _oplStatus |= 0xA0; // IRQ (bit 7) + Timer 2 overflow (bit 5)
+                }
+            }
+
+            return _oplStatus;
+        }
+
         private void SetWord(ref int target, byte v)
         {
             if (!_dmaFlipFlop) target = (target & 0xFF00) | v; else target = (target & 0x00FF) | (v << 8);
@@ -137,7 +289,7 @@ namespace stoves3.basInt.csharp.core
                 case 0xD1: SpeakerOn = true; break;
                 case 0xD3: SpeakerOn = false; break;
                 case 0xD0: case 0xD4: case 0xDA: case 0xD5: case 0xD6: StopPcmLocked(); break;
-                case 0xE1: _dspOut.Enqueue(2); _dspOut.Enqueue(1); break; // DSP version 2.01
+                case 0xE1: _dspOut.Enqueue(4); _dspOut.Enqueue(5); break; // Sound Blaster 16 DSP version 4.05
                 case 0xE0: _dspOut.Enqueue((byte)~_params[0]); break;
                 case 0x14: case 0x24: StartDma(((_params[1] << 8) | _params[0]) + 1); break;
                 case 0x80: break; // silence
@@ -166,6 +318,18 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
+                if (IsOplPort(port))
+                {
+                    bool isStatusPort = port == 0x388 || port == 0x38A ||
+                                        (port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x0 or 0x2 or 0x8));
+                    return (true, isStatusPort ? ReadOplStatus() : (byte)0xFF);
+                }
+                if (IsMpuPort(port))
+                {
+                    if (port == 0x331)
+                        return (true, (byte)(_mpuIn.Count > 0 ? 0x00 : 0x80)); // bit 7 = 0 when data ready, bit 6 = 0 ready to write
+                    return (true, _mpuIn.Count > 0 ? _mpuIn.Dequeue() : (byte)0xFF);
+                }
                 if (IsDspPort(port))
                 {
                     switch (port & 0xF)

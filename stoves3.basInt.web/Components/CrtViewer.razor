@@ -1,7 +1,7 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
-<section class="crt-stage" aria-label="QBasic Program Display">
+<section class="crt-stage crt-stage-scale-@_crtScale" aria-label="QBasic Program Display">
     <div class="crt-bezel @GetMonitorClass()">
         <div class="crt-bezel-header">
             <div class="bezel-brand">
@@ -25,9 +25,9 @@
                     <span class="speaker-pill" title="Last PC Speaker tone">SPK @(Session.Speaker.LastTone.FrequencyHz.ToString("F0"))Hz</span>
                 }
                 <div class="crt-scale-group" role="group" aria-label="CRT Display Scale">
-                    <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => _crtScale = 1" title="1x compact CRT scale (320×240)">1x</button>
-                    <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => _crtScale = 2" title="2x standard CRT scale (580×435)">2x</button>
-                    <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => _crtScale = 3" title="3x large CRT scale (840×630)">3x</button>
+                    <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => _crtScale = 1" title="1x compact CRT scale">1x</button>
+                    <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => _crtScale = 2" title="2x standard CRT scale">2x</button>
+                    <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => _crtScale = 3" title="3x large CRT scale (fits available view)">3x</button>
                 </div>
             </div>
         </div>
@@ -89,16 +89,6 @@
                     </div>
                 }
             </div>
-            <input id="crt-mobile-kbd-input"
-                   type="text"
-                   class="crt-mobile-kbd-input"
-                   autocomplete="off"
-                   autocorrect="off"
-                   autocapitalize="off"
-                   spellcheck="false"
-                   aria-label="Mobile keyboard input for CRT"
-                   @oninput="HandleMobileSoftInputAsync"
-                   @onkeydown="HandleMobileSoftKeyDown" />
         </div>
 
         <div class="crt-controls-bar">
@@ -110,6 +100,11 @@
                         <input id="crt-line-input"
                                type="text"
                                class="line-input-field"
+                               enterkeyhint="send"
+                               autocomplete="off"
+                               autocorrect="off"
+                               autocapitalize="off"
+                               spellcheck="false"
                                placeholder="Type response (or press Enter for default)..."
                                @bind="_lineInputBox"
                                @bind:event="oninput" />
@@ -141,11 +136,6 @@
                                         @onclick="() => SendQuickKey(qk.KeyValue)">@qk.Label</button>
                             }
                         }
-                        <button type="button"
-                                id="btn-mobile-kbd"
-                                class="qkey-btn qkey-wide mobile-kbd-btn"
-                                title="Open mobile soft keyboard to type directly into the CRT"
-                                @onclick="FocusMobileKeyboardAsync">⌨ Keys</button>
                     </div>
                 }
             </div>
@@ -313,35 +303,6 @@
         await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
         Session.SendKey(key);
         await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
-    }
-
-    private async Task FocusMobileKeyboardAsync()
-    {
-        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
-        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "crt-mobile-kbd-input");
-    }
-
-    private async Task HandleMobileSoftInputAsync(ChangeEventArgs e)
-    {
-        string text = e.Value?.ToString();
-        if (!string.IsNullOrEmpty(text))
-        {
-            await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
-            foreach (char ch in text)
-            {
-                Session.SendKey(ch.ToString());
-            }
-        }
-        try { await JS.InvokeVoidAsync("qbasicStudio.clearInputValue", "crt-mobile-kbd-input"); } catch { }
-    }
-
-    private void HandleMobileSoftKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key is "Enter" or "Return" or "Backspace" or "Escape" or "Esc" or "Tab"
-            or "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight")
-        {
-            Session.SendKey(e.Key);
-        }
     }
 
     private async Task SubmitQuickInput()

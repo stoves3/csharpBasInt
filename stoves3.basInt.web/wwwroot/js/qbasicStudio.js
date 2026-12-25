@@ -221,11 +221,6 @@ window.qbasicStudio = {
         if (el) el.focus({ preventScroll: true });
     },
 
-    clearInputValue: function (elementId) {
-        const el = document.getElementById(elementId);
-        if (el) el.value = '';
-    },
-
     scrollLineIntoView: function (elementId) {
         const el = document.getElementById(elementId);
         if (el) {
@@ -263,8 +258,20 @@ window.qbasicStudio = {
             if (!dragging) return;
             const rect = container.getBoundingClientRect();
             if (rect.width <= 0) return;
+
+            let lo = minPct || 25;
+            let hi = maxPct || 75;
+            // Ensure the main workspace left column never collapses narrower than a legible CRT screen
+            if (containerId === 'workspace-main') {
+                const minLeftPx = Math.min(rect.width * 0.65, 380);
+                const minRightPx = Math.min(rect.width * 0.45, 300);
+                lo = Math.max(lo, (minLeftPx / rect.width) * 100);
+                hi = Math.min(hi, ((rect.width - minRightPx - 8) / rect.width) * 100);
+                if (hi < lo) { lo = 50; hi = 50; }
+            }
+
             const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
-            const clamped = Math.max(minPct || 25, Math.min(maxPct || 75, rawPct));
+            const clamped = Math.max(lo, Math.min(hi, rawPct));
             container.style.setProperty(cssVarName, clamped.toFixed(2) + '%');
         });
 
@@ -291,65 +298,54 @@ window.qbasicStudio = {
         el.dataset.qbMouseBound = '1';
 
         let lastMoveTs = 0;
+        let activeTouchPointerId = null;
+
         const sendCoords = function (clientX, clientY, mask, force) {
             const now = performance.now();
-            if (!force && now - lastMoveTs < 32) return;
+            if (!force && now - lastMoveTs < 24) return;
             lastMoveTs = now;
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
             const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
             const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+            // bit0=LMB, bit1=RMB, bit2=MMB matches MS-DOS INT 33h AX=3 BX directly
             try { dotNetRef.invokeMethodAsync('OnCrtMouse', nx, ny, mask); } catch (_) { }
         };
 
-        const sendMouse = function (e, force) {
-            // DOM e.buttons bit0=LMB, bit1=RMB, bit2=MMB matches MS-DOS INT 33h AX=3 BX directly!
-            sendCoords(e.clientX, e.clientY, (e.buttons || 0) & 7, force);
-        };
-
-        el.addEventListener('mousemove', function (e) { sendMouse(e, false); });
-        el.addEventListener('mousedown', function (e) { sendMouse(e, true); });
-        el.addEventListener('mouseup', function (e) { sendMouse(e, true); });
-        el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-
-        // Mobile & touch screen CRT support (maps touch/drag -> INT 33h mouse and text-mode tap -> soft keyboard)
-        let touchStartX = 0, touchStartY = 0, lastTouchX = 0, lastTouchY = 0, maxTouchMove = 0;
-        const isMobileTouchView = () =>
-            window.innerWidth <= 900 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-
-        el.addEventListener('touchstart', function (e) {
-            if (!e.touches || e.touches.length === 0) return;
-            const t = e.touches[0];
-            touchStartX = lastTouchX = t.clientX;
-            touchStartY = lastTouchY = t.clientY;
-            maxTouchMove = 0;
-            this.ensureAudio && this.ensureAudio();
+        el.addEventListener('pointerdown', function (e) {
             window.qbasicStudio.ensureAudio();
-            sendCoords(t.clientX, t.clientY, 1, true);
-        }, { passive: true });
-
-        el.addEventListener('touchmove', function (e) {
-            if (!e.touches || e.touches.length === 0) return;
-            const t = e.touches[0];
-            lastTouchX = t.clientX;
-            lastTouchY = t.clientY;
-            const dist = Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY);
-            if (dist > maxTouchMove) maxTouchMove = dist;
-            if (el.classList.contains('is-graphics-mode')) {
-                e.preventDefault();
+            if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+                activeTouchPointerId = e.pointerId;
+                try { el.setPointerCapture(e.pointerId); } catch (_) { }
+                // Touch acts as left-button press at exact coordinates (INT 33h mouse parity)
+                sendCoords(e.clientX, e.clientY, 1, true);
+            } else {
+                sendCoords(e.clientX, e.clientY, (e.buttons || 0) & 7, true);
             }
-            sendCoords(t.clientX, t.clientY, 1, false);
-        }, { passive: false });
+        });
 
-        const endTouch = function (e) {
-            sendCoords(lastTouchX, lastTouchY, 0, true);
-            if (maxTouchMove < 10 && isMobileTouchView() && !el.classList.contains('is-graphics-mode')) {
-                const kbd = document.getElementById('crt-mobile-kbd-input');
-                if (kbd) kbd.focus({ preventScroll: true });
+        el.addEventListener('pointermove', function (e) {
+            if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+                if (activeTouchPointerId !== e.pointerId) return;
+                sendCoords(e.clientX, e.clientY, 1, false);
+            } else {
+                sendCoords(e.clientX, e.clientY, (e.buttons || 0) & 7, false);
+            }
+        });
+
+        const endPointer = function (e) {
+            if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+                if (activeTouchPointerId !== e.pointerId) return;
+                activeTouchPointerId = null;
+                try { el.releasePointerCapture(e.pointerId); } catch (_) { }
+                sendCoords(e.clientX, e.clientY, 0, true);
+            } else {
+                sendCoords(e.clientX, e.clientY, (e.buttons || 0) & 7, true);
             }
         };
 
-        el.addEventListener('touchend', endTouch, { passive: true });
-        el.addEventListener('touchcancel', endTouch, { passive: true });
+        el.addEventListener('pointerup', endPointer);
+        el.addEventListener('pointercancel', endPointer);
+        el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     }
 };
