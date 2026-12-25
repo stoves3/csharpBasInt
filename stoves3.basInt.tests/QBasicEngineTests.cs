@@ -1393,6 +1393,77 @@ END
         }
 
         [Fact]
+        public async Task Wetspot2_PaletteFadeAndLogoColors_MatchSourcePalette()
+        {
+            string dir = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2";
+            if (!Directory.Exists(dir)) return;
+
+            var host = new ScriptedTestHost();
+            foreach (var f in Directory.GetFiles(dir))
+            {
+                string name = Path.GetFileName(f).ToUpperInvariant();
+                if (name.EndsWith(".BIN"))
+                    host.FileSystem.WriteFile($"C:\\QBASIC\\{name}", File.ReadAllBytes(f), "Data");
+                else
+                    host.FileSystem.WriteTextFile($"C:\\QBASIC\\{name}", Cp437.DecodeBasBytes(File.ReadAllBytes(f)), "Program");
+            }
+
+            string driver = """
+'$INCLUDE: 'WETSPOT2.BI'
+DIM SHARED AsmCode(16) AS STRING, EnemyPal(2) AS STRING * 240
+DIM SHARED kbcontrol(128) AS INTEGER, kbmatrix(128) AS INTEGER
+DIM SHARED SoundLen(18) AS LONG
+DIM SHARED EMShdl AS INTEGER, EMSseg AS INTEGER
+DIM SHARED BasePort%, Channel%, Volume, soundon, musicon, SBMIDIok
+DIM SHARED Game AS GameType
+SCREEN 13
+FOR i = 0 TO 63
+  MID$(pal, (i * 3) + 1, 1) = CHR$(0)
+  MID$(pal, (i * 3) + 2, 1) = CHR$(i)
+  MID$(pal, (i * 3) + 3, 1) = CHR$(0)
+  MID$(pal, (i * 3) + 193, 1) = CHR$(i)
+  MID$(pal, (i * 3) + 194, 1) = CHR$(63)
+  MID$(pal, (i * 3) + 195, 1) = CHR$(i)
+NEXT i
+MID$(pal, 385, 384) = STRING$(384, 0)
+Fade 0
+Fade 1
+PalGet 10, rr, gg, bb
+PRINT "LOGO10="; rr; gg; bb
+PalGet 84, rr, gg, bb
+PRINT "LOGO84="; rr; gg; bb
+OPEN "RESOURCE.BIN" FOR BINARY AS #2
+GET #2, 4034, pal
+CLOSE #2
+Fade 0
+Fade 1
+PalGet 1, rr, gg, bb
+PRINT "TITLE1="; rr; gg; bb
+PalGet 255, rr, gg, bb
+PRINT "TITLE255="; rr; gg; bb
+END
+""";
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\PALDIAG.BAS", driver, "Program");
+            var prog = QBasicParser.Parse(driver, "PALDIAG.BAS", new VfsBasSourceResolver(host.FileSystem));
+            var interp = new QBasicInterpreter(prog, host);
+            await Task.Run(() => interp.RunAsync(CancellationToken.None));
+
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.NotEqual(ExecutionStatus.Error, interp.Status);
+            // Logo green ramp (index 10 -> 0, 10, 0) and green-to-white ramp (index 84 -> 20, 63, 20)
+            Assert.True(screen.Contains("LOGO10= 0  10  0"), $"Screen:\n{screen}");
+            Assert.True(screen.Contains("LOGO84= 20  63  20"), $"Screen:\n{screen}");
+            // Title palette from RESOURCE.BIN @ 4034 (index 1 -> grey 10,10,10; index 255 -> red 63,0,0)
+            Assert.True(screen.Contains("TITLE1= 10  10  10"), $"Screen:\n{screen}");
+            Assert.True(screen.Contains("TITLE255= 63  0  0"), $"Screen:\n{screen}");
+            Assert.Equal((byte)0, host.Screen.GetPaletteColor(0).R);
+            Assert.Equal((byte)40, host.Screen.GetPaletteColor(1).R);
+            Assert.Equal((byte)252, host.Screen.GetPaletteColor(255).R);
+            Assert.Equal((byte)0, host.Screen.GetPaletteColor(255).G);
+            Assert.Equal((byte)0, host.Screen.GetPaletteColor(255).B);
+        }
+
+        [Fact]
         public async Task EmsBload_WritesToEmsNotVram_And_PaletteVersionTracksSeparately()
         {
             var host = new ScriptedTestHost();

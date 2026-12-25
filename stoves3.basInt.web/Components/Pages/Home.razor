@@ -142,11 +142,22 @@
 
     <!-- Main Full-Height 2-Column Workspace: Left (CRT + Hardware Config + PC Internals) | Splitter | Right (Full-Height Code Studio) -->
     <main class="workspace-main @(_showCodePanel ? "" : "is-code-hidden") @(_showInternals ? "" : "is-internals-hidden")" id="workspace-main">
-        <div class="left-column">
+        <div class="left-column" id="left-column-host">
             <div class="crt-and-config-pane">
                 <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
                 <SystemConfigBar Session="Session" ConfigChanged="OnConfigChangedAsync" />
             </div>
+
+            @if (!_showCodePanel && _showInternals)
+            {
+                <div class="split-handle internals-split-handle"
+                     id="internals-split-handle"
+                     role="separator"
+                     aria-orientation="vertical"
+                     title="Drag to resize CRT and PC Internals panels (double-click to reset)">
+                    <span class="split-grip"></span>
+                </div>
+            }
 
             @if (_showInternals)
             {
@@ -230,6 +241,14 @@
             try
             {
                 await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "main-split-handle", "workspace-main", "--left-pane-pct", 28, 76, 52);
+            }
+            catch { }
+        }
+        else if (_showInternals)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "internals-split-handle", "left-column-host", "--crt-pane-pct", 28, 76, 52);
             }
             catch { }
         }

@@ -119,7 +119,7 @@
                 <div class="code-scroll" id="bas-code-scroll">
                     @if (Session.CurrentProgram != null)
                     {
-                        var bpSet = Session.Interpreter?.Breakpoints?.ToHashSet() ?? new HashSet<int>();
+                        var bpSet = Session.Interpreter?.Breakpoints?.Count > 0 ? Session.Interpreter.Breakpoints.ToHashSet() : EmptyIntSet;
                         for (int idx = 0; idx < displayLines.Length; idx++)
                         {
                             int lineNo = idx + 1;
@@ -231,22 +231,78 @@
     private QBasicToken _editingStringToken;
     private string _editingStringValue = string.Empty;
 
+    private static readonly HashSet<int> EmptyIntSet = new();
+    private readonly Dictionary<int, List<QBasicToken>> _tokenCache = new();
+    private bool _forceRender = true;
+    private ExecutionStatus _lastRenderedStatus = ExecutionStatus.Ready;
+    private int _lastRenderedBasLine;
+    private int _lastRenderedCsLine;
+    private string _lastRenderedFilter = string.Empty;
+    private string _lastRenderedViewMode = "bas";
+    private long _lastRenderTickMs;
+
+    protected override bool ShouldRender()
+    {
+        if (_forceRender)
+        {
+            _forceRender = false;
+            CaptureRenderState();
+            return true;
+        }
+
+        var status = Telemetry?.Status ?? ExecutionStatus.Ready;
+        bool stateChanged = status != _lastRenderedStatus
+            || _filterText != _lastRenderedFilter
+            || _viewMode != _lastRenderedViewMode
+            || !ReferenceEquals(_trackedProgram, Session.CurrentProgram);
+
+        if (stateChanged || status != ExecutionStatus.Running)
+        {
+            CaptureRenderState();
+            return true;
+        }
+
+        // During active execution, throttle full BAS/C# DOM diffing so large programs (e.g. 4,500+ line WETSPOT2) stay smooth
+        if (ActiveBasLine == _lastRenderedBasLine && ActiveCSharpLine == _lastRenderedCsLine)
+            return false;
+
+        long now = Environment.TickCount64;
+        if (now - _lastRenderTickMs < 600)
+            return false;
+
+        CaptureRenderState();
+        return true;
+    }
+
+    private void CaptureRenderState()
+    {
+        _lastRenderedStatus = Telemetry?.Status ?? ExecutionStatus.Ready;
+        _lastRenderedBasLine = ActiveBasLine;
+        _lastRenderedCsLine = ActiveCSharpLine;
+        _lastRenderedFilter = _filterText;
+        _lastRenderedViewMode = _viewMode;
+        _lastRenderTickMs = Environment.TickCount64;
+    }
+
     protected override async Task OnParametersSetAsync()
     {
         if (!ReferenceEquals(_trackedProgram, Session.CurrentProgram))
         {
             _trackedProgram = Session.CurrentProgram;
             _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+            _tokenCache.Clear();
             _pendingEditCount = 0;
             _editedLineNumbers.Clear();
             _editingStringToken = null;
             _editingStringValue = string.Empty;
+            _forceRender = true;
         }
 
         if (Telemetry?.Status == ExecutionStatus.Paused && ActiveBasLine > 0 && ActiveBasLine != _lastAutoScrolledLine)
         {
             _lastAutoScrolledLine = ActiveBasLine;
             _scrollAfterRender = true;
+            _forceRender = true;
         }
         await Task.CompletedTask;
     }
@@ -278,6 +334,7 @@
     private void SetViewMode(string mode)
     {
         _viewMode = mode;
+        _forceRender = true;
         if (ActiveBasLine > 0)
         {
             _scrollAfterRender = true;
@@ -287,11 +344,14 @@
     private void ToggleBreakpoint(int lineNo)
     {
         Session.Interpreter?.ToggleBreakpoint(lineNo);
+        _forceRender = true;
     }
 
     private void OnBasLineHover(int lineNo)
     {
+        if (_hoveredBasLine == lineNo) return;
         _hoveredBasLine = lineNo;
+        _forceRender = true;
     }
 
     private HashSet<int> GetMappedCSharpLinesForBas(int basLine)
@@ -301,7 +361,7 @@
         {
             return list.ToHashSet();
         }
-        return new HashSet<int>();
+        return EmptyIntSet;
     }
 
     private void InspectToken(QBasicToken tok, bool pin)
@@ -309,6 +369,7 @@
         if (!pin && _helpPinned) return;
         if (pin) _helpPinned = true;
         _selectedHelp = QBasicHelpCatalog.DescribeToken(tok, Session.CurrentProgram, Telemetry, Session.Memory, Session);
+        _forceRender = true;
 
         if (pin && tok.Kind == QBasicTokenKind.StringLiteral)
         {
@@ -319,6 +380,7 @@
     private void BeginStringEdit(QBasicToken tok)
     {
         _editingStringToken = tok;
+        _forceRender = true;
         string raw = tok.Text ?? string.Empty;
         if (raw.StartsWith("\"") && raw.EndsWith("\"") && raw.Length >= 2)
             _editingStringValue = raw.Substring(1, raw.Length - 2);
@@ -330,6 +392,7 @@
     {
         _editingStringToken = null;
         _editingStringValue = string.Empty;
+        _forceRender = true;
     }
 
     private void OnStringEditKeyDown(KeyboardEventArgs e)
@@ -354,6 +417,7 @@
 
         _draftLines ??= lines.ToArray();
         _draftLines[idx] = line.Substring(0, start) + replacement + line.Substring(start + len);
+        _tokenCache.Remove(_editingStringToken.Line);
         _editedLineNumbers.Add(_editingStringToken.Line);
         _pendingEditCount++;
         CancelStringEdit();
@@ -362,6 +426,7 @@
     private void DiscardDraftEdits()
     {
         _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+        _tokenCache.Clear();
         _pendingEditCount = 0;
         _editedLineNumbers.Clear();
         CancelStringEdit();
@@ -375,6 +440,7 @@
         Session.ApplyEditedSourceAndRetranspile(updatedSource);
         _trackedProgram = Session.CurrentProgram;
         _draftLines = Session.CurrentProgram?.SourceLines?.ToArray();
+        _tokenCache.Clear();
         _pendingEditCount = 0;
         _editedLineNumbers.Clear();
         CancelStringEdit();
@@ -390,6 +456,7 @@
     {
         _helpPinned = false;
         _selectedHelp = null;
+        _forceRender = true;
     }
 
     private async Task ScrollToActiveLineAsync()
@@ -411,7 +478,11 @@
     private RenderFragment RenderBasLineTokens(string lineText, int lineNo) => builder =>
     {
         int seq = 0;
-        var tokens = QBasicLexer.TokenizeLine(lineText, lineNo);
+        if (!_tokenCache.TryGetValue(lineNo, out var tokens))
+        {
+            tokens = QBasicLexer.TokenizeLine(lineText, lineNo);
+            _tokenCache[lineNo] = tokens;
+        }
         int cursor = 0;
 
         foreach (var tok in tokens)

@@ -371,8 +371,8 @@ window.qbasicStudio = {
             let lo = minPct || 25;
             let hi = maxPct || 75;
             // Ensure the main workspace left column never collapses narrower than a legible CRT screen
-            if (containerId === 'workspace-main') {
-                const minLeftPx = Math.min(rect.width * 0.65, 380);
+            if (containerId === 'workspace-main' || containerId === 'left-column-host') {
+                const minLeftPx = Math.min(rect.width * 0.65, containerId === 'left-column-host' ? 340 : 380);
                 const minRightPx = Math.min(rect.width * 0.45, 300);
                 lo = Math.max(lo, (minLeftPx / rect.width) * 100);
                 hi = Math.min(hi, ((rect.width - minRightPx - 8) / rect.width) * 100);

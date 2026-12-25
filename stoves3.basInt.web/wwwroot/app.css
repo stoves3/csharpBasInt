@@ -441,9 +441,9 @@ html, body {
 .workspace-main.is-code-hidden .left-column {
     padding-right: 0;
     display: grid;
-    grid-template-columns: minmax(380px, 1.05fr) minmax(360px, 1fr);
-    gap: 14px;
-    align-items: start;
+    grid-template-columns: minmax(340px, var(--crt-pane-pct, 52%)) 8px minmax(300px, 1fr);
+    gap: 0;
+    align-items: stretch;
     overflow: hidden;
     height: 100%;
 }
@@ -451,7 +451,7 @@ html, body {
 .workspace-main.is-code-hidden .crt-and-config-pane {
     height: 100%;
     overflow-y: auto;
-    padding-right: 2px;
+    padding-right: 6px;
 }
 
 .workspace-main.is-code-hidden .internals-panel {
@@ -459,6 +459,7 @@ html, body {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    margin-left: 6px;
 }
 
 .workspace-main.is-code-hidden .internals-body {
@@ -479,6 +480,7 @@ html, body {
     max-width: 1120px;
     height: auto;
     overflow: visible;
+    padding-right: 0;
 }
 
 .right-column {
@@ -1906,9 +1908,9 @@ html, body {
     vertical-align: middle;
 }
 
-/* When Code Studio is hidden and CRT is 3x, give CRT extra width while keeping PC Internals full height */
+/* When Code Studio is hidden and CRT is 3x, give CRT extra width while keeping PC Internals full height and resizable */
 .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3) {
-    grid-template-columns: minmax(440px, 1.45fr) minmax(320px, 1fr);
+    grid-template-columns: minmax(340px, var(--crt-pane-pct, 58%)) 8px minmax(300px, 1fr);
 }
 
 .workspace-main.is-code-hidden.is-internals-hidden .left-column:has(.crt-stage-scale-3) {
@@ -1942,6 +1944,8 @@ html, body {
     .workspace-main.is-code-hidden .internals-body {
         height: auto;
         overflow: visible;
+        margin-left: 0;
+        padding-right: 0;
     }
     .split-handle {
         display: none;

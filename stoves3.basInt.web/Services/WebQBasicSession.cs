@@ -405,6 +405,9 @@ namespace stoves3.basInt.web.Services
                     _currentInputLine.Clear();
                 }
                 Interpreter?.Resume();
+                Memory?.Audio?.MidiStop();
+                StopMidi();
+                StopPcm();
             }
             catch { }
             finally

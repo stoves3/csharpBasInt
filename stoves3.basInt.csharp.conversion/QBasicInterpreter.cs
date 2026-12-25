@@ -335,6 +335,7 @@ namespace stoves3.basInt.csharp.conversion
             public HashSet<string> StaticVarKeys { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public Dictionary<string, UdtInstance> LocalUdts { get; } = new Dictionary<string, UdtInstance>(StringComparer.OrdinalIgnoreCase);
             public HashSet<string> SharedBindings { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public HashSet<string> LocalNames { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public bool IsMain { get; init; }
             public List<BasStatement> ProcedureStatements { get; set; }
             public Dictionary<string, int> ProcedureLabelIndex { get; set; }
@@ -939,6 +940,10 @@ namespace stoves3.basInt.csharp.conversion
                         {
                             _dimSharedNames.Add(canonName);
                             frame.SharedBindings.Add(canonName);
+                        }
+                        else if (!frame.IsMain)
+                        {
+                            frame.LocalNames.Add(canonName);
                         }
 
                         if (decl.Dimensions.Count > 0)
@@ -2177,6 +2182,7 @@ namespace stoves3.basInt.csharp.conversion
             {
                 string rawParamName = proc.Parameters[i];
                 string paramName = CanonicalVarKey(rawParamName);
+                subFrame.LocalNames.Add(paramName);
                 if (i < argExprs.Count)
                 {
                     var argExpr = argExprs[i];
@@ -2260,6 +2266,7 @@ namespace stoves3.basInt.csharp.conversion
             {
                 string rawParam = fn.Parameters[i];
                 string paramKey = CanonicalVarKey(rawParam);
+                fnFrame.LocalNames.Add(paramKey);
                 if (i < argExprs.Count)
                 {
                     var argExpr = argExprs[i];
@@ -2289,6 +2296,7 @@ namespace stoves3.basInt.csharp.conversion
             }
 
             string fnRetKey = CanonicalVarKey(fn.Name);
+            fnFrame.LocalNames.Add(fnRetKey);
             fnFrame.Locals[fnRetKey] = QBasicValue.DefaultForVariableName(fn.Name);
 
             lock (_stateLock) _callStack.Push(fnFrame);
@@ -2806,13 +2814,17 @@ namespace stoves3.basInt.csharp.conversion
             udt.Fields[targetField] = val.CoerceTo(dt);
         }
 
+        private bool IsGlobalScope(ExecutionFrame frame, string key) =>
+            frame == null || frame.IsMain ||
+            (!frame.LocalNames.Contains(key) && (frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key)));
+
         private QBasicDataType ResolveScalarVarType(string name, ExecutionFrame frame, out int fixedStringLen)
         {
             string key = CanonicalVarKey(name);
             fixedStringLen = 0;
             lock (_stateLock)
             {
-                bool isGlobal = frame == null || frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key);
+                bool isGlobal = IsGlobalScope(frame, key);
                 if (!isGlobal && frame != null)
                 {
                     frame.LocalFixedStringLens.TryGetValue(key, out fixedStringLen);
@@ -2908,7 +2920,7 @@ namespace stoves3.basInt.csharp.conversion
             string key = CanonicalVarKey(name);
             lock (_stateLock)
             {
-                bool isGlobal = frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key);
+                bool isGlobal = IsGlobalScope(frame, key);
                 if (isGlobal)
                 {
                     if (_globalVars.TryGetValue(key, out var g)) return g;
@@ -2948,7 +2960,7 @@ namespace stoves3.basInt.csharp.conversion
             string key = CanonicalVarKey(name);
             lock (_stateLock)
             {
-                bool isGlobal = forceGlobal || frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key);
+                bool isGlobal = forceGlobal || IsGlobalScope(frame, key);
                 int fixedLen = 0;
                 QBasicDataType targetType;
                 if (!isGlobal && frame != null)
@@ -3143,7 +3155,7 @@ namespace stoves3.basInt.csharp.conversion
         private int BindStringToDgroup(string varName, ExecutionFrame frame)
         {
             string key = CanonicalVarKey(varName);
-            bool isGlobal = frame == null || frame.IsMain || frame.SharedBindings.Contains(key) || _dimSharedNames.Contains(key);
+            bool isGlobal = IsGlobalScope(frame, key);
             string bindingKey = isGlobal ? "G:" + key : $"L:{frame.ProcedureName}:{key}";
 
             ResolveScalarVarType(varName, frame, out int fixedLen);
