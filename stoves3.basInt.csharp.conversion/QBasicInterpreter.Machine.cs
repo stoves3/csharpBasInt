@@ -50,6 +50,32 @@ namespace stoves3.basInt.csharp.conversion
             _memory.WriteByte(s, o, val, _host);
         }
 
+        private void MemReadBlock(int seg, int off, byte[] dst, int len)
+        {
+            int s = seg & 0xFFFF;
+            int o = off & 0xFFFF;
+            if (s == 0xA000 && _host?.Screen != null)
+            {
+                var bytes = _host.Screen.ReadVideoMemory(o, len);
+                System.Buffer.BlockCopy(bytes, 0, dst, 0, Math.Min(len, bytes.Length));
+                if (bytes.Length < len) Array.Clear(dst, bytes.Length, len - bytes.Length);
+                return;
+            }
+            int phys = PcMemoryMap.ToPhysicalAddress(s, o);
+            if (VirtualEms.IsFrameAddress(phys) && VirtualEms.IsFrameAddress(phys + len - 1))
+            {
+                _memory.Ems.ReadBlock(phys, dst, 0, len);
+                return;
+            }
+            if (_segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            {
+                arr.ReadRawBlock(o, dst, len);
+                return;
+            }
+            for (int i = 0; i < len; i++)
+                dst[i] = MemRead8(s, (o + i) & 0xFFFF);
+        }
+
         private void MemWriteBlock(int seg, int off, byte[] data, int len)
         {
             int s = seg & 0xFFFF;
@@ -60,6 +86,17 @@ namespace stoves3.basInt.csharp.conversion
                 _host.Screen.WriteVideoMemory(o, slice);
                 return;
             }
+            int phys = PcMemoryMap.ToPhysicalAddress(s, o);
+            if (VirtualEms.IsFrameAddress(phys) && VirtualEms.IsFrameAddress(phys + len - 1))
+            {
+                _memory.Ems.WriteBlock(phys, data, 0, len);
+                return;
+            }
+            if (_segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            {
+                arr.WriteRawBlock(o, data, len);
+                return;
+            }
             for (int i = 0; i < len; i++)
                 MemWrite8(s, (o + i) & 0xFFFF, data[i]);
         }
@@ -68,6 +105,7 @@ namespace stoves3.basInt.csharp.conversion
         {
             Read8 = MemRead8,
             Write8 = MemWrite8,
+            ReadBlock = MemReadBlock,
             WriteBlock = MemWriteBlock,
             InPort = p => _memory.HandleInPort(p, _host),
             OutPort = (p, v) => _memory.HandleOutPort(p, (byte)(v & 0xFF), _host.Screen),
@@ -157,7 +195,7 @@ namespace stoves3.basInt.csharp.conversion
 
         private void PumpIrq()
         {
-            if (!_memory.HasRawIsr9) return;
+            if (!_memory.HasRawIsr9 || !_memory.HasPendingIrq1) return;
             if (!_memory.TryGetCustomIsr9(out int seg, out int off)) return;
             int count = 0;
             while (count++ < 16 && _memory.TryDequeueIrq1(out _))

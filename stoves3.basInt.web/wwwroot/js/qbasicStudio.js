@@ -1,17 +1,48 @@
 window.qbasicStudio = {
     _audioCtx: null,
+    _midiGain: null,
+    _pcmGain: null,
+    _percBuffer: null,
+    _soundCardVolume: 0.5,
+    _soundCardEnabled: true,
+    _gfxCache: {},
 
     ensureAudio: function () {
         if (!this._audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             if (Ctx) {
-                this._audioCtx = new Ctx();
+                const ctx = new Ctx({ latencyHint: 'playback' });
+                this._audioCtx = ctx;
+                this._midiGain = ctx.createGain();
+                this._midiGain.gain.value = this._soundCardEnabled ? this._soundCardVolume : 0;
+                this._midiGain.connect(ctx.destination);
+                this._pcmGain = ctx.createGain();
+                this._pcmGain.gain.value = this._soundCardEnabled ? this._soundCardVolume : 0;
+                this._pcmGain.connect(ctx.destination);
+                // Pre-compute reusable percussion noise buffer once (zero alloc per drum hit)
+                const n = Math.floor(ctx.sampleRate * 0.06);
+                const b = ctx.createBuffer(1, n, ctx.sampleRate);
+                const d = b.getChannelData(0);
+                for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * 0.25));
+                this._percBuffer = b;
             }
         }
         if (this._audioCtx && this._audioCtx.state === 'suspended') {
             this._audioCtx.resume().catch(() => {});
         }
         return this._audioCtx;
+    },
+
+    setSoundCardVolume: function (volume, enabled) {
+        const vol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.5));
+        this._soundCardVolume = vol;
+        this._soundCardEnabled = enabled !== false;
+        const target = this._soundCardEnabled ? vol : 0;
+        if (this._audioCtx) {
+            const now = this._audioCtx.currentTime;
+            if (this._midiGain) this._midiGain.gain.setTargetAtTime(target, now, 0.015);
+            if (this._pcmGain) this._pcmGain.gain.setTargetAtTime(target, now, 0.015);
+        }
     },
 
     playPcSpeakerTone: function (freqHz, durationMs, volume) {
@@ -45,8 +76,9 @@ window.qbasicStudio = {
     playPcm8: function (base64, sampleRate, volume) {
         try {
             this.stopPcm();
+            if (typeof volume === 'number') this.setSoundCardVolume(volume, this._soundCardEnabled);
             const ctx = this.ensureAudio();
-            if (!ctx || !base64) return;
+            if (!ctx || !base64 || !this._pcmGain) return;
             const bin = atob(base64);
             const len = bin.length;
             if (len === 0) return;
@@ -55,10 +87,7 @@ window.qbasicStudio = {
             for (let i = 0; i < len; i++) ch[i] = (bin.charCodeAt(i) - 128) / 128.0;
             const src = ctx.createBufferSource();
             src.buffer = buf;
-            const gain = ctx.createGain();
-            gain.gain.value = Math.max(0.02, Math.min(0.8, volume || 0.3));
-            src.connect(gain);
-            gain.connect(ctx.destination);
+            src.connect(this._pcmGain);
             src.onended = () => { if (this._pcmSource === src) this._pcmSource = null; };
             this._pcmSource = src;
             src.start();
@@ -78,88 +107,115 @@ window.qbasicStudio = {
     playMidi: function (flatEvents, volume) {
         try {
             this.stopMidi();
+            if (typeof volume === 'number') this.setSoundCardVolume(volume, this._soundCardEnabled);
             const ctx = this.ensureAudio();
-            if (!ctx || !flatEvents || flatEvents.length < 4) return;
+            if (!ctx || !flatEvents || flatEvents.length < 4 || !this._midiGain) return;
+
             const events = [];
-            let durationMs = 0;
+            let durationSec = 0;
             for (let i = 0; i + 3 < flatEvents.length; i += 4) {
-                const t = flatEvents[i];
-                events.push({ t, st: flatEvents[i + 1], d1: flatEvents[i + 2], d2: flatEvents[i + 3] });
-                if (t > durationMs) durationMs = t;
+                const tSec = flatEvents[i] / 1000.0;
+                events.push({ t: tSec, st: flatEvents[i + 1], d1: flatEvents[i + 2], d2: flatEvents[i + 3], endT: 0 });
+                if (tSec > durationSec) durationSec = tSec;
             }
             if (events.length === 0) return;
-            durationMs = Math.max(durationMs + 250, 500);
-            const vol = Math.max(0.02, Math.min(0.5, volume || 0.25));
-            const voices = new Map();
-            let idx = 0;
-            let loopStart = performance.now();
+            durationSec = Math.max(durationSec + 0.25, 0.5);
 
-            const noteOff = (ch, note) => {
-                const k = (ch << 8) | note;
-                const v = voices.get(k);
-                if (v) {
-                    try {
-                        const now = ctx.currentTime;
-                        v.gain.gain.cancelScheduledValues(now);
-                        v.gain.gain.setValueAtTime(Math.max(0.0001, v.gain.gain.value), now);
-                        v.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
-                        v.osc.stop(now + 0.05);
-                    } catch (e) { }
-                    voices.delete(k);
+            // Pre-pair each NoteOn with its NoteOff time so notes are sample-accurately stopped on the audio thread
+            const pendingOn = new Map();
+            for (let i = 0; i < events.length; i++) {
+                const ev = events[i];
+                const type = ev.st & 0xF0;
+                const ch = ev.st & 0x0F;
+                if (ch === 9) continue;
+                const key = (ch << 8) | ev.d1;
+                if (type === 0x90 && ev.d2 > 0) {
+                    const prev = pendingOn.get(key);
+                    if (prev) prev.endT = ev.t;
+                    pendingOn.set(key, ev);
+                } else if (type === 0x80 || (type === 0x90 && ev.d2 === 0)) {
+                    const prev = pendingOn.get(key);
+                    if (prev) { prev.endT = ev.t; pendingOn.delete(key); }
                 }
-            };
+            }
+            for (const [, ev] of pendingOn) ev.endT = durationSec;
 
-            const playPerc = (vel) => {
-                try {
-                    const n = Math.floor(ctx.sampleRate * 0.06);
-                    const b = ctx.createBuffer(1, n, ctx.sampleRate);
-                    const d = b.getChannelData(0);
-                    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * 0.25));
-                    const src = ctx.createBufferSource();
-                    src.buffer = b;
-                    const g = ctx.createGain();
-                    g.gain.value = vol * (vel / 127) * 0.35;
-                    src.connect(g);
-                    g.connect(ctx.destination);
-                    src.start();
-                } catch (e) { }
-            };
+            // Hardware-clock lookahead scheduler: immune to Blazor SignalR / main-thread jitter up to 400ms
+            const lookaheadSec = 0.45;
+            const intervalMs = 50;
+            const masterOut = this._midiGain;
+            const percBuf = this._percBuffer;
+            let idx = 0;
+            let loopStartCtx = ctx.currentTime + 0.04;
+            const activeNodes = new Set();
 
-            const tick = () => {
-                const elapsed = performance.now() - loopStart;
-                while (idx < events.length && events[idx].t <= elapsed + 40) {
-                    const ev = events[idx++];
-                    const type = ev.st & 0xF0;
-                    const ch = ev.st & 0x0F;
-                    if (type === 0x90 && ev.d2 > 0) {
-                        if (ch === 9) { playPerc(ev.d2); continue; }
-                        noteOff(ch, ev.d1);
-                        const freq = 440 * Math.pow(2, (ev.d1 - 69) / 12);
-                        const osc = ctx.createOscillator();
-                        osc.type = (ch % 3 === 0) ? 'triangle' : (ch % 3 === 1 ? 'sawtooth' : 'square');
-                        osc.frequency.setValueAtTime(freq, ctx.currentTime);
-                        const g = ctx.createGain();
-                        const amp = Math.max(0.005, vol * (ev.d2 / 127) * 0.22);
-                        g.gain.setValueAtTime(0.001, ctx.currentTime);
-                        g.gain.linearRampToValueAtTime(amp, ctx.currentTime + 0.01);
-                        osc.connect(g);
-                        g.connect(ctx.destination);
-                        osc.start();
-                        voices.set((ch << 8) | ev.d1, { osc, gain: g });
-                    } else if (type === 0x80 || (type === 0x90 && ev.d2 === 0)) {
-                        noteOff(ch, ev.d1);
+            const schedule = () => {
+                if (!this._midiState || this._midiState.id !== stateId) return;
+                const now = ctx.currentTime;
+                const horizon = now + lookaheadSec;
+
+                while (loopStartCtx < horizon) {
+                    while (idx < events.length && loopStartCtx + events[idx].t <= horizon) {
+                        const ev = events[idx++];
+                        const startT = Math.max(now, loopStartCtx + ev.t);
+                        const type = ev.st & 0xF0;
+                        const ch = ev.st & 0x0F;
+                        if (type !== 0x90 || ev.d2 <= 0) continue;
+
+                        if (ch === 9) {
+                            if (!percBuf) continue;
+                            try {
+                                const src = ctx.createBufferSource();
+                                src.buffer = percBuf;
+                                const g = ctx.createGain();
+                                g.gain.value = (ev.d2 / 127) * 0.42;
+                                src.connect(g);
+                                g.connect(masterOut);
+                                activeNodes.add(src);
+                                src.onended = () => activeNodes.delete(src);
+                                src.start(startT);
+                            } catch (e) { }
+                            continue;
+                        }
+
+                        try {
+                            const freq = 440 * Math.pow(2, (ev.d1 - 69) / 12);
+                            const osc = ctx.createOscillator();
+                            osc.type = (ch % 3 === 0) ? 'triangle' : (ch % 3 === 1 ? 'sawtooth' : 'square');
+                            osc.frequency.setValueAtTime(freq, startT);
+
+                            const g = ctx.createGain();
+                            const amp = Math.max(0.005, (ev.d2 / 127) * 0.24);
+                            const endT = Math.max(startT + 0.02, loopStartCtx + (ev.endT || durationSec));
+                            const releaseEnd = endT + 0.04;
+
+                            g.gain.setValueAtTime(0.0001, startT);
+                            g.gain.linearRampToValueAtTime(amp, startT + 0.008);
+                            g.gain.setValueAtTime(amp, Math.max(startT + 0.009, endT - 0.005));
+                            g.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
+
+                            osc.connect(g);
+                            g.connect(masterOut);
+                            activeNodes.add(osc);
+                            osc.onended = () => { activeNodes.delete(osc); try { osc.disconnect(); g.disconnect(); } catch (e) { } };
+                            osc.start(startT);
+                            osc.stop(releaseEnd + 0.01);
+                        } catch (e) { }
+                    }
+
+                    if (idx >= events.length) {
+                        idx = 0;
+                        loopStartCtx += durationSec;
+                    } else {
+                        break;
                     }
                 }
-                if (elapsed >= durationMs) {
-                    for (const [k, v] of voices) { try { v.osc.stop(); } catch (e) { } }
-                    voices.clear();
-                    idx = 0;
-                    loopStart = performance.now();
-                }
             };
 
-            const timer = setInterval(tick, 25);
-            this._midiState = { timer, voices };
+            const stateId = (this._midiSeq = (this._midiSeq || 0) + 1);
+            const timer = setInterval(schedule, intervalMs);
+            this._midiState = { id: stateId, timer, activeNodes };
+            schedule();
         } catch (e) { }
     },
 
@@ -167,10 +223,62 @@ window.qbasicStudio = {
         try {
             if (this._midiState) {
                 clearInterval(this._midiState.timer);
-                for (const [, v] of this._midiState.voices) { try { v.osc.stop(); } catch (e) { } }
-                this._midiState.voices.clear();
+                for (const node of this._midiState.activeNodes) {
+                    try { node.stop(); node.disconnect(); } catch (e) { }
+                }
+                this._midiState.activeNodes.clear();
                 this._midiState = null;
             }
+        } catch (e) { }
+    },
+
+    _flushIndexedToCanvas: function (canvasId) {
+        const cache = this._gfxCache[canvasId];
+        if (!cache || !cache.pixels || !cache.palette) return;
+        const { ctx, imgData, pixels, palette, width, height } = cache;
+        const dst = imgData.data;
+        const len = Math.min(pixels.length, width * height);
+        for (let i = 0; i < len; i++) {
+            const idx = pixels[i];
+            const d = i << 2;
+            if (idx === 0) {
+                dst[d] = 0; dst[d + 1] = 0; dst[d + 2] = 0; dst[d + 3] = 0;
+            } else {
+                const p = idx * 3;
+                dst[d] = palette[p];
+                dst[d + 1] = palette[p + 1];
+                dst[d + 2] = palette[p + 2];
+                dst[d + 3] = 255;
+            }
+        }
+        ctx.putImageData(imgData, 0, 0);
+    },
+
+    renderIndexedFrame: function (canvasId, width, height, pixels, paletteRgb) {
+        try {
+            const canvas = document.getElementById(canvasId);
+            if (!canvas || !pixels || pixels.length === 0) return;
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
+            let cache = this._gfxCache[canvasId];
+            if (!cache || cache.canvas !== canvas || cache.width !== width || cache.height !== height) {
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return;
+                cache = { canvas, ctx, width, height, imgData: ctx.createImageData(width, height), pixels: null, palette: null };
+                this._gfxCache[canvasId] = cache;
+            }
+            cache.pixels = pixels;
+            if (paletteRgb && paletteRgb.length >= 768) cache.palette = paletteRgb;
+            this._flushIndexedToCanvas(canvasId);
+        } catch (e) { }
+    },
+
+    updatePalette: function (canvasId, paletteRgb) {
+        try {
+            const cache = this._gfxCache[canvasId];
+            if (!cache || !paletteRgb || paletteRgb.length < 768) return;
+            cache.palette = paletteRgb;
+            this._flushIndexedToCanvas(canvasId);
         } catch (e) { }
     },
 
@@ -191,6 +299,7 @@ window.qbasicStudio = {
 
     clearPixelBuffer: function (canvasId) {
         try {
+            delete this._gfxCache[canvasId];
             const canvas = document.getElementById(canvasId);
             if (!canvas) return;
             const ctx = canvas.getContext('2d');

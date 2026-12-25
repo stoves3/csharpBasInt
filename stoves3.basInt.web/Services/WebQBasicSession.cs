@@ -705,7 +705,7 @@ namespace stoves3.basInt.web.Services
 
         public void PlayPcm8(byte[] samples, int sampleRate)
         {
-            if (samples == null || samples.Length == 0 || !Config.PcSpeakerEnabled) return;
+            if (samples == null || samples.Length == 0 || !Config.SoundCardEnabled) return;
             _ = PcmRequested?.Invoke(samples, sampleRate);
         }
 
@@ -713,7 +713,7 @@ namespace stoves3.basInt.web.Services
 
         public void PlayMidi(MidiSequence sequence)
         {
-            if (sequence == null || !Config.PcSpeakerEnabled) return;
+            if (sequence == null || !Config.SoundCardEnabled) return;
             _ = MidiRequested?.Invoke(sequence);
         }
 

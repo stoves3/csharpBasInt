@@ -48,6 +48,63 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        public void ReadBlock(int physical, byte[] dst, int dstOffset, int length)
+        {
+            if (dst == null || length <= 0) return;
+            int rel = physical - 0xD0000;
+            int copied = 0;
+            lock (_lock)
+            {
+                while (copied < length)
+                {
+                    int curRel = rel + copied;
+                    if ((uint)curRel >= 0x10000) { Array.Clear(dst, dstOffset + copied, length - copied); return; }
+                    int phys = curRel >> 14;
+                    int pageOff = curRel & (PageSize - 1);
+                    int chunk = Math.Min(length - copied, PageSize - pageOff);
+                    if (_mappedHandle[phys] >= 0 && _handles.TryGetValue(_mappedHandle[phys], out var pages))
+                    {
+                        int lp = _mappedPage[phys];
+                        if (lp >= 0 && lp < pages.Count)
+                        {
+                            System.Buffer.BlockCopy(pages[lp], pageOff, dst, dstOffset + copied, chunk);
+                            copied += chunk;
+                            continue;
+                        }
+                    }
+                    Array.Clear(dst, dstOffset + copied, chunk);
+                    copied += chunk;
+                }
+            }
+        }
+
+        public void WriteBlock(int physical, byte[] src, int srcOffset, int length)
+        {
+            if (src == null || length <= 0) return;
+            int rel = physical - 0xD0000;
+            int copied = 0;
+            lock (_lock)
+            {
+                while (copied < length)
+                {
+                    int curRel = rel + copied;
+                    if ((uint)curRel >= 0x10000) return;
+                    int phys = curRel >> 14;
+                    int pageOff = curRel & (PageSize - 1);
+                    int chunk = Math.Min(length - copied, PageSize - pageOff);
+                    if (_mappedHandle[phys] >= 0 && _handles.TryGetValue(_mappedHandle[phys], out var pages))
+                    {
+                        int lp = _mappedPage[phys];
+                        if (lp >= 0 && lp < pages.Count)
+                        {
+                            System.Buffer.BlockCopy(src, srcOffset + copied, pages[lp], pageOff, chunk);
+                        }
+                    }
+                    copied += chunk;
+                }
+            }
+        }
+
         /// <summary>Services INT 67h. Registers are passed by ref; returns true if the function was recognized.</summary>
         public void Int67(ref int ax, ref int bx, ref int dx)
         {

@@ -21,7 +21,9 @@ namespace stoves3.basInt.csharp.core
 
         public Func<int, int, byte> Read8 = (s, o) => 0;
         public Action<int, int, byte> Write8 = (s, o, v) => { };
-        /// <summary>Optional bulk writer (segment, offset, data) used by REP MOVS/STOS for speed.</summary>
+        /// <summary>Optional bulk reader (segment, offset, dest, len) used by REP MOVS for speed.</summary>
+        public Action<int, int, byte[], int> ReadBlock;
+        /// <summary>Optional bulk writer (segment, offset, data, len) used by REP MOVS/STOS for speed.</summary>
         public Action<int, int, byte[], int> WriteBlock;
         public Func<int, int> InPort = p => 0xFF;
         public Action<int, int> OutPort = (p, v) => { };
@@ -483,7 +485,12 @@ namespace stoves3.basInt.csharp.core
                 if (DI + bytes <= 0x10000 && (op >= 0xAA || SI + bytes <= 0x10000))
                 {
                     byte[] buf = new byte[bytes];
-                    if (op == 0xA4 || op == 0xA5) { for (int i = 0; i < bytes; i++) buf[i] = (byte)Rd8(srcSeg, SI + i); SI = P16(SI + bytes); }
+                    if (op == 0xA4 || op == 0xA5)
+                    {
+                        if (ReadBlock != null) ReadBlock(srcSeg, SI, buf, bytes);
+                        else { for (int i = 0; i < bytes; i++) buf[i] = (byte)Rd8(srcSeg, SI + i); }
+                        SI = P16(SI + bytes);
+                    }
                     else
                     {
                         for (int i = 0; i < bytes; i++) buf[i] = (byte)(word ? ((i & 1) == 0 ? AX & 0xFF : (AX >> 8) & 0xFF) : AX & 0xFF);

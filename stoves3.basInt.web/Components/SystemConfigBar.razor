@@ -34,14 +34,28 @@
             <input id="chk-pc-speaker" type="checkbox" @bind="Session.Config.PcSpeakerEnabled" @bind:after="OnConfigUpdated" />
             <span>PC Speaker</span>
         </label>
+
+        <label class="hw-check" title="Enable Sound Blaster PCM SFX and SBMIDI / MPU-401 MIDI audio">
+            <input id="chk-sound-card" type="checkbox" @bind="Session.Config.SoundCardEnabled" @bind:after="OnConfigUpdated" />
+            <span>Sound / MIDI</span>
+        </label>
     </div>
 
     @if (Session.Config.PcSpeakerEnabled)
     {
         <div class="hw-group hw-volume">
-            <label for="speaker-vol-slider" class="hw-label">Vol @((int)(Session.Config.PcSpeakerVolume * 100))%</label>
-            <input id="speaker-vol-slider" type="range" min="0.05" max="0.50" step="0.05"
-                   @bind="Session.Config.PcSpeakerVolume" @bind:after="OnConfigUpdated" />
+            <label for="speaker-vol-slider" class="hw-label">PC Spk @((int)Math.Round(Session.Config.PcSpeakerVolume * 100))%</label>
+            <input id="speaker-vol-slider" type="range" min="0.00" max="0.50" step="0.05"
+                   @bind="Session.Config.PcSpeakerVolume" @bind:event="oninput" @bind:after="OnConfigUpdated" />
+        </div>
+    }
+
+    @if (Session.Config.SoundCardEnabled)
+    {
+        <div class="hw-group hw-volume">
+            <label for="sound-vol-slider" class="hw-label">MIDI / SFX @((int)Math.Round(Session.Config.SoundCardVolume * 100))%</label>
+            <input id="sound-vol-slider" type="range" min="0.00" max="1.00" step="0.05"
+                   @bind="Session.Config.SoundCardVolume" @bind:event="oninput" @bind:after="OnConfigUpdated" />
         </div>
     }
 </div>

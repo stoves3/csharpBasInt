@@ -174,6 +174,8 @@ namespace stoves3.basInt.csharp.core
         private int _lastSeenIsr9Vector = -1;
         private volatile bool _hasRawIsr9;
         public bool HasRawIsr9 => _hasRawIsr9;
+        private volatile bool _irq1Pending;
+        public bool HasPendingIrq1 => _irq1Pending;
         private byte _lastScanCodeByte;
         private ushort _pitLatchedCount = 0xFFFF;
         private bool _pitReadHighByte;
@@ -210,6 +212,7 @@ namespace stoves3.basInt.csharp.core
                 _irq1Queue.Clear();
                 _lastSeenIsr9Vector = -1;
                 _hasRawIsr9 = false;
+                _irq1Pending = false;
                 Ems.Reset();
                 Audio.MidiStop();
                 Audio.Reset();
@@ -310,15 +313,16 @@ namespace stoves3.basInt.csharp.core
                 var (s, o) = GetInterruptVectorUnlocked(0x09);
                 int key = (s << 16) | o;
                 bool custom = s != 0 && s != 0xF000 && _customIsr9Segment == 0;
-                if (!custom) { _lastSeenIsr9Vector = -1; _irq1Queue.Clear(); scancode = 0; return false; }
+                if (!custom) { _lastSeenIsr9Vector = -1; _irq1Queue.Clear(); _irq1Pending = false; scancode = 0; return false; }
                 if (key != _lastSeenIsr9Vector)
                 {
                     _lastSeenIsr9Vector = key;
                     _irq1Queue.Clear();
                     for (int sc = 1; sc < 128; sc++) if (_scanCodesDown[sc] != 0) _irq1Queue.Enqueue((byte)sc); // keys already held
                 }
-                if (_irq1Queue.Count == 0) { scancode = 0; return false; }
+                if (_irq1Queue.Count == 0) { _irq1Pending = false; scancode = 0; return false; }
                 scancode = _irq1Queue.Dequeue();
+                _irq1Pending = _irq1Queue.Count > 0;
                 _lastScanCodeByte = scancode;
                 return true;
             }
@@ -341,6 +345,7 @@ namespace stoves3.basInt.csharp.core
             {
                 int seg16 = segment & 0xFFFF;
                 _hasRawIsr9 = seg16 != 0 && seg16 != 0xF000 && _customIsr9Segment == 0;
+                if (_hasRawIsr9) _irq1Pending = true;
             }
         }
 
@@ -427,7 +432,7 @@ namespace stoves3.basInt.csharp.core
                 byte state = isDown ? (byte)1 : (byte)0;
                 _scanCodesDown[scanCode] = state;
                 _lastScanCodeByte = isDown ? (byte)scanCode : (byte)(scanCode | 0x80);
-                if (_lastSeenIsr9Vector != -1 && _irq1Queue.Count < 64) _irq1Queue.Enqueue(_lastScanCodeByte);
+                if (_lastSeenIsr9Vector != -1 && _irq1Queue.Count < 64) { _irq1Queue.Enqueue(_lastScanCodeByte); _irq1Pending = true; }
                 if (_customIsr9Segment != 0)
                 {
                     _ram[ToPhysicalAddress(_customIsr9Segment, scanCode)] = state;

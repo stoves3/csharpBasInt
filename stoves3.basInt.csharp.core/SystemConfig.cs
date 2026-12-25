@@ -60,6 +60,8 @@ namespace stoves3.basInt.csharp.core
         public MonitorProfileId MonitorProfileId { get; set; } = MonitorProfileId.VgaColor;
         public bool PcSpeakerEnabled { get; set; } = true;
         public double PcSpeakerVolume { get; set; } = 0.25;
+        public bool SoundCardEnabled { get; set; } = true;
+        public double SoundCardVolume { get; set; } = 0.50;
         public bool CrtScanlines { get; set; } = true;
         public bool AuthenticSleepTiming { get; set; } = true;
         public double SpeedMultiplier { get; set; } = 1.0;

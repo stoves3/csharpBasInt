@@ -242,6 +242,7 @@ namespace stoves3.basInt.csharp.core
 
         public long Version { get; private set; }
         public long PixelVersion { get; private set; }
+        public long PaletteVersion { get; private set; }
         public int GraphicsOperationsCount { get { lock (_lock) return _graphicsOpsCount; } }
         public List<GraphicsDrawCommand> GraphicsCommands { get; } = new List<GraphicsDrawCommand>();
 
@@ -318,9 +319,12 @@ namespace stoves3.basInt.csharp.core
             int idx = ((index % 256) + 256) % 256;
             lock (_lock)
             {
-                _paletteRgb[idx * 3] = r;
-                _paletteRgb[idx * 3 + 1] = g;
-                _paletteRgb[idx * 3 + 2] = b;
+                int o = idx * 3;
+                if (_paletteRgb[o] == r && _paletteRgb[o + 1] == g && _paletteRgb[o + 2] == b) return;
+                _paletteRgb[o] = r;
+                _paletteRgb[o + 1] = g;
+                _paletteRgb[o + 2] = b;
+                PaletteVersion++;
                 PixelVersion++;
                 Version++;
             }
@@ -332,6 +336,7 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 InitDefaultPalette();
+                PaletteVersion++;
                 PixelVersion++;
                 Version++;
             }
@@ -1286,6 +1291,55 @@ namespace stoves3.basInt.csharp.core
                 Version++;
             }
             if (notify) Changed?.Invoke();
+        }
+
+        /// <summary>Returns a copy of the indexed VisualPage pixel buffer (1 byte/pixel) without RGB expansion.</summary>
+        public byte[] SnapshotIndexedPixels()
+        {
+            lock (_lock)
+            {
+                var pixels = VisualPixels;
+                if (!IsGraphicsMode || pixels.Length == 0) return Array.Empty<byte>();
+                byte[] copy = new byte[pixels.Length];
+                System.Buffer.BlockCopy(pixels, 0, copy, 0, pixels.Length);
+                return copy;
+            }
+        }
+
+        /// <summary>Returns a 768-byte RGB palette snapshot (256 × 3 bytes), applying monochrome phosphor mapping if active.</summary>
+        public byte[] SnapshotPaletteRgb(SystemConfig config)
+        {
+            lock (_lock)
+            {
+                byte[] pal = new byte[256 * 3];
+                var mon = config?.ActiveMonitor;
+                bool isGreen = mon?.Id == MonitorProfileId.HerculesGreen;
+                bool isAmber = mon?.Id == MonitorProfileId.MdaAmber;
+                if (!isGreen && !isAmber)
+                {
+                    System.Buffer.BlockCopy(_paletteRgb, 0, pal, 0, pal.Length);
+                    return pal;
+                }
+                for (int i = 0; i < 256; i++)
+                {
+                    int o = i * 3;
+                    byte r = _paletteRgb[o], g = _paletteRgb[o + 1], b = _paletteRgb[o + 2];
+                    int lum = (r * 30 + g * 59 + b * 11) / 100;
+                    if (isGreen)
+                    {
+                        pal[o] = (byte)(lum / 4);
+                        pal[o + 1] = (byte)Math.Min(255, Math.Max(80, lum));
+                        pal[o + 2] = (byte)(lum / 3);
+                    }
+                    else
+                    {
+                        pal[o] = (byte)Math.Min(255, Math.Max(90, lum));
+                        pal[o + 1] = (byte)(lum * 0.68);
+                        pal[o + 2] = (byte)(lum * 0.08);
+                    }
+                }
+                return pal;
+            }
         }
 
         /// <summary>

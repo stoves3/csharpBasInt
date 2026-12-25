@@ -145,7 +145,7 @@
         <div class="left-column">
             <div class="crt-and-config-pane">
                 <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
-                <SystemConfigBar Session="Session" ConfigChanged="RefreshSnapshot" />
+                <SystemConfigBar Session="Session" ConfigChanged="OnConfigChangedAsync" />
             </div>
 
             @if (_showInternals)
@@ -199,9 +199,11 @@
         _telemetry = Session.GetTelemetry();
 
         _uiRefreshTimer = new System.Timers.Timer(70);
+        int idleTick = 0;
         _uiRefreshTimer.Elapsed += async (_, _) =>
         {
-            if (!_dirty && Session.Interpreter?.Status != ExecutionStatus.Running) return;
+            bool running = Session.Interpreter?.Status == ExecutionStatus.Running;
+            if (!_dirty && (!running || (++idleTick & 1) != 0)) return;
             _dirty = false;
             _telemetry = Session.GetTelemetry();
             try
@@ -215,6 +217,14 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.setSoundCardVolume", Session.Config.SoundCardVolume, Session.Config.SoundCardEnabled);
+            }
+            catch { }
+        }
         if (_showCodePanel)
         {
             try
@@ -232,6 +242,16 @@
     }
 
     private void MarkDirty() => _dirty = true;
+
+    private async Task OnConfigChangedAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.setSoundCardVolume", Session.Config.SoundCardVolume, Session.Config.SoundCardEnabled);
+        }
+        catch { }
+        RefreshSnapshot();
+    }
 
     private void RefreshSnapshot()
     {
@@ -253,7 +273,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("qbasicStudio.playPcm8", Convert.ToBase64String(samples), sampleRate, Session.Config.PcSpeakerVolume);
+            await JS.InvokeVoidAsync("qbasicStudio.playPcm8", Convert.ToBase64String(samples), sampleRate, Session.Config.SoundCardVolume);
         }
         catch { }
     }
@@ -267,7 +287,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("qbasicStudio.playMidi", seq.ToFlatArray(), Session.Config.PcSpeakerVolume);
+            await JS.InvokeVoidAsync("qbasicStudio.playMidi", seq.ToFlatArray(), Session.Config.SoundCardVolume);
         }
         catch { }
     }

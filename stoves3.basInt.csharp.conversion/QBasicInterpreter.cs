@@ -79,6 +79,7 @@ namespace stoves3.basInt.csharp.conversion
             public Dictionary<string, UdtInstance> UdtCells { get; } = new Dictionary<string, UdtInstance>();
             public byte[] BinaryBuffer { get; set; }
             public bool BinaryBufferDirty { get; set; } = true;
+            public bool CellsDirty { get; set; }
 
             public int ElementByteSize => ElementType switch
             {
@@ -135,13 +136,14 @@ namespace stoves3.basInt.csharp.conversion
                 byte[] packed = new byte[Math.Max(count * elemSize, BinaryBuffer?.Length ?? 0)];
                 if (BinaryBuffer != null && BinaryBuffer.Length > 0)
                 {
-                    Array.Copy(BinaryBuffer, packed, Math.Min(BinaryBuffer.Length, packed.Length));
+                    System.Buffer.BlockCopy(BinaryBuffer, 0, packed, 0, Math.Min(BinaryBuffer.Length, packed.Length));
                 }
 
                 for (int i = 0; i < count; i++)
                 {
                     int idx = lb + i;
-                    if (!Cells.TryGetValue(idx.ToString(), out var v)) continue;
+                    string key = (uint)idx < (uint)SmallIndexKeys.Length ? SmallIndexKeys[idx] : idx.ToString();
+                    if (!Cells.TryGetValue(key, out var v)) continue;
                     double num = v.AsDouble();
                     int off = i * elemSize;
                     switch (ElementType)
@@ -165,13 +167,13 @@ namespace stoves3.basInt.csharp.conversion
                         case QBasicDataType.Single:
                         {
                             var bytes = BitConverter.GetBytes((float)num);
-                            Array.Copy(bytes, 0, packed, off, 4);
+                            System.Buffer.BlockCopy(bytes, 0, packed, off, 4);
                             break;
                         }
                         case QBasicDataType.Double:
                         {
                             var bytes = BitConverter.GetBytes(num);
-                            Array.Copy(bytes, 0, packed, off, 8);
+                            System.Buffer.BlockCopy(bytes, 0, packed, off, 8);
                             break;
                         }
                         default:
@@ -186,6 +188,7 @@ namespace stoves3.basInt.csharp.conversion
 
                 BinaryBuffer = packed;
                 BinaryBufferDirty = false;
+                CellsDirty = false;
                 return packed;
             }
 
@@ -193,19 +196,7 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (spriteBytes == null || spriteBytes.Length == 0) return;
                 int byteOff = startIndex.HasValue ? GetByteOffsetForIndex(startIndex.Value) : 0;
-                int needed = byteOff + spriteBytes.Length;
-
-                if (BinaryBuffer == null || BinaryBuffer.Length < needed)
-                {
-                    byte[] grown = new byte[Math.Max(DeclaredByteCapacity, needed)];
-                    if (BinaryBuffer != null) Array.Copy(BinaryBuffer, grown, BinaryBuffer.Length);
-                    BinaryBuffer = grown;
-                }
-                Array.Copy(spriteBytes, 0, BinaryBuffer, byteOff, spriteBytes.Length);
-                BinaryBufferDirty = false;
-
-                // Sync written bytes back into numeric array elements (so loops like oldback(i) = back(i) preserve sprite bytes)
-                SyncRangeToCells(byteOff, spriteBytes.Length);
+                WriteRawBlock(byteOff, spriteBytes, spriteBytes.Length);
             }
 
             public byte[] ReadSpriteAtIndex(int? startIndex)
@@ -219,32 +210,92 @@ namespace stoves3.basInt.csharp.conversion
                 if (byteOff + 4 > buf.Length) return null;
 
                 byte[] slice = new byte[buf.Length - byteOff];
-                Array.Copy(buf, byteOff, slice, 0, slice.Length);
+                System.Buffer.BlockCopy(buf, byteOff, slice, 0, slice.Length);
                 return slice;
             }
 
             public byte ReadRawByte(int byteOffset)
             {
-                var buf = GetOrPackSpriteBytes();
+                var buf = (BinaryBuffer != null && !BinaryBufferDirty) ? BinaryBuffer : GetOrPackSpriteBytes();
                 if (buf == null || (uint)byteOffset >= (uint)buf.Length) return 0;
                 return buf[byteOffset];
+            }
+
+            public void ReadRawBlock(int byteOffset, byte[] dst, int length)
+            {
+                if (dst == null || length <= 0) return;
+                var buf = (BinaryBuffer != null && !BinaryBufferDirty) ? BinaryBuffer : GetOrPackSpriteBytes();
+                if (buf == null || byteOffset >= buf.Length || byteOffset < 0)
+                {
+                    Array.Clear(dst, 0, length);
+                    return;
+                }
+                int avail = Math.Min(length, buf.Length - byteOffset);
+                System.Buffer.BlockCopy(buf, byteOffset, dst, 0, avail);
+                if (avail < length) Array.Clear(dst, avail, length - avail);
             }
 
             public void WriteRawByte(int byteOffset, byte value)
             {
                 if (byteOffset < 0) return;
-                var buf = GetOrPackSpriteBytes();
+                var buf = (BinaryBuffer != null && !BinaryBufferDirty) ? BinaryBuffer : GetOrPackSpriteBytes();
                 if (buf == null || byteOffset >= buf.Length)
                 {
                     int newLen = Math.Max(DeclaredByteCapacity, byteOffset + 16);
                     byte[] grown = new byte[newLen];
-                    if (buf != null) Array.Copy(buf, grown, buf.Length);
+                    if (buf != null) System.Buffer.BlockCopy(buf, 0, grown, 0, buf.Length);
                     BinaryBuffer = grown;
                     buf = grown;
                 }
                 buf[byteOffset] = value;
                 BinaryBufferDirty = false;
-                SyncRangeToCells(byteOffset, 1);
+                CellsDirty = true;
+            }
+
+            public void WriteRawBlock(int byteOffset, byte[] src, int length)
+            {
+                if (src == null || length <= 0 || byteOffset < 0) return;
+                var buf = (BinaryBuffer != null && !BinaryBufferDirty) ? BinaryBuffer : GetOrPackSpriteBytes();
+                int needed = byteOffset + length;
+                if (buf == null || buf.Length < needed)
+                {
+                    int newLen = Math.Max(DeclaredByteCapacity, needed);
+                    byte[] grown = new byte[newLen];
+                    if (buf != null) System.Buffer.BlockCopy(buf, 0, grown, 0, buf.Length);
+                    BinaryBuffer = grown;
+                    buf = grown;
+                }
+                System.Buffer.BlockCopy(src, 0, buf, byteOffset, Math.Min(length, src.Length));
+                BinaryBufferDirty = false;
+                CellsDirty = true;
+            }
+
+            public bool TryReadNumericFromBuffer(int index, out QBasicValue value)
+            {
+                value = default;
+                if (BinaryBuffer == null || BinaryBufferDirty || LowerBounds == null || LowerBounds.Length != 1)
+                    return false;
+                if (ElementType is not (QBasicDataType.Integer or QBasicDataType.Long or QBasicDataType.Single or QBasicDataType.Double))
+                    return false;
+                int off = (index - LowerBounds[0]) * ElementByteSize;
+                if (off < 0 || off + ElementByteSize > BinaryBuffer.Length) return false;
+                double val = ElementType switch
+                {
+                    QBasicDataType.Integer => BitConverter.ToInt16(BinaryBuffer, off),
+                    QBasicDataType.Long => BitConverter.ToInt32(BinaryBuffer, off),
+                    QBasicDataType.Single => BitConverter.ToSingle(BinaryBuffer, off),
+                    QBasicDataType.Double => BitConverter.ToDouble(BinaryBuffer, off),
+                    _ => 0
+                };
+                value = QBasicValue.FromNumber(val, ElementType);
+                return true;
+            }
+
+            public void SyncBufferToCellsIfDirty()
+            {
+                if (!CellsDirty || BinaryBuffer == null) return;
+                SyncRangeToCells(0, BinaryBuffer.Length);
+                CellsDirty = false;
             }
 
             private void SyncRangeToCells(int byteOff, int byteLen)
@@ -768,15 +819,15 @@ namespace stoves3.basInt.csharp.conversion
                     _paceOriginInst = inst;
                 }
                 long deltaInst = inst - _paceOriginInst;
-                int checkEvery = targetSps >= 10000 ? 64 : (targetSps >= 2000 ? 16 : 1);
+                int checkEvery = targetSps >= 40000 ? 256 : (targetSps >= 10000 ? 64 : (targetSps >= 2000 ? 16 : 1));
                 if (deltaInst > 0 && (deltaInst % checkEvery) == 0)
                 {
                     double expectedMs = deltaInst * (1000.0 / targetSps);
                     double actualMs = _stopwatch.Elapsed.TotalMilliseconds - _paceOriginMs;
                     double aheadMs = expectedMs - actualMs;
-                    if (aheadMs >= 10.0)
+                    if (aheadMs >= 8.0)
                     {
-                        int delayMs = Math.Min(40, (int)aheadMs);
+                        int delayMs = Math.Min(30, (int)aheadMs);
                         return DelayAndContinueAsync(delayMs, ct);
                     }
                     if (aheadMs < -50.0)
@@ -789,10 +840,10 @@ namespace stoves3.basInt.csharp.conversion
             else
             {
                 _lastPaceSps = 0;
-                if ((inst & 4095) == 0)
+                if ((inst & 8191) == 0)
                 {
                     double nowMs = _stopwatch.Elapsed.TotalMilliseconds;
-                    if (nowMs - _lastYieldMs >= 16.0)
+                    if (nowMs - _lastYieldMs >= 12.0)
                     {
                         _lastYieldMs = nowMs;
                         return YieldCpuAsync();
@@ -1723,20 +1774,24 @@ namespace stoves3.basInt.csharp.conversion
                 payload = raw;
             }
 
+            int phys = PcMemoryMap.ToPhysicalAddress(_currentDefSeg, offset);
             if (_currentDefSeg == 0xA000)
             {
                 _host.Screen.WriteVideoMemory(offset, payload);
             }
+            else if (VirtualEms.IsFrameAddress(phys))
+            {
+                _memory.Ems.WriteBlock(phys, payload, 0, payload.Length);
+            }
             else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName))
             {
                 var arr = GetOrCreateArray(arrName);
-                arr.BinaryBuffer = payload;
-                arr.BinaryBufferDirty = false;
+                arr.WriteRawBlock(Math.Max(0, offset), payload, payload.Length);
             }
             else
             {
-                // Fallback: load directly to video memory if 64000-byte full screen BSAVE
-                if (payload.Length >= 60000) _host.Screen.WriteVideoMemory(offset, payload);
+                for (int i = 0; i < payload.Length; i++)
+                    _memory.WriteByte(_currentDefSeg, (offset + i) & 0xFFFF, payload[i], _host);
             }
         }
 
@@ -2980,6 +3035,53 @@ namespace stoves3.basInt.csharp.conversion
             long? recPos = stmt.RecordPosition != null ? EvalExpr(stmt.RecordPosition, frame).AsLong() : null;
             if (stmt.Target == null) return;
 
+            if (string.IsNullOrEmpty(stmt.Target.MemberField))
+            {
+                UdtInstance udt = null;
+                if (stmt.Target.ArrayIndices != null && stmt.Target.ArrayIndices.Count > 0)
+                {
+                    int[] idxs = stmt.Target.ArrayIndices.Select(a => EvalExpr(a, frame).AsInt()).ToArray();
+                    TryGetUdtArrayElement(stmt.Target.VariableName, idxs, out udt);
+                }
+                else
+                {
+                    TryGetUdtVariable(stmt.Target.VariableName, frame, out udt);
+                }
+
+                if (udt != null && _program.UserTypes.TryGetValue(udt.TypeName, out var typeDef))
+                {
+                    bool first = true;
+                    foreach (var field in typeDef.Fields)
+                    {
+                        long? pos = first ? recPos : null;
+                        first = false;
+                        var fType = ParseExplicitType(field.TypeName, field.Name);
+                        switch (fType)
+                        {
+                            case QBasicDataType.Integer:
+                                udt.Fields[field.Name] = QBasicValue.FromInt(BitConverter.ToInt16(_fileManager.ReadBinaryBytes(handle, 2, pos), 0));
+                                break;
+                            case QBasicDataType.Long:
+                                udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToInt32(_fileManager.ReadBinaryBytes(handle, 4, pos), 0), QBasicDataType.Long);
+                                break;
+                            case QBasicDataType.Single:
+                                udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToSingle(_fileManager.ReadBinaryBytes(handle, 4, pos), 0), QBasicDataType.Single);
+                                break;
+                            case QBasicDataType.Double:
+                                udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToDouble(_fileManager.ReadBinaryBytes(handle, 8, pos), 0), QBasicDataType.Double);
+                                break;
+                            case QBasicDataType.String:
+                            {
+                                int sLen = field.FixedStringLength > 0 ? field.FixedStringLength : (udt.Fields.TryGetValue(field.Name, out var curF) ? curF.AsString().Length : 0);
+                                udt.Fields[field.Name] = QBasicValue.FromString(QBasicLibrary.BytesToQBasicString(_fileManager.ReadBinaryBytes(handle, sLen, pos)));
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+
             var dt = ResolveTargetType(stmt.Target, frame);
             switch (dt)
             {
@@ -3513,6 +3615,11 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     arr = AllocateArray(name, new[] { _program.OptionBase }, new[] { Math.Max(10, index) }, _program.ResolveDefaultType(name), null);
                 }
+                if (arr.CellsDirty)
+                {
+                    if (arr.TryReadNumericFromBuffer(index, out var bufVal)) return bufVal;
+                    arr.SyncBufferToCellsIfDirty();
+                }
                 string key = IndexKey(index);
                 if (arr.Cells.TryGetValue(key, out var val)) return val;
                 return arr.ElementType == QBasicDataType.String
@@ -3529,6 +3636,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     arr = AllocateArray(name, new[] { _program.OptionBase }, new[] { Math.Max(10, index) }, _program.ResolveDefaultType(name), null);
                 }
+                if (arr.CellsDirty) arr.SyncBufferToCellsIfDirty();
                 string key = IndexKey(index);
                 arr.Cells[key] = value.CoerceTo(arr.ElementType);
                 arr.BinaryBufferDirty = true;
@@ -3544,6 +3652,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     arr = AllocateArray(name, indices.Select(_ => _program.OptionBase).ToArray(), indices.Select(i => Math.Max(10, i)).ToArray(), _program.ResolveDefaultType(name), null);
                 }
+                if (arr.CellsDirty) arr.SyncBufferToCellsIfDirty();
                 string key = string.Join(",", indices);
                 if (arr.Cells.TryGetValue(key, out var val)) return val;
                 return arr.ElementType == QBasicDataType.String ? QBasicValue.FromString(arr.FixedStringLength > 0 ? new string(' ', arr.FixedStringLength) : "") : QBasicValue.FromNumber(0, arr.ElementType);
@@ -3559,6 +3668,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     arr = AllocateArray(name, indices.Select(_ => _program.OptionBase).ToArray(), indices.Select(i => Math.Max(10, i)).ToArray(), _program.ResolveDefaultType(name), null);
                 }
+                if (arr.CellsDirty) arr.SyncBufferToCellsIfDirty();
                 string key = string.Join(",", indices);
                 arr.Cells[key] = value.CoerceTo(arr.ElementType);
                 arr.BinaryBufferDirty = true;

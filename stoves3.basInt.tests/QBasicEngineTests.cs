@@ -1060,7 +1060,7 @@ END";
                 var interp = new QBasicInterpreter(prog, host);
 
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var runTask = interp.RunAsync(cts.Token);
+                var runTask = Task.Run(() => interp.RunAsync(cts.Token));
 
                 bool ready = await WaitForScreenTextAsync(host.Screen, "Press any key to begin", TimeSpan.FromSeconds(5));
                 Assert.True(ready);
@@ -1393,6 +1393,52 @@ END
         }
 
         [Fact]
+        public async Task EmsBload_WritesToEmsNotVram_And_PaletteVersionTracksSeparately()
+        {
+            var host = new ScriptedTestHost();
+            // Create a synthetic BSAVE payload of 64 bytes with recognizable pattern
+            byte[] bsave = new byte[7 + 64];
+            bsave[0] = 0xFD;
+            bsave[5] = 64;
+            for (int i = 0; i < 64; i++) bsave[7 + i] = (byte)(i + 10);
+            host.FileSystem.WriteFile("C:\\QBASIC\\TILE.BIN", bsave, "Data");
+
+            string src = """
+SCREEN 13
+DIM InRegs AS RegTypeX, OutRegs AS RegTypeX
+InRegs.ax = &H4300: InRegs.bx = 4
+CALL INTERRUPTX(&H67, InRegs, OutRegs)
+hdl% = OutRegs.dx
+InRegs.ax = &H4400: InRegs.bx = 0: InRegs.dx = hdl%
+CALL INTERRUPTX(&H67, InRegs, OutRegs)
+DEF SEG = &HD000
+BLOAD "TILE.BIN", 0
+e0% = PEEK(0): e5% = PEEK(5)
+DEF SEG = &HA000
+v0% = PEEK(0)
+PRINT "EMS0="; e0%; "EMS5="; e5%
+PRINT "VRAM0="; v0%
+END
+""";
+            var prog = QBasicParser.Parse(src, "EMSBLOAD.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.Contains("EMS0= 10", screen);
+            Assert.Contains("EMS5= 15", screen);
+            Assert.Contains("VRAM0= 0", screen);
+
+            long pvBefore = host.Screen.PixelVersion;
+            long palBefore = host.Screen.PaletteVersion;
+            host.Screen.SetPaletteColor(10, 120, 60, 30);
+            Assert.Equal(palBefore + 1, host.Screen.PaletteVersion);
+            Assert.Equal(pvBefore + 1, host.Screen.PixelVersion);
+            Assert.True(host.Config.SoundCardEnabled);
+            Assert.InRange(host.Config.SoundCardVolume, 0.0, 1.0);
+        }
+
+        [Fact]
         public void InkeyInputAnalyzer_DetectsProgramSpecificInkeyKeys()
         {
             var crazy = QBasicParser.Parse(SamplePrograms.LoadCrazyKnightSource(), "CRAZYKNT.BAS");
@@ -1541,13 +1587,14 @@ END
             var interp = new QBasicInterpreter(prog, host);
 
             using var cts = new CancellationTokenSource();
-            var runTask = interp.RunAsync(cts.Token);
+            var runTask = Task.Run(() => interp.RunAsync(cts.Token));
 
             // Wait for SETUP.BAS Init to complete hardware probing and draw menu
-            bool ready = await WaitForScreenTextAsync(host.Screen, "Sound menu", TimeSpan.FromSeconds(6));
+            bool ready = await WaitForScreenTextAsync(host.Screen, "Sound menu", TimeSpan.FromSeconds(3));
             string screen = host.Screen.SnapshotPlainText();
             cts.Cancel();
-            try { await runTask; } catch { }
+            bool exited = await Task.WhenAny(runTask, Task.Delay(1000)) == runTask;
+            Assert.True(exited, $"RunAsync hung on cancel! Line={interp.CurrentBasLine} Status={interp.Status} Err={interp.ErrorMessage}\nScreen:\n{screen}");
 
             Assert.True(screen.Contains("A sound card is available"), $"Screen:\n{screen}");
             Assert.True(ready, $"Expected SETUP.BAS main menu (past EMS & SBMIDI checks). Status={interp.Status} Err={interp.ErrorMessage}\nScreen:\n{screen}");

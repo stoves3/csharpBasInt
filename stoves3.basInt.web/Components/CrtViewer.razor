@@ -150,6 +150,7 @@
     private string _lineInputBox = string.Empty;
     private int _crtScale = 2;
     private long _lastRenderedPixelVersion = -1;
+    private long _lastRenderedPaletteVersion = -1;
     private int _lastRenderedScreenMode = -1;
     private MonitorProfileId _lastMonitorProfile;
     private bool _wasWaitingForLineInput;
@@ -178,30 +179,54 @@
         if (Session.Screen.IsGraphicsMode)
         {
             long pv = Session.Screen.PixelVersion;
+            long palV = Session.Screen.PaletteVersion;
             int mode = Session.Screen.ScreenModeNumber;
-            if (pv != _lastRenderedPixelVersion || mode != _lastRenderedScreenMode || _lastMonitorProfile != Session.Config.MonitorProfileId)
+            var mon = Session.Config.MonitorProfileId;
+
+            bool modeChanged = mode != _lastRenderedScreenMode;
+            bool palChanged = palV != _lastRenderedPaletteVersion || mon != _lastMonitorProfile;
+            long nonPalDelta = (pv - _lastRenderedPixelVersion) - (palV - _lastRenderedPaletteVersion);
+            bool pixelsChanged = modeChanged || _lastRenderedPixelVersion < 0 || nonPalDelta != 0;
+
+            if (pixelsChanged)
             {
                 _lastRenderedPixelVersion = pv;
+                _lastRenderedPaletteVersion = palV;
                 _lastRenderedScreenMode = mode;
-                _lastMonitorProfile = Session.Config.MonitorProfileId;
-                byte[] rgba = Session.Screen.SnapshotRgbaPixels(Session.Config);
-                if (rgba.Length > 0)
+                _lastMonitorProfile = mon;
+                byte[] pixels = Session.Screen.SnapshotIndexedPixels();
+                byte[] pal = Session.Screen.SnapshotPaletteRgb(Session.Config);
+                if (pixels.Length > 0)
                 {
                     try
                     {
-                        await JS.InvokeVoidAsync("qbasicStudio.renderPixelBuffer",
+                        await JS.InvokeVoidAsync("qbasicStudio.renderIndexedFrame",
                             "qbasic-gfx-canvas",
                             Session.Screen.PixelWidth,
                             Session.Screen.PixelHeight,
-                            rgba);
+                            pixels,
+                            pal);
                     }
                     catch { }
                 }
+            }
+            else if (palChanged)
+            {
+                _lastRenderedPixelVersion = pv;
+                _lastRenderedPaletteVersion = palV;
+                _lastMonitorProfile = mon;
+                byte[] pal = Session.Screen.SnapshotPaletteRgb(Session.Config);
+                try
+                {
+                    await JS.InvokeVoidAsync("qbasicStudio.updatePalette", "qbasic-gfx-canvas", pal);
+                }
+                catch { }
             }
         }
         else if (_lastRenderedPixelVersion != -1)
         {
             _lastRenderedPixelVersion = -1;
+            _lastRenderedPaletteVersion = -1;
             _lastRenderedScreenMode = Session.Screen.ScreenModeNumber;
         }
     }
