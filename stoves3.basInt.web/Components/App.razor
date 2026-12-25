@@ -1,3 +1,4 @@
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -10,12 +11,29 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="app.css?v=@AssetVersion("app.css")" />
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>
 <body>
     <Routes @rendermode="InteractiveServer" />
-    <script src="js/qbasicStudio.js"></script>
+    <script src="js/qbasicStudio.js?v=@AssetVersion("js/qbasicStudio.js")"></script>
     <script src="_framework/blazor.web.js"></script>
 </body>
 </html>
+
+@code {
+    private string AssetVersion(string relativePath)
+    {
+        try
+        {
+            string fullPath = System.IO.Path.Combine(Env.WebRootPath, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+            return System.IO.File.Exists(fullPath)
+                ? System.IO.File.GetLastWriteTimeUtc(fullPath).Ticks.ToString("x")
+                : "1";
+        }
+        catch
+        {
+            return "1";
+        }
+    }
+}

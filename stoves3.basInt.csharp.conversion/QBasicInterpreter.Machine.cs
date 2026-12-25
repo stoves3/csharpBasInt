@@ -133,7 +133,8 @@ namespace stoves3.basInt.csharp.conversion
             var cpu = CreateCpu();
             cpu.DS = 0x5000;
             cpu.ES = 0x5000;
-            if (!cpu.CallFar(_currentDefSeg, entryOffset, 0x9F00, 0xFFFE, pushedWords))
+            // Stack top at 8F00:FFFE (phys 9EFFE) — safely in conventional RAM below VGA VRAM (A0000h-AFFFFh).
+            if (!cpu.CallFar(_currentDefSeg, entryOffset, 0x8F00, 0xFFFE, pushedWords))
                 throw new InvalidOperationException(cpu.LastError ?? $"CALL ABSOLUTE(&H{entryOffset:X4}) failed.");
 
             foreach (var wb in writebacks)
@@ -163,7 +164,8 @@ namespace stoves3.basInt.csharp.conversion
             {
                 var cpu = CreateCpu();
                 cpu.MaxInstructions = 50_000;
-                cpu.RunInterrupt(seg, off, 0x9E00, 0xFFFE);
+                // Stack top at 8D00:FFFE (phys 9CFFE) — safely below CallFar stack and VGA VRAM.
+                cpu.RunInterrupt(seg, off, 0x8D00, 0xFFFE);
             }
         }
 

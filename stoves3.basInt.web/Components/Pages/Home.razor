@@ -8,36 +8,42 @@
 <div class="studio-shell">
     <!-- Top Workbench Toolbar -->
     <header class="topbar">
-        <div class="tb-left">
-            <div class="topbar-brand" title="csharpBasInt — QBasic / QuickBasic → .NET 8 Studio">
-                <div class="brand-mark">QB</div>
-                <span class="brand-title">csharpBasInt</span>
+        <div class="topbar-brand" title="csharpBasInt — QBasic / QuickBasic → .NET 8 Studio">
+            <div class="brand-mark">QB</div>
+            <div>
+                <h1 class="brand-title">csharpBasInt</h1>
+                <p class="brand-sub">QBasic / QuickBasic → .NET 8 Studio</p>
             </div>
+        </div>
 
-            <select id="sample-select" class="tb-select" aria-label="Select Program" value="@Session.ActiveProgramId" @onchange="OnProgramSelectChanged">
-                @foreach (var entry in Session.ProgramCatalog)
-                {
-                    <option value="@entry.Id">@entry.FileName — @entry.Title</option>
-                }
-            </select>
+        <div class="topbar-center">
+            <div class="program-picker">
+                <label for="sample-select" class="sr-only">Select Program</label>
+                <select id="sample-select" class="hw-select program-select" value="@Session.ActiveProgramId" @onchange="OnProgramSelectChanged">
+                    @foreach (var entry in Session.ProgramCatalog)
+                    {
+                        <option value="@entry.Id">@entry.FileName — @entry.Title</option>
+                    }
+                </select>
+            </div>
 
             <div class="transport-group" role="group" aria-label="Execution Controls">
                 @if (_telemetry?.Status == ExecutionStatus.Running || _telemetry?.Status == ExecutionStatus.WaitingForInput)
                 {
-                    <button type="button" id="btn-pause" class="tb-btn tb-btn-warn" @onclick="OnPauseClick">
-                        ⏸ Pause
+                    <button type="button" id="btn-pause" class="btn btn-warn" @onclick="OnPauseClick">
+                        Pause
                     </button>
                 }
                 else
                 {
-                    <button type="button" id="btn-run" class="tb-btn tb-btn-run" @onclick="OnRunClick">
-                        ▶ @(_telemetry?.Status == ExecutionStatus.Paused ? "Resume" : "Run")
+                    <button type="button" id="btn-run" class="btn btn-primary" @onclick="OnRunClick">
+                        @(_telemetry?.Status == ExecutionStatus.Paused ? "Resume" : "Run")
                     </button>
                 }
-                <button type="button" id="btn-step" class="tb-btn" @onclick="OnStepClick" title="Execute one QBasic statement">
+                <button type="button" id="btn-step" class="btn btn-secondary" @onclick="OnStepClick" title="Execute one QBasic statement">
                     Step
                 </button>
-                <button type="button" id="btn-stop" class="tb-btn" @onclick="OnResetClick" title="Stop and reset virtual PC">
+                <button type="button" id="btn-stop" class="btn btn-ghost" @onclick="OnResetClick" title="Stop and reset virtual PC">
                     Reset
                 </button>
             </div>
@@ -47,60 +53,55 @@
             </span>
         </div>
 
-        <div class="tb-right">
-            <div class="tb-group" role="group" aria-label="Upload and Download">
-                <label class="tb-btn tb-btn-upload @(_isUploading ? "is-busy" : "")"
-                       for="top-bas-upload"
-                       title="Upload a .BAS file, companion assets, or a .ZIP package">
-                    ↑ @(_isUploading ? "..." : "Upload")
-                    <InputFile id="top-bas-upload"
-                               OnChange="OnTopUploadAsync"
-                               multiple
-                               accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.spr,.bin,.BIN,.mid,.MID,.cfg,.CFG,.wwd,.WWD"
-                               style="display:none;" />
-                </label>
+        <div class="topbar-actions">
+            <label class="btn btn-secondary upload-btn @(_isUploading ? "is-busy" : "")"
+                   for="top-bas-upload"
+                   title="Upload a .BAS file, companion assets, or a .ZIP package containing source code and dependencies">
+                @(_isUploading ? "Processing..." : "Upload .BAS / ZIP")
+                <InputFile id="top-bas-upload"
+                           OnChange="OnTopUploadAsync"
+                           multiple
+                           accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.spr,.bin,.BIN,.mid,.MID,.cfg,.CFG,.wwd,.WWD"
+                           style="display:none;" />
+            </label>
 
-                <div class="tb-seg" role="group" aria-label="Downloads">
-                    <button type="button" id="btn-download-bas" class="tb-seg-btn"
-                            @onclick="OnDownloadBasAsync"
-                            disabled="@(Session.ActiveCatalogEntry == null)"
-                            title="Download original QBasic source (@(Session.ActiveCatalogEntry?.FileName ?? ".BAS"))">
-                        ↓ .BAS
-                    </button>
-                    @if (Session.HasSourceZip)
-                    {
-                        <button type="button" id="btn-download-zip" class="tb-seg-btn"
-                                @onclick="OnDownloadZipAsync"
-                                title="Download original ZIP archive (@Session.SourceZipFileName)">
-                            ↓ .ZIP
-                        </button>
-                    }
-                    <button type="button" id="btn-export-console" class="tb-seg-btn tb-seg-accent"
-                            @onclick="OnExportConsoleAppAsync"
-                            title="Download standalone transpiled .NET 8 Console App (.zip)">
-                        ↓ .NET
-                    </button>
-                </div>
-            </div>
+            <button type="button" id="btn-download-bas" class="btn btn-secondary"
+                    @onclick="OnDownloadBasAsync"
+                    disabled="@(Session.ActiveCatalogEntry == null)"
+                    title="Download original QBasic source (@(Session.ActiveCatalogEntry?.FileName ?? ".BAS"))">
+                .BAS
+            </button>
 
-            <span class="tb-divider" aria-hidden="true"></span>
-
-            <div class="tb-seg tb-seg-panels" role="group" aria-label="Panel Visibility">
-                <button type="button" id="btn-toggle-internals"
-                        class="tb-seg-btn tb-panel-btn @(_showInternals ? "is-open is-active" : "")"
-                        aria-pressed="@_showInternals.ToString().ToLowerInvariant()"
-                        @onclick="ToggleInternals"
-                        title="@(_showInternals ? "Hide PC Internals" : "Show PC Internals")">
-                    <span class="toggle-dot"></span>Internals
+            @if (Session.HasSourceZip)
+            {
+                <button type="button" id="btn-download-zip" class="btn btn-secondary"
+                        @onclick="OnDownloadZipAsync"
+                        title="Download original uploaded ZIP archive (@Session.SourceZipFileName)">
+                    .ZIP
                 </button>
-                <button type="button" id="btn-toggle-code"
-                        class="tb-seg-btn tb-panel-btn @(_showCodePanel ? "is-open is-active" : "")"
-                        aria-pressed="@_showCodePanel.ToString().ToLowerInvariant()"
-                        @onclick="ToggleCodePanel"
-                        title="@(_showCodePanel ? "Hide Code Studio" : "Show Code Studio")">
-                    <span class="toggle-dot"></span>Code
-                </button>
-            </div>
+            }
+
+            <button type="button" id="btn-export-console" class="btn btn-accent"
+                    @onclick="OnExportConsoleAppAsync"
+                    title="Download standalone transpiled .NET 8 Console App (.zip)">
+                .NET App
+            </button>
+
+            <button type="button" id="btn-toggle-internals"
+                    class="btn btn-panel-toggle @(_showInternals ? "is-active is-open" : "")"
+                    aria-pressed="@_showInternals.ToString().ToLowerInvariant()"
+                    @onclick="ToggleInternals"
+                    title="@(_showInternals ? "Hide PC Internals" : "Show PC Internals")">
+                <span class="toggle-dot"></span>Internals
+            </button>
+
+            <button type="button" id="btn-toggle-code"
+                    class="btn btn-panel-toggle @(_showCodePanel ? "is-active is-open" : "")"
+                    aria-pressed="@_showCodePanel.ToString().ToLowerInvariant()"
+                    @onclick="ToggleCodePanel"
+                    title="@(_showCodePanel ? "Hide Code Studio" : "Show Code Studio")">
+                <span class="toggle-dot"></span>Code
+            </button>
         </div>
     </header>
 

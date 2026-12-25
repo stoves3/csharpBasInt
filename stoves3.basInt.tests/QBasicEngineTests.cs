@@ -1273,7 +1273,7 @@ END";
                 Write8 = (seg, off, v) => ram[((seg & 0xFFFF) * 16 + (off & 0xFFFF)) & 0xFFFFF] = v
             };
             // BlastPset(BYVAL Segment, BYVAL Offset, BYVAL x, BYVAL y, BYVAL col)
-            Assert.True(cpu.CallFar(0x6000, 0, 0x9F00, 0xFFFE, new[] { 0xA000, 0, 10, 20, 42 }));
+            Assert.True(cpu.CallFar(0x6000, 0, 0x8F00, 0xFFFE, new[] { 0xA000, 0, 10, 20, 42 }));
             Assert.Equal(42, ram[0xA0000 + 20 * 320 + 10]);
         }
 
@@ -1342,6 +1342,54 @@ END
             Assert.Contains("MIDIERR= 0", screen);
             Assert.True(host.PlayedMidis.Count > 0, $"MidiStart={host.Memory.Audio.MidiStartCount} Song={host.Memory.Audio.MidiSongSegment:X4}:{host.Memory.Audio.MidiSongOffset:X4} Playing={host.Memory.Audio.MidiPlaying}");
             Assert.True(host.MidiStops >= 1);
+        }
+
+        [Fact]
+        public async Task Wetspot2_FullStartup_RunsWithoutError5()
+        {
+            string dir = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2";
+            if (!Directory.Exists(dir)) return;
+
+            var host = new ScriptedTestHost();
+            foreach (var f in Directory.GetFiles(dir))
+            {
+                string name = Path.GetFileName(f).ToUpperInvariant();
+                if (name.EndsWith(".BIN"))
+                    host.FileSystem.WriteFile($"C:\\QBASIC\\{name}", File.ReadAllBytes(f), "Data");
+                else
+                    host.FileSystem.WriteTextFile($"C:\\QBASIC\\{name}", Cp437.DecodeBasBytes(File.ReadAllBytes(f)), "Program");
+            }
+
+            // Synthesize minimal WETSPOT2.CFG
+            var cfg = new byte[128];
+            BitConverter.GetBytes((short)0x220).CopyTo(cfg, 0);
+            BitConverter.GetBytes((short)1).CopyTo(cfg, 2);
+            BitConverter.GetBytes((short)15).CopyTo(cfg, 4);
+            BitConverter.GetBytes((short)(-1)).CopyTo(cfg, 6);
+            BitConverter.GetBytes((short)(-1)).CopyTo(cfg, 8);
+            host.FileSystem.WriteFile("C:\\QBASIC\\WETSPOT2.CFG", cfg, "Data");
+            host.FileSystem.WriteFile("C:\\QBASIC\\WETSPOT2.WWD", new byte[] { (byte)'W', (byte)'2', (byte)'W', (byte)'D', 0xFE, 1, 0 }, "Data");
+            var spritesBload = new byte[32];
+            spritesBload[0] = 0xFD; spritesBload[5] = 0x10;
+            host.FileSystem.WriteFile("C:\\QBASIC\\SPRITES.BIN", spritesBload, "Data");
+
+            string main = Cp437.DecodeBasBytes(File.ReadAllBytes(Path.Combine(dir, "WETSPOT2.BAS")));
+            // Comment out ON ERROR so real exception surfaces with line and stack trace
+            main = main.Replace("ON ERROR GOTO ErrorHandler", "' ON ERROR GOTO ErrorHandler");
+            var prog = QBasicParser.Parse(main, "WETSPOT2.BAS", new VfsBasSourceResolver(host.FileSystem));
+            var interp = new QBasicInterpreter(prog, host);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            try
+            {
+                await interp.RunAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.True(interp.Status != ExecutionStatus.Error,
+                $"Status={interp.Status}\nErr={interp.ErrorMessage}\nBasLine={interp.CurrentBasLine}\nScreen:\n{screen}");
+            Assert.DoesNotContain("error code #5", screen, StringComparison.OrdinalIgnoreCase);
         }
 
         [Fact]

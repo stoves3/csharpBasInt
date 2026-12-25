@@ -162,6 +162,8 @@ namespace stoves3.basInt.csharp.core
         private int _dacWriteIndex;
         private int _dacComponent;
         private byte _dacR, _dacG;
+        private int _dacReadIndex;
+        private int _dacReadComponent;
         private int _nextDosSegment = 0x7000;
         private int _customIsr9Segment;
         /// <summary>LIM EMS 4.0 expanded memory (page frame at D000h, INT 67h) - always present in the emulated PC.</summary>
@@ -198,6 +200,8 @@ namespace stoves3.basInt.csharp.core
                 _keyboardLockFlags = 0x20; // Default IBM PC boot state: NumLock ON, CapsLock OFF
                 _dacWriteIndex = 0;
                 _dacComponent = 0;
+                _dacReadIndex = 0;
+                _dacReadComponent = 0;
                 _nextDosSegment = 0x7000;
                 _customIsr9Segment = 0;
                 _lastScanCodeByte = 0;
@@ -391,7 +395,7 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 int paras = Math.Max(1, paragraphs);
-                if (_nextDosSegment + paras >= 0x9F00)
+                if (_nextDosSegment + paras >= 0x8C00)
                 {
                     allocatedSegment = 0;
                     return false;
@@ -653,7 +657,12 @@ namespace stoves3.basInt.csharp.core
                 }
 
                 if (screen == null) return;
-                if (port == 0x3C8)
+                if (port == 0x3C7)
+                {
+                    _dacReadIndex = value;
+                    _dacReadComponent = 0;
+                }
+                else if (port == 0x3C8)
                 {
                     _dacWriteIndex = value;
                     _dacComponent = 0;
@@ -685,6 +694,7 @@ namespace stoves3.basInt.csharp.core
         /// Emulates IBM PC hardware I/O port reads for QBasic INP(port):
         /// - Port 0040h: 8253/8254 PIT Channel 0 counter (alternating low byte / high byte)
         /// - Port 0060h: 8042 Keyboard Controller scancode byte
+        /// - Port 03C9h: VGA DAC Palette RGB read data (6-bit R, G, B cycling after OUT &amp;H3C7)
         /// - Port 03DAh: VGA Input Status Register 1 (VSync / HSync toggle)
         /// </summary>
         public byte HandleInPort(int port, IQBasicHost host)
@@ -707,6 +717,27 @@ namespace stoves3.basInt.csharp.core
                 if (port == 0x60)
                 {
                     return _lastScanCodeByte;
+                }
+
+                if (port == 0x3C9 && host?.Screen != null)
+                {
+                    var (r, g, b) = host.Screen.GetPaletteColor(_dacReadIndex);
+                    byte val = _dacReadComponent switch
+                    {
+                        0 => (byte)(r >> 2),
+                        1 => (byte)(g >> 2),
+                        _ => (byte)(b >> 2)
+                    };
+                    if (_dacReadComponent == 2)
+                    {
+                        _dacReadIndex = (_dacReadIndex + 1) & 0xFF;
+                        _dacReadComponent = 0;
+                    }
+                    else
+                    {
+                        _dacReadComponent++;
+                    }
+                    return val;
                 }
 
                 if (port == 0x3DA)
