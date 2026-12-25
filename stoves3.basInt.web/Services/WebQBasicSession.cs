@@ -12,13 +12,13 @@ using stoves3.basInt.sourceSample;
 
 namespace stoves3.basInt.web.Services
 {
-    public record ExportArchiveEntry(string FileName, byte[] ZipBytes, DateTime CreatedUtc);
+    public record ExportArchiveEntry(string FileName, byte[] Bytes, DateTime CreatedUtc, string ContentType = "application/zip");
 
     public class ExportArchiveStore
     {
         private readonly ConcurrentDictionary<string, ExportArchiveEntry> _items = new();
 
-        public string Store(string fileName, byte[] bytes)
+        public string Store(string fileName, byte[] bytes, string contentType = "application/zip")
         {
             var cutoff = DateTime.UtcNow.AddMinutes(-30);
             foreach (var kv in _items)
@@ -27,7 +27,7 @@ namespace stoves3.basInt.web.Services
             }
 
             string id = Guid.NewGuid().ToString("N");
-            _items[id] = new ExportArchiveEntry(fileName, bytes, DateTime.UtcNow);
+            _items[id] = new ExportArchiveEntry(fileName, bytes, DateTime.UtcNow, contentType);
             return id;
         }
 
@@ -46,7 +46,7 @@ namespace stoves3.basInt.web.Services
     /// VirtualFileSystem, SystemConfig, PC Speaker events, Program Catalog (built-in + uploaded/ZIP),
     /// C# Transpiler, and Pausable Interpreter.
     /// </summary>
-    public class WebQBasicSession : IQBasicHost, IDisposable
+    public class WebQBasicSession : IQBasicHost, IAudioSink, IDisposable
     {
         private readonly ExportArchiveStore _exportStore;
         private readonly ConcurrentQueue<string> _keyQueue = new();
@@ -71,6 +71,9 @@ namespace stoves3.basInt.web.Services
         public TranspileResult CurrentTranspile { get; private set; }
         public QBasicInterpreter Interpreter { get; private set; }
         public List<RuntimeLogEntry> Logs { get; } = new();
+        public IReadOnlyList<QuickKeyBinding> DetectedQuickKeys { get; private set; } = InkeyInputAnalyzer.DefaultQuickKeys;
+        public bool HasSourceZip => ActiveCatalogEntry?.SourceZipBytes is { Length: > 0 };
+        public string SourceZipFileName => ActiveCatalogEntry?.SourceZipFileName;
 
         public bool IsImporting { get; private set; }
         public ImportProgressReport CurrentImportProgress { get; private set; }
@@ -87,6 +90,11 @@ namespace stoves3.basInt.web.Services
 
         public event Action UiChanged;
         public event Func<SpeakerToneEvent, Task> SpeakerToneRequested;
+        public event Func<byte[], int, Task> PcmRequested;
+        public event Func<Task> PcmStopRequested;
+        public event Func<MidiSequence, Task> MidiRequested;
+        public event Func<Task> MidiStopRequested;
+        public IAudioSink AudioSink => this;
 
         public WebQBasicSession(ExportArchiveStore exportStore)
         {
@@ -105,6 +113,7 @@ namespace stoves3.basInt.web.Services
                     SourceOrigin = "Built-in",
                     DosPath = $"C:\\QBASIC\\{sample.FileName.ToUpperInvariant()}",
                     SourceCode = sample.SourceCode,
+                    OriginalSourceBytes = stoves3.basInt.csharp.basFuncs.QBasicLibrary.StringToFixedBytes(sample.SourceCode, sample.SourceCode?.Length ?? 0),
                     Program = parsed,
                     Transpiled = transpiled
                 });
@@ -143,8 +152,9 @@ namespace stoves3.basInt.web.Services
             }
 
             ActiveCatalogEntry = entry;
-            CurrentProgram = entry.Program ?? QBasicParser.Parse(entry.SourceCode, entry.FileName);
+            CurrentProgram = entry.Program ?? QBasicParser.Parse(entry.SourceCode, entry.FileName, new VfsBasSourceResolver(FileSystem));
             CurrentTranspile = entry.Transpiled ?? QBasicToCSharpTranspiler.Transpile(CurrentProgram);
+            DetectedQuickKeys = InkeyInputAnalyzer.Analyze(CurrentProgram);
             Interpreter = new QBasicInterpreter(CurrentProgram, this, CurrentTranspile.BasToCSharpLineMap);
             Interpreter.StateChanged += NotifyChanged;
 
@@ -176,7 +186,7 @@ namespace stoves3.basInt.web.Services
                 FileSystem.WriteTextFile(dosPath, sourceText, "Program");
             }
 
-            var parsed = QBasicParser.Parse(sourceText, safeName);
+            var parsed = QBasicParser.Parse(sourceText, safeName, new VfsBasSourceResolver(FileSystem));
             var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
 
             var entry = new ConvertedProgramEntry
@@ -186,6 +196,7 @@ namespace stoves3.basInt.web.Services
                 SourceOrigin = sourceOrigin,
                 DosPath = dosPath,
                 SourceCode = sourceText,
+                OriginalSourceBytes = stoves3.basInt.csharp.basFuncs.QBasicLibrary.StringToFixedBytes(sourceText, sourceText?.Length ?? 0),
                 Program = parsed,
                 Transpiled = transpiled
             };
@@ -205,7 +216,7 @@ namespace stoves3.basInt.web.Services
             StopExecution();
 
             string fileName = ActiveCatalogEntry.FileName;
-            var parsed = QBasicParser.Parse(updatedSourceText, fileName);
+            var parsed = QBasicParser.Parse(updatedSourceText, fileName, new VfsBasSourceResolver(FileSystem));
             var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
 
             var updatedEntry = new ConvertedProgramEntry
@@ -216,6 +227,10 @@ namespace stoves3.basInt.web.Services
                 SourceOrigin = ActiveCatalogEntry.SourceOrigin,
                 DosPath = ActiveCatalogEntry.DosPath,
                 SourceCode = updatedSourceText,
+                MountedAssetPaths = ActiveCatalogEntry.MountedAssetPaths,
+                OriginalSourceBytes = ActiveCatalogEntry.OriginalSourceBytes,
+                SourceZipFileName = ActiveCatalogEntry.SourceZipFileName,
+                SourceZipBytes = ActiveCatalogEntry.SourceZipBytes,
                 Program = parsed,
                 Transpiled = transpiled
             };
@@ -548,7 +563,7 @@ namespace stoves3.basInt.web.Services
             }
             else
             {
-                var parsed = QBasicParser.Parse(sourceText, programName);
+                var parsed = QBasicParser.Parse(sourceText, programName, new VfsBasSourceResolver(FileSystem));
                 var transpiled = QBasicToCSharpTranspiler.Transpile(parsed);
                 var entry = new ConvertedProgramEntry
                 {
@@ -608,6 +623,30 @@ namespace stoves3.basInt.web.Services
             }
         }
 
+        public string CreateOriginalBasDownloadUrl()
+        {
+            if (ActiveCatalogEntry == null) return null;
+            byte[] bytes = ActiveCatalogEntry.OriginalSourceBytes;
+            if (bytes == null || bytes.Length == 0)
+            {
+                string src = ActiveCatalogEntry.SourceCode ?? string.Empty;
+                bytes = Encoding.UTF8.GetBytes(src);
+            }
+            string fileName = string.IsNullOrWhiteSpace(ActiveCatalogEntry.FileName) ? "PROGRAM.BAS" : Path.GetFileName(ActiveCatalogEntry.FileName);
+            string id = _exportStore.Store(fileName, bytes, "application/octet-stream");
+            LogEvent($"Prepared original BAS download ({fileName}, {bytes.Length:N0} bytes).");
+            return $"/api/export/{id}";
+        }
+
+        public string CreateSourceZipDownloadUrl()
+        {
+            if (!HasSourceZip) return null;
+            string fileName = string.IsNullOrWhiteSpace(ActiveCatalogEntry.SourceZipFileName) ? "package.zip" : ActiveCatalogEntry.SourceZipFileName;
+            string id = _exportStore.Store(fileName, ActiveCatalogEntry.SourceZipBytes, "application/zip");
+            LogEvent($"Prepared original ZIP download ({fileName}, {ActiveCatalogEntry.SourceZipBytes.Length:N0} bytes).");
+            return $"/api/export/{id}";
+        }
+
         public string CreateConsoleAppExportUrl()
         {
             if (CurrentProgram == null || CurrentTranspile == null) return null;
@@ -663,6 +702,22 @@ namespace stoves3.basInt.web.Services
                 await Task.Delay(totalMs, cancellationToken);
             }
         }
+
+        public void PlayPcm8(byte[] samples, int sampleRate)
+        {
+            if (samples == null || samples.Length == 0 || !Config.PcSpeakerEnabled) return;
+            _ = PcmRequested?.Invoke(samples, sampleRate);
+        }
+
+        public void StopPcm() => _ = PcmStopRequested?.Invoke();
+
+        public void PlayMidi(MidiSequence sequence)
+        {
+            if (sequence == null || !Config.PcSpeakerEnabled) return;
+            _ = MidiRequested?.Invoke(sequence);
+        }
+
+        public void StopMidi() => _ = MidiStopRequested?.Invoke();
 
         public void LogEvent(string message)
         {

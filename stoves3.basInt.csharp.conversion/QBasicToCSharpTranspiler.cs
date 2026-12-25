@@ -684,6 +684,8 @@ namespace stoves3.basInt.csharp.conversion
                     return SanitizeVar(v.Name);
                 case MemberAccessExpr ma:
                     return $"{EmitExpr(ma.Target)}.{SanitizeVar(ma.FieldName)}";
+                case ByValExpr bv:
+                    return EmitExpr(bv.Inner);
                 case UnaryExpr u:
                     return u.Operator == "NOT"
                         ? $"!IS_TRUE({EmitExpr(u.Operand)})"

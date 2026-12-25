@@ -89,6 +89,16 @@
                     </div>
                 }
             </div>
+            <input id="crt-mobile-kbd-input"
+                   type="text"
+                   class="crt-mobile-kbd-input"
+                   autocomplete="off"
+                   autocorrect="off"
+                   autocapitalize="off"
+                   spellcheck="false"
+                   aria-label="Mobile keyboard input for CRT"
+                   @oninput="HandleMobileSoftInputAsync"
+                   @onkeydown="HandleMobileSoftKeyDown" />
         </div>
 
         <div class="crt-controls-bar">
@@ -110,23 +120,32 @@
                 {
                     <div class="quick-keys" aria-label="Quick keyboard controls">
                         <span class="quick-keys-hint">Click screen to type, or:</span>
-                        <button type="button" id="qkey-1" class="qkey-btn" @onclick='() => SendQuickKey("1")'>1</button>
-                        <button type="button" id="qkey-2" class="qkey-btn" @onclick='() => SendQuickKey("2")'>2</button>
-                        <button type="button" id="qkey-3" class="qkey-btn" @onclick='() => SendQuickKey("3")'>3</button>
-                        <button type="button" id="qkey-4" class="qkey-btn" @onclick='() => SendQuickKey("4")'>4</button>
-                        <button type="button" id="qkey-5" class="qkey-btn" @onclick='() => SendQuickKey("5")'>5</button>
-                        <button type="button" id="qkey-6" class="qkey-btn" @onclick='() => SendQuickKey("6")'>6</button>
-                        <span class="qkey-sep"></span>
-                        <button type="button" id="qkey-up" class="qkey-btn" title="Arrow Up (CHR$(0)+'H')" @onclick='() => SendQuickKey("ArrowUp")'>↑</button>
-                        <button type="button" id="qkey-down" class="qkey-btn" title="Arrow Down (CHR$(0)+'P')" @onclick='() => SendQuickKey("ArrowDown")'>↓</button>
-                        <button type="button" id="qkey-left" class="qkey-btn" title="Arrow Left (CHR$(0)+'K')" @onclick='() => SendQuickKey("ArrowLeft")'>←</button>
-                        <button type="button" id="qkey-right" class="qkey-btn" title="Arrow Right (CHR$(0)+'M')" @onclick='() => SendQuickKey("ArrowRight")'>→</button>
-                        <span class="qkey-sep"></span>
-                        <button type="button" id="qkey-y" class="qkey-btn" @onclick='() => SendQuickKey("Y")'>Y</button>
-                        <button type="button" id="qkey-n" class="qkey-btn" @onclick='() => SendQuickKey("N")'>N</button>
-                        <button type="button" id="qkey-enter" class="qkey-btn qkey-wide" title="Enter (CHR$(13))" @onclick='() => SendQuickKey("Enter")'>ENTER</button>
-                        <button type="button" id="qkey-space" class="qkey-btn qkey-wide" title="Space (CHR$(32))" @onclick='() => SendQuickKey(" ")'>SPACE</button>
-                        <button type="button" id="qkey-esc" class="qkey-btn qkey-wide" title="Escape (CHR$(27))" @onclick='() => SendQuickKey("Escape")'>ESC</button>
+                        @{
+                            var keys = Session.DetectedQuickKeys ?? InkeyInputAnalyzer.DefaultQuickKeys;
+                            string prevGroup = null;
+                            foreach (var qk in keys)
+                            {
+                                if (prevGroup != null && prevGroup != qk.Group)
+                                {
+                                    <span class="qkey-sep"></span>
+                                }
+                                prevGroup = qk.Group;
+                                bool isWide = qk.Label.Length > 2;
+                                <button type="button"
+                                        id="@qk.Id"
+                                        class="qkey-btn @(isWide ? "qkey-wide" : "")"
+                                        title="@qk.Title"
+                                        @onpointerdown="() => Session.SetKeyScanState(qk.KeyValue, true)"
+                                        @onpointerup="() => Session.SetKeyScanState(qk.KeyValue, false)"
+                                        @onpointercancel="() => Session.SetKeyScanState(qk.KeyValue, false)"
+                                        @onclick="() => SendQuickKey(qk.KeyValue)">@qk.Label</button>
+                            }
+                        }
+                        <button type="button"
+                                id="btn-mobile-kbd"
+                                class="qkey-btn qkey-wide mobile-kbd-btn"
+                                title="Open mobile soft keyboard to type directly into the CRT"
+                                @onclick="FocusMobileKeyboardAsync">⌨ Keys</button>
                     </div>
                 }
             </div>
@@ -294,6 +313,35 @@
         await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
         Session.SendKey(key);
         await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private async Task FocusMobileKeyboardAsync()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "crt-mobile-kbd-input");
+    }
+
+    private async Task HandleMobileSoftInputAsync(ChangeEventArgs e)
+    {
+        string text = e.Value?.ToString();
+        if (!string.IsNullOrEmpty(text))
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+            foreach (char ch in text)
+            {
+                Session.SendKey(ch.ToString());
+            }
+        }
+        try { await JS.InvokeVoidAsync("qbasicStudio.clearInputValue", "crt-mobile-kbd-input"); } catch { }
+    }
+
+    private void HandleMobileSoftKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "Enter" or "Return" or "Backspace" or "Escape" or "Esc" or "Tab"
+            or "ArrowUp" or "ArrowDown" or "ArrowLeft" or "ArrowRight")
+        {
+            Session.SendKey(e.Key);
+        }
     }
 
     private async Task SubmitQuickInput()

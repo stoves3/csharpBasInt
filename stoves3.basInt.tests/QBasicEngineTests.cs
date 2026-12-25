@@ -15,7 +15,7 @@ using Xunit;
 
 namespace stoves3.basInt.tests
 {
-    public class ScriptedTestHost : IQBasicHost
+    public class ScriptedTestHost : IQBasicHost, IAudioSink
     {
         public VirtualScreenBuffer Screen { get; } = new(80, 25);
         public VirtualFileSystem FileSystem { get; } = new();
@@ -28,6 +28,14 @@ namespace stoves3.basInt.tests
         public PcSpeakerState Speaker { get; } = new();
         public PcMemoryMap Memory { get; } = new();
         public VirtualMouseState Mouse { get; } = new();
+        public IAudioSink AudioSink => this;
+        public List<(byte[] Samples, int Rate)> PlayedPcm { get; } = new();
+        public List<MidiSequence> PlayedMidis { get; } = new();
+        public int MidiStops { get; private set; }
+        public void PlayPcm8(byte[] samples, int sampleRate) => PlayedPcm.Add((samples, sampleRate));
+        public void StopPcm() { }
+        public void PlayMidi(MidiSequence sequence) => PlayedMidis.Add(sequence);
+        public void StopMidi() => MidiStops++;
 
         private readonly ConcurrentQueue<string> _keys = new();
         private readonly ConcurrentQueue<string> _lines = new();
@@ -1188,6 +1196,249 @@ END";
             Assert.Contains("OLD: 300  120", screen);
             Assert.Contains("DRV: 2", screen);
             Assert.Contains("ABS:OK", screen);
+        }
+
+        [Fact]
+        public void Wetspot2_MultiModule_IncludeAndMetacommands_Parse()
+        {
+            string dir = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2";
+            if (!Directory.Exists(dir)) return;
+            var res = new DictionaryBasSourceResolver();
+            foreach (var f in Directory.GetFiles(dir))
+                if (!f.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase))
+                    res.Add(Path.GetFileName(f), Cp437.DecodeBasBytes(File.ReadAllBytes(f)));
+            res.TryReadText("WETSPOT2.BAS", out string main);
+            var prog = QBasicParser.Parse(main, "WETSPOT2.BAS", res);
+            Assert.True(prog.Modules.Count >= 3, "modules: " + prog.Modules.Count);
+            Assert.Contains(prog.MetaCommands, m => m.Directive == "DYNAMIC");
+            Assert.Contains(prog.MetaCommands, m => m.Directive == "INCLUDE" && m.Resolved);
+            Assert.DoesNotContain(prog.ParseWarnings, w => w.Contains("Undefined", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static byte[] BuildMinimalSmf() => new byte[]
+        {
+            0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0x78, // MThd, fmt 0, 1 trk, 120 tpq
+            0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, 12,                     // MTrk, len 12
+            0x00, 0x90, 0x3C, 0x64,                                  // delta 0, NoteOn C4 vel 100
+            0x78, 0x80, 0x3C, 0x00,                                  // delta 120, NoteOff C4
+            0x00, 0xFF, 0x2F, 0x00                                   // End of track
+        };
+
+        [Fact]
+        public void MidiSequence_And_VirtualEms_Work()
+        {
+            Assert.True(MidiSequence.TryParse(BuildMinimalSmf(), out var seq));
+            Assert.True(seq.Events.Count >= 2);
+            Assert.True(seq.DurationMs > 0);
+            Assert.Equal(seq.Events.Count * 4, seq.ToFlatArray().Length);
+
+            var ems = new VirtualEms();
+            int ax = 0x4000, bx = 0, dx = 0;
+            ems.Int67(ref ax, ref bx, ref dx);
+            Assert.Equal(0, (ax >> 8) & 0xFF);
+
+            ax = 0x4100;
+            ems.Int67(ref ax, ref bx, ref dx);
+            Assert.Equal(0xD000, bx);
+
+            ax = 0x4300; bx = 4;
+            ems.Int67(ref ax, ref bx, ref dx);
+            Assert.Equal(0, (ax >> 8) & 0xFF);
+            int h = dx;
+
+            ax = 0x4400; bx = 0; dx = h; // map logical 0 -> physical 0
+            ems.Int67(ref ax, ref bx, ref dx);
+            Assert.Equal(0, (ax >> 8) & 0xFF);
+
+            ems.Write(0xD0005, 0x5A);
+            Assert.Equal(0x5A, ems.Read(0xD0005));
+
+            ax = 0x4500; dx = h;
+            ems.Int67(ref ax, ref bx, ref dx);
+            Assert.Equal(0, (ax >> 8) & 0xFF);
+        }
+
+        [Fact]
+        public void X86Cpu_Wetspot2_BlastPset_WritesPixel()
+        {
+            string resPath = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2/RESOURCE.BIN";
+            if (!File.Exists(resPath)) return;
+            byte[] res = File.ReadAllBytes(resPath);
+            // AsmCode(0..8) lengths = 19,16,17,32,14,14,12,30,35 => offset 189, AsmCode(9) BlastPset = 44 bytes
+            byte[] ram = new byte[0x100000];
+            Array.Copy(res, 189, ram, 0x60000, 44);
+            var cpu = new X86Cpu
+            {
+                Read8 = (seg, off) => ram[((seg & 0xFFFF) * 16 + (off & 0xFFFF)) & 0xFFFFF],
+                Write8 = (seg, off, v) => ram[((seg & 0xFFFF) * 16 + (off & 0xFFFF)) & 0xFFFFF] = v
+            };
+            // BlastPset(BYVAL Segment, BYVAL Offset, BYVAL x, BYVAL y, BYVAL col)
+            Assert.True(cpu.CallFar(0x6000, 0, 0x9F00, 0xFFFE, new[] { 0xA000, 0, 10, 20, 42 }));
+            Assert.Equal(42, ram[0xA0000 + 20 * 320 + 10]);
+        }
+
+        [Fact]
+        public async Task Wetspot2_InitGame_LoadMidi_And_PlayMidi_Work()
+        {
+            string dir = "/home/antigravity/upload/b7ec59a9-c4fb-459e-ae23-c6ed999ba731/w2";
+            if (!Directory.Exists(dir)) return;
+
+            var host = new ScriptedTestHost();
+            foreach (var f in Directory.GetFiles(dir))
+            {
+                string name = Path.GetFileName(f).ToUpperInvariant();
+                if (name.EndsWith(".BIN"))
+                    host.FileSystem.WriteFile($"C:\\QBASIC\\{name}", File.ReadAllBytes(f), "Data");
+                else
+                    host.FileSystem.WriteTextFile($"C:\\QBASIC\\{name}", Cp437.DecodeBasBytes(File.ReadAllBytes(f)), "Program");
+            }
+
+            // Synthesize minimal WETSPOT2.CFG (BasePort=&H220, Channel=1, Volume=15, soundon=1, musicon=1, etc.)
+            var cfg = new byte[128];
+            BitConverter.GetBytes((short)0x220).CopyTo(cfg, 0);
+            BitConverter.GetBytes((short)1).CopyTo(cfg, 2);
+            BitConverter.GetBytes((short)15).CopyTo(cfg, 4);
+            BitConverter.GetBytes((short)(-1)).CopyTo(cfg, 6);
+            BitConverter.GetBytes((short)(-1)).CopyTo(cfg, 8);
+            host.FileSystem.WriteFile("C:\\QBASIC\\WETSPOT2.CFG", cfg, "Data");
+            host.FileSystem.WriteFile("C:\\QBASIC\\TEST.MID", BuildMinimalSmf(), "Data");
+            host.FileSystem.WriteFile("C:\\QBASIC\\WETSPOT2.WWD", new byte[] { (byte)'W', (byte)'2', (byte)'W', (byte)'D', 0xFE, 1, 0 }, "Data");
+            var spritesBload = new byte[32];
+            spritesBload[0] = 0xFD; spritesBload[5] = 0x10;
+            host.FileSystem.WriteFile("C:\\QBASIC\\SPRITES.BIN", spritesBload, "Data");
+
+            string driver = """
+'$INCLUDE: 'WETSPOT2.BI'
+DIM SHARED AsmCode(16) AS STRING, EnemyPal(2) AS STRING * 240
+DIM SHARED kbcontrol(128) AS INTEGER, kbmatrix(128) AS INTEGER
+DIM SHARED SoundLen(18) AS INTEGER
+DIM SHARED EMShdl AS INTEGER, EMSseg AS INTEGER
+DIM SHARED BasePort%, Channel%, Volume, soundon, musicon, SBMIDIok
+DIM SHARED MIDISegment%, MIDIOffset%
+DIM SHARED Game AS GameType
+Game.soundon = TRUE
+Game.musicon = TRUE
+res% = InitGame
+PRINT "INIT="; res%
+DIM midiBuf(100) AS INTEGER
+MIDISegment% = VARSEG(midiBuf(0))
+MIDIOffset% = VARPTR(midiBuf(0))
+LoadMIDI "TEST.MID", MIDISegment%, MIDIOffset%
+PRINT "MIDIERR="; MIDI.ERROR
+PlayMIDI MIDISegment%, MIDIOffset%
+StopMIDI
+END
+""";
+            host.FileSystem.WriteTextFile("C:\\QBASIC\\HARNESS.BAS", driver, "Program");
+            var prog = QBasicParser.Parse(driver, "HARNESS.BAS", new VfsBasSourceResolver(host.FileSystem));
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            string screen = host.Screen.SnapshotPlainText();
+            var v80 = host.Memory.GetInterruptVector(0x80);
+            var initFn = prog.Procedures["INITGAME"];
+            string stmts = ""; void Walk(IEnumerable<BasStatement> bs) { foreach (var b in bs) { if (b.SourcePreview.Contains("ABSOLUTE", StringComparison.OrdinalIgnoreCase) || b.SourcePreview.Contains("InitGame = 5", StringComparison.OrdinalIgnoreCase)) stmts += $"{b.SourceLine}:{b.GetType().Name}({b.SourcePreview})\n"; if (b is IfStmt ifs) { foreach (var br in ifs.Branches) Walk(br.Statements); } } } Walk(initFn.Body);
+            Assert.True(screen.Contains("INIT= 0"), $"v80={v80.Segment:X4}:{v80.Offset:X4} Logs={string.Join(";", host.Logs)} Stmts=\n{stmts} " + $"Status={interp.Status} Err={interp.ErrorMessage}\nScreen:\n{screen}\nWarnings:\n{string.Join(" | ", prog.ParseWarnings)}");
+            Assert.Contains("MIDIERR= 0", screen);
+            Assert.True(host.PlayedMidis.Count > 0, $"MidiStart={host.Memory.Audio.MidiStartCount} Song={host.Memory.Audio.MidiSongSegment:X4}:{host.Memory.Audio.MidiSongOffset:X4} Playing={host.Memory.Audio.MidiPlaying}");
+            Assert.True(host.MidiStops >= 1);
+        }
+
+        [Fact]
+        public void InkeyInputAnalyzer_DetectsProgramSpecificInkeyKeys()
+        {
+            var crazy = QBasicParser.Parse(SamplePrograms.LoadCrazyKnightSource(), "CRAZYKNT.BAS");
+            var crazyKeys = InkeyInputAnalyzer.Analyze(crazy);
+            Assert.Contains(crazyKeys, k => k.KeyValue == "1");
+            Assert.Contains(crazyKeys, k => k.KeyValue == "6");
+            Assert.Contains(crazyKeys, k => k.KeyValue == " ");
+
+            string sample3d = """
+            DO
+              K$ = UCASE$(INKEY$)
+              SELECT CASE K$
+                CASE "A": x = 1
+                CASE "+": x = 2
+                CASE "-": x = 3
+                CASE CHR$(0) + "H": y = 1
+              END SELECT
+              IF INSTR("YN", K$) > 0 THEN EXIT DO
+            LOOP
+            """;
+            var prog3d = QBasicParser.Parse(sample3d, "TEST3D.BAS");
+            var keys3d = InkeyInputAnalyzer.Analyze(prog3d);
+            Assert.Contains(keys3d, k => k.KeyValue == "A");
+            Assert.Contains(keys3d, k => k.KeyValue == "+");
+            Assert.Contains(keys3d, k => k.KeyValue == "-");
+            Assert.Contains(keys3d, k => k.KeyValue == "ArrowUp");
+            Assert.Contains(keys3d, k => k.KeyValue == "Y");
+            Assert.Contains(keys3d, k => k.KeyValue == "N");
+        }
+
+        [Fact]
+        public async Task BasPackageImporter_PreservesOriginalBasAndZipBytes()
+        {
+            byte[] basBytes = System.Text.Encoding.ASCII.GetBytes("PRINT \"HELLO\"\r\n");
+            using var zipMs = new MemoryStream();
+            using (var arch = new System.IO.Compression.ZipArchive(zipMs, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = arch.CreateEntry("HELLO.BAS");
+                using var es = e.Open();
+                es.Write(basBytes, 0, basBytes.Length);
+            }
+            byte[] zipBytes = zipMs.ToArray();
+
+            var vfs = new VirtualFileSystem();
+            var res = await BasPackageImporter.ImportAsync(
+                new[] { new RawUploadedFile { FileName = "hello_pkg.zip", Bytes = zipBytes } },
+                vfs);
+
+            Assert.NotNull(res.PrimaryProgram);
+            Assert.Equal("hello_pkg.zip", res.PrimaryProgram.SourceZipFileName);
+            Assert.Equal(zipBytes, res.PrimaryProgram.SourceZipBytes);
+            Assert.Equal(basBytes, res.PrimaryProgram.OriginalSourceBytes);
+        }
+
+        [Fact]
+        public async Task QBasicInterpreter_TurboAndCpuPacing_RunFastAndAccurate()
+        {
+            string bas = """
+            s& = 0
+            FOR i% = 1 TO 10000
+              s& = s& + i%
+            NEXT i%
+            PRINT "SUM="; s&
+            """;
+            var prog = QBasicParser.Parse(bas, "BENCH.BAS");
+
+            var turboHost = new ScriptedTestHost();
+            turboHost.Config.CpuProfileId = CpuProfileId.ModernTurbo;
+            var turboInterp = new QBasicInterpreter(prog, turboHost);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await turboInterp.RunAsync(CancellationToken.None);
+            sw.Stop();
+            Assert.Equal(ExecutionStatus.Completed, turboInterp.Status);
+            Assert.Contains("SUM= 50005000", turboHost.Screen.SnapshotPlainText());
+            Assert.True(sw.ElapsedMilliseconds < 1500, $"Turbo 10k loop took {sw.ElapsedMilliseconds}ms");
+
+            // Clocked 486DX2 (8500 SPS) vs 386DX (3200 SPS) on 1500 statements (~180ms vs ~460ms)
+            string smallBas = "FOR i% = 1 TO 600: x% = x% + 1: NEXT i%";
+            var smallProg = QBasicParser.Parse(smallBas, "PACE.BAS");
+
+            var host386 = new ScriptedTestHost();
+            host386.Config.CpuProfileId = CpuProfileId.Intel386Dx33;
+            var sw386 = System.Diagnostics.Stopwatch.StartNew();
+            await new QBasicInterpreter(smallProg, host386).RunAsync(CancellationToken.None);
+            sw386.Stop();
+
+            var host486 = new ScriptedTestHost();
+            host486.Config.CpuProfileId = CpuProfileId.Intel486Dx266;
+            var sw486 = System.Diagnostics.Stopwatch.StartNew();
+            await new QBasicInterpreter(smallProg, host486).RunAsync(CancellationToken.None);
+            sw486.Stop();
+
+            Assert.True(sw386.ElapsedMilliseconds > sw486.ElapsedMilliseconds,
+                $"Expected 386 ({sw386.ElapsedMilliseconds}ms) > 486 ({sw486.ElapsedMilliseconds}ms)");
         }
 
         [Fact]

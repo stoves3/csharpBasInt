@@ -15,6 +15,8 @@ namespace stoves3.basInt.csharp.core
         SystemConfig Config { get; }
         PcSpeakerState Speaker { get; }
         PcMemoryMap Memory => null;
+        /// <summary>Optional audio output for Sound Blaster PCM (DMA) and MIDI (SBMIDI) playback.</summary>
+        IAudioSink AudioSink => null;
         VirtualMouseState Mouse => null;
 
         /// <summary>

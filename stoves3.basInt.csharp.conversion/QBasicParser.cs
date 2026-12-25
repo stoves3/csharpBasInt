@@ -35,10 +35,57 @@ namespace stoves3.basInt.csharp.conversion
         }
 
         public static QBasicProgram Parse(string sourceText, string programName = "PROGRAM.BAS")
+            => Parse(sourceText, programName, null);
+
+        /// <summary>
+        /// Parses a QuickBASIC program. When a <paramref name="resolver"/> is supplied, <c>'$INCLUDE:</c> files and sibling modules
+        /// (QuickBASIC multi-module programs) are linked into the program.
+        /// </summary>
+        public static QBasicProgram Parse(string sourceText, string programName, IBasSourceResolver resolver)
         {
-            var parser = new QBasicParser(sourceText, programName);
+            string name = string.IsNullOrWhiteSpace(programName) ? "PROGRAM.BAS" : programName;
+            var modules = new List<ProgramModuleInfo>();
+            string combined = QBasicModuleLinker.Link(sourceText, name, resolver, modules);
+            var parser = new QBasicParser(combined, name);
+            parser._program.Modules.AddRange(modules);
             parser.ParseProgram();
+            parser.FinalizeModules();
             return parser._program;
+        }
+
+        /// <summary>
+        /// After parsing a linked program: module-level executable statements of secondary modules/includes never run
+        /// (only the main module has a program entry point), while their CONST/DIM/COMMON declarations are hoisted ahead of main;
+        /// also records each module's first DATA item (QuickBASIC keeps a separate READ/RESTORE pointer per module).
+        /// </summary>
+        private void FinalizeModules()
+        {
+            var mods = _program.Modules;
+            if (mods.Count <= 1)
+            {
+                if (_program.DataItems.Count > 0) _program.ModuleDataStart[0] = 0;
+                return;
+            }
+
+            var hoisted = new List<BasStatement>();
+            var kept = new List<BasStatement>();
+            foreach (var st in _program.MainStatements)
+            {
+                int mi = _program.ModuleIndexForLine(st.SourceLine);
+                if (mi == 0) { kept.Add(st); continue; }
+                if (st is ConstStmt || st is DimStmt || st is SharedStmt) hoisted.Add(st);
+                else if (st is DataStmt || st is LabelStmt || st is NoOpStmt) kept.Add(st);
+                // everything else belongs to a library module's (never executed) module-level code
+            }
+            _program.MainStatements.Clear();
+            _program.MainStatements.AddRange(hoisted);
+            _program.MainStatements.AddRange(kept);
+
+            foreach (var ds in _program.MainStatements.OfType<DataStmt>().OrderBy(d => d.StartOffset))
+            {
+                int mi = _program.ModuleIndexForLine(ds.SourceLine);
+                if (!_program.ModuleDataStart.ContainsKey(mi)) _program.ModuleDataStart[mi] = ds.StartOffset;
+            }
         }
 
         private QBasicToken Current => _pos < _tokens.Count ? _tokens[_pos] : _tokens[^1];
@@ -157,9 +204,21 @@ namespace stoves3.basInt.csharp.conversion
         private void ProcessIncludeMetacommands()
         {
             bool needsQbBi = false;
-            foreach (var rawLine in _sourceLines)
+            bool dynamicMode = false;
+            for (int li = 0; li < _sourceLines.Length; li++)
             {
+                string rawLine = _sourceLines[li];
                 string trimmed = rawLine.Trim();
+                if (trimmed.Length > 1 && (trimmed[0] == '\'' || trimmed.StartsWith("REM", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var meta = System.Text.RegularExpressions.Regex.Match(trimmed, @"^(?:'|REM\b)\s*\$(?<d>DYNAMIC|STATIC)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (meta.Success)
+                    {
+                        string d = meta.Groups["d"].Value.ToUpperInvariant();
+                        dynamicMode = d == "DYNAMIC";
+                        _program.MetaCommands.Add(new MetaCommandInfo { Line = li + 1, Directive = d, Resolved = true });
+                    }
+                }
                 int incIdx = trimmed.IndexOf("$INCLUDE", StringComparison.OrdinalIgnoreCase);
                 if (incIdx >= 0 && (trimmed.StartsWith("'") || trimmed.StartsWith("REM", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -169,6 +228,14 @@ namespace stoves3.basInt.csharp.conversion
                     {
                         string incFile = trimmed.Substring(firstQuote + 1, lastQuote - firstQuote - 1).Trim();
                         _program.IncludedFiles.Add(incFile);
+                        string incBare = incFile.Replace('/', '\\');
+                        incBare = incBare.Substring(incBare.LastIndexOf('\\') + 1);
+                        bool builtIn = incFile.EndsWith("QB.BI", StringComparison.OrdinalIgnoreCase) || incFile.EndsWith("QBX.BI", StringComparison.OrdinalIgnoreCase);
+                        _program.MetaCommands.Add(new MetaCommandInfo
+                        {
+                            Line = li + 1, Directive = "INCLUDE", Argument = incFile,
+                            Resolved = builtIn || _program.Modules.Any(m => m.Kind == "include" && m.Name.Equals(incBare, StringComparison.OrdinalIgnoreCase))
+                        });
                         if (incFile.EndsWith("QB.BI", StringComparison.OrdinalIgnoreCase) ||
                             incFile.EndsWith("QBX.BI", StringComparison.OrdinalIgnoreCase))
                         {
@@ -177,6 +244,8 @@ namespace stoves3.basInt.csharp.conversion
                     }
                 }
             }
+
+            _program.DynamicArraysDefault = dynamicMode;
 
             if (!needsQbBi)
             {
@@ -2424,6 +2493,12 @@ namespace stoves3.basInt.csharp.conversion
         private BasExpr ParsePrimary()
         {
             BasExpr expr;
+
+            if (Current.UpperText == "BYVAL" && Current.Kind != QBasicTokenKind.StringLiteral)
+            {
+                Advance();
+                return new ByValExpr { Inner = ParseUnary() };
+            }
 
             if (Current.Kind == QBasicTokenKind.Number)
             {

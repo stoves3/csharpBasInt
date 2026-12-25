@@ -33,6 +33,21 @@ namespace stoves3.basInt.csharp.conversion
         public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
         public int OptionBase { get; set; } = 0;
         public List<string> IncludedFiles { get; } = new List<string>();
+        /// <summary>Main module, resolved include files and linked sibling modules, in source order (line ranges refer to <see cref="SourceLines"/>).</summary>
+        public List<ProgramModuleInfo> Modules { get; } = new List<ProgramModuleInfo>();
+        /// <summary>QuickBASIC metacommands found in the source ('$INCLUDE, '$DYNAMIC, '$STATIC) with their line numbers.</summary>
+        public List<MetaCommandInfo> MetaCommands { get; } = new List<MetaCommandInfo>();
+        /// <summary>True when the program (at its end) is in '$DYNAMIC array mode.</summary>
+        public bool DynamicArraysDefault { get; set; }
+        /// <summary>Returns the module index containing the 1-based source line (0 = main).</summary>
+        public int ModuleIndexForLine(int line)
+        {
+            for (int i = 0; i < Modules.Count; i++)
+                if (line >= Modules[i].StartLine && line <= Modules[i].EndLine) return i;
+            return 0;
+        }
+        /// <summary>First DATA item index of each module (QuickBASIC keeps one DATA pointer per module); -1 when the module has no DATA.</summary>
+        public Dictionary<int, int> ModuleDataStart { get; } = new Dictionary<int, int>();
         public List<string> ParseWarnings { get; } = new List<string>();
 
         public QBasicDataType ResolveDefaultType(string varName)
@@ -46,6 +61,30 @@ namespace stoves3.basInt.csharp.conversion
                 return defType;
             return QBasicDataType.Single;
         }
+    }
+
+    public class ProgramModuleInfo
+    {
+        public string Name { get; init; }
+        /// <summary>"main", "include" or "module".</summary>
+        public string Kind { get; init; }
+        public int StartLine { get; init; }
+        public int EndLine { get; init; }
+    }
+
+    public class MetaCommandInfo
+    {
+        public int Line { get; init; }
+        /// <summary>INCLUDE, DYNAMIC or STATIC.</summary>
+        public string Directive { get; init; }
+        public string Argument { get; init; }
+        public bool Resolved { get; set; }
+    }
+
+    /// <summary>BYVAL argument marker used in CALL ABSOLUTE(BYVAL x, ...).</summary>
+    public class ByValExpr : BasExpr
+    {
+        public BasExpr Inner { get; init; }
     }
 
     public class BasProcedure

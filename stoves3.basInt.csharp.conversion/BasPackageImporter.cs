@@ -36,6 +36,9 @@ namespace stoves3.basInt.csharp.conversion
         public QBasicProgram Program { get; init; }
         public TranspileResult Transpiled { get; init; }
         public List<string> MountedAssetPaths { get; init; } = new List<string>();
+        public byte[] OriginalSourceBytes { get; init; }
+        public string SourceZipFileName { get; init; }
+        public byte[] SourceZipBytes { get; init; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
     }
 
@@ -62,6 +65,8 @@ namespace stoves3.basInt.csharp.conversion
             public byte[] Bytes { get; init; }
             public string Origin { get; init; }
             public string PackageBaseName { get; init; }
+            public string SourceZipFileName { get; init; }
+            public byte[] SourceZipBytes { get; init; }
         }
 
         public static async Task<PackageImportResult> ImportAsync(
@@ -131,7 +136,9 @@ namespace stoves3.basInt.csharp.conversion
                                 FileName = Path.GetFileName(rel),
                                 Bytes = outMs.ToArray(),
                                 Origin = $"ZIP ({upload.FileName})",
-                                PackageBaseName = zipBase
+                                PackageBaseName = zipBase,
+                                SourceZipFileName = Path.GetFileName(upload.FileName),
+                                SourceZipBytes = upload.Bytes
                             });
                             result.ExtractedZipFilesCount++;
 
@@ -208,7 +215,7 @@ namespace stoves3.basInt.csharp.conversion
                 var (decodedSource, parsed) = await Task.Run(() =>
                 {
                     string dec = Cp437.DecodeBasBytes(bas.Bytes);
-                    var prog = QBasicParser.Parse(dec, upperName);
+                    var prog = QBasicParser.Parse(dec, upperName, new VfsBasSourceResolver(vfs));
                     return (dec, prog);
                 }, cancellationToken);
 
@@ -230,7 +237,10 @@ namespace stoves3.basInt.csharp.conversion
                     SourceCode = decodedSource,
                     Program = parsed,
                     Transpiled = transpiled,
-                    MountedAssetPaths = result.MountedAssetPaths.ToList()
+                    MountedAssetPaths = result.MountedAssetPaths.ToList(),
+                    OriginalSourceBytes = bas.Bytes,
+                    SourceZipFileName = bas.SourceZipFileName,
+                    SourceZipBytes = bas.SourceZipBytes
                 };
 
                 result.ImportedPrograms.Add(converted);

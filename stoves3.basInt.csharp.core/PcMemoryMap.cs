@@ -164,6 +164,14 @@ namespace stoves3.basInt.csharp.core
         private byte _dacR, _dacG;
         private int _nextDosSegment = 0x7000;
         private int _customIsr9Segment;
+        /// <summary>LIM EMS 4.0 expanded memory (page frame at D000h, INT 67h) - always present in the emulated PC.</summary>
+        public VirtualEms Ems { get; } = new VirtualEms();
+        /// <summary>Sound Blaster DSP, 8237 DMA and SBMIDI driver state.</summary>
+        public VirtualAudioHardware Audio { get; } = new VirtualAudioHardware();
+        private readonly Queue<byte> _irq1Queue = new Queue<byte>();
+        private int _lastSeenIsr9Vector = -1;
+        private volatile bool _hasRawIsr9;
+        public bool HasRawIsr9 => _hasRawIsr9;
         private byte _lastScanCodeByte;
         private ushort _pitLatchedCount = 0xFFFF;
         private bool _pitReadHighByte;
@@ -176,6 +184,7 @@ namespace stoves3.basInt.csharp.core
 
         public PcMemoryMap()
         {
+            Audio.ReadPhysical = p => ReadPhysicalRaw(p);
             Reset();
         }
 
@@ -194,7 +203,14 @@ namespace stoves3.basInt.csharp.core
                 _lastScanCodeByte = 0;
                 _pitLatchedCount = 0xFFFF;
                 _pitReadHighByte = false;
+                _irq1Queue.Clear();
+                _lastSeenIsr9Vector = -1;
+                _hasRawIsr9 = false;
+                Ems.Reset();
+                Audio.MidiStop();
+                Audio.Reset();
                 SeedRomAndBiosTablesLocked();
+                SeedDeviceDriversLocked();
             }
         }
 
@@ -255,11 +271,72 @@ namespace stoves3.basInt.csharp.core
             _ram[0xFFFFE] = 0xFC; // IBM PC/AT machine model ID byte
         }
 
+        private void SeedDeviceDriversLocked()
+        {
+            // INT 67h -> EMM device (signature "EMMXXXX0" at segment:000Ah, as checked by DOS programs)
+            SetInterruptVectorLocked(0x67, VirtualEms.DeviceSegment, 0x0000);
+            byte[] sig = Encoding.ASCII.GetBytes("EMMXXXX0");
+            for (int i = 0; i < sig.Length; i++) _ram[VirtualEms.DeviceSegment * 16 + 0x0A + i] = sig[i];
+            // INT 80h -> resident SBMIDI MIDI driver
+            SetInterruptVectorLocked(0x80, SbMidiDriverImage.Segment, 0x0000);
+            for (int i = 0; i < SbMidiDriverImage.Bytes.Length; i++) _ram[SbMidiDriverImage.Segment * 16 + i] = SbMidiDriverImage.Bytes[i];
+        }
+
+        /// <summary>Physical-address read without host hooks (EMS frame + RAM) - used by DMA.</summary>
+        private byte ReadPhysicalRaw(int phys)
+        {
+            if (VirtualEms.IsFrameAddress(phys)) return Ems.Read(phys);
+            lock (_lock) { return _ram.TryGetValue(phys, out byte v) ? v : (byte)0; }
+        }
+
+        /// <summary>Segment of a user-installed (not BIOS/HLE) INT 9 handler that was placed directly in the vector table, or -1.</summary>
+        public bool TryGetCustomIsr9(out int segment, out int offset)
+        {
+            var (s, o) = GetInterruptVector(0x09);
+            segment = s; offset = o;
+            return s != 0 && s != 0xF000 && _customIsr9Segment == 0;
+        }
+
+        /// <summary>Takes the next pending IRQ 1 scancode (queued while a custom raw-IVT ISR 9 is installed) and latches it on port 60h.</summary>
+        public bool TryDequeueIrq1(out byte scancode)
+        {
+            lock (_lock)
+            {
+                var (s, o) = GetInterruptVectorUnlocked(0x09);
+                int key = (s << 16) | o;
+                bool custom = s != 0 && s != 0xF000 && _customIsr9Segment == 0;
+                if (!custom) { _lastSeenIsr9Vector = -1; _irq1Queue.Clear(); scancode = 0; return false; }
+                if (key != _lastSeenIsr9Vector)
+                {
+                    _lastSeenIsr9Vector = key;
+                    _irq1Queue.Clear();
+                    for (int sc = 1; sc < 128; sc++) if (_scanCodesDown[sc] != 0) _irq1Queue.Enqueue((byte)sc); // keys already held
+                }
+                if (_irq1Queue.Count == 0) { scancode = 0; return false; }
+                scancode = _irq1Queue.Dequeue();
+                _lastScanCodeByte = scancode;
+                return true;
+            }
+        }
+
+        private (int, int) GetInterruptVectorUnlocked(byte n)
+        {
+            int a = n * 4;
+            int off = (_ram.TryGetValue(a, out byte b0) ? b0 : 0) | ((_ram.TryGetValue(a + 1, out byte b1) ? b1 : 0) << 8);
+            int seg = (_ram.TryGetValue(a + 2, out byte b2) ? b2 : 0) | ((_ram.TryGetValue(a + 3, out byte b3) ? b3 : 0) << 8);
+            return (seg, off);
+        }
+
         private void SetInterruptVectorLocked(byte intNum, int segment, int offset)
         {
             int ivtAddr = intNum * 4;
             WriteWordLocked(ivtAddr, offset & 0xFFFF);
             WriteWordLocked(ivtAddr + 2, segment & 0xFFFF);
+            if (intNum == 0x09)
+            {
+                int seg16 = segment & 0xFFFF;
+                _hasRawIsr9 = seg16 != 0 && seg16 != 0xF000 && _customIsr9Segment == 0;
+            }
         }
 
         public (int Segment, int Offset) GetInterruptVector(byte intNum)
@@ -296,6 +373,7 @@ namespace stoves3.basInt.csharp.core
                     else
                     {
                         _customIsr9Segment = seg16;
+                        _hasRawIsr9 = false;
                         // Sync current live scancode matrix into DS:0..128
                         for (int sc = 0; sc <= 128; sc++)
                         {
@@ -344,6 +422,7 @@ namespace stoves3.basInt.csharp.core
                 byte state = isDown ? (byte)1 : (byte)0;
                 _scanCodesDown[scanCode] = state;
                 _lastScanCodeByte = isDown ? (byte)scanCode : (byte)(scanCode | 0x80);
+                if (_lastSeenIsr9Vector != -1 && _irq1Queue.Count < 64) _irq1Queue.Enqueue(_lastScanCodeByte);
                 if (_customIsr9Segment != 0)
                 {
                     _ram[ToPhysicalAddress(_customIsr9Segment, scanCode)] = state;
@@ -491,6 +570,8 @@ namespace stoves3.basInt.csharp.core
                     return biosVal;
             }
 
+            if (VirtualEms.IsFrameAddress(phys)) return Ems.Read(phys);
+
             // VGA Graphics Video RAM (A000:0000 - A000:FFFF)
             if (phys >= 0xA0000 && phys <= 0xAFFFF && host?.Screen != null)
             {
@@ -525,6 +606,8 @@ namespace stoves3.basInt.csharp.core
                 return;
             }
 
+            if (VirtualEms.IsFrameAddress(phys)) { Ems.Write(phys, value); return; }
+
             // VGA Graphics Video RAM (A000:0000 - A000:FFFF)
             if (phys >= 0xA0000 && phys <= 0xAFFFF && host?.Screen != null)
             {
@@ -542,6 +625,11 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 _ram[phys] = value;
+                if (phys >= 0x00024 && phys <= 0x00027)
+                {
+                    var (s9, _) = GetInterruptVectorUnlocked(0x09);
+                    _hasRawIsr9 = s9 != 0 && s9 != 0xF000 && _customIsr9Segment == 0;
+                }
             }
         }
 
@@ -552,6 +640,7 @@ namespace stoves3.basInt.csharp.core
         /// </summary>
         public void HandleOutPort(int port, byte value, VirtualScreenBuffer screen)
         {
+            if (Audio.OutPort(port, value)) return;
             lock (_lock)
             {
                 if (port == 0x43)
@@ -599,6 +688,8 @@ namespace stoves3.basInt.csharp.core
         /// </summary>
         public byte HandleInPort(int port, IQBasicHost host)
         {
+            var audioIn = Audio.InPort(port);
+            if (audioIn.Handled) return audioIn.Value;
             lock (_lock)
             {
                 if (port == 0x40)

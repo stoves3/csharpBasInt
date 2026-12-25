@@ -29,7 +29,7 @@ app.MapGet("/api/export/{id}", (string id, ExportArchiveStore store) =>
     {
         return Results.NotFound("Export package expired or not found.");
     }
-    return Results.File(item.ZipBytes, "application/zip", item.FileName);
+    return Results.File(item.Bytes, item.ContentType, item.FileName);
 });
 
 app.MapRazorComponents<App>()
