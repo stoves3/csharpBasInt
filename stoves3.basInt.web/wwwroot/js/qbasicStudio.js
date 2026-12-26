@@ -330,10 +330,16 @@ window.qbasicStudio = {
         if (el) el.focus({ preventScroll: true });
     },
 
-    scrollLineIntoView: function (elementId) {
+    scrollLineIntoView: function (elementId, blockMode, flash) {
         const el = document.getElementById(elementId);
         if (el) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.scrollIntoView({ behavior: 'smooth', block: blockMode || 'center' });
+            if (flash) {
+                el.classList.remove('line-jump-flash');
+                void el.offsetWidth;
+                el.classList.add('line-jump-flash');
+                setTimeout(() => el.classList.remove('line-jump-flash'), 1600);
+            }
         }
     },
 

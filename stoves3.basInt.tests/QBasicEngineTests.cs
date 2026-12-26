@@ -2013,6 +2013,81 @@ DEF SEG
             Assert.Contains(images, i => i.Method == "BLOAD" && i.FileName == "TILE8.SPR" && i.VariableName == "SPR" && i.Width == 8 && i.Height == 8);
         }
 
+        [Fact]
+        public void VirtualAudioHardware_MidiAndPcmDma_RecordsRecentEventsAndChannels()
+        {
+            var ram = new byte[1024 * 1024];
+            var audio = new VirtualAudioHardware { ReadPhysical = addr => (addr >= 0 && addr < ram.Length) ? ram[addr] : (byte)0 };
+
+            // Minimal SMF format 0: 1 track, 480 TPQN, Note On ch 2, wait, Note Off ch 2, End of Track
+            byte[] smf =
+            {
+                (byte)'M', (byte)'T', (byte)'h', (byte)'d', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
+                (byte)'M', (byte)'T', (byte)'r', (byte)'k', 0, 0, 0, 13,
+                0x00, 0x92, 60, 100, // Ch 2 Note On
+                0x83, 0x60, 0x82, 60, 0, // Delta 480 ticks, Ch 2 Note Off
+                0x00, 0xFF, 0x2F, 0x00
+            };
+            Array.Copy(smf, 0, ram, 0x50100, smf.Length);
+            audio.MidiSetSong(0x5000, 0x0100);
+            Assert.True(audio.MidiPlay((seg, off) => ram[((seg * 16) + off) & 0xFFFFF]));
+            Assert.True(audio.MidiPlaying);
+            Assert.Contains(2, audio.ActiveMidiChannels);
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "MIDI" && e.Action == "PLAY" && e.MemoryRef == "5000:0100h" && e.ChannelsOrFormat.Contains("Ch 2"));
+
+            audio.MidiStop();
+            Assert.False(audio.MidiPlaying);
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "MIDI" && e.Action == "STOP");
+
+            // Program 8237 DMA channel 1 + SB16 8-bit single-cycle transfer
+            audio.OutPort(0x83, 0x02); // Page 2 -> 0x20000
+            audio.OutPort(0x02, 0x00); audio.OutPort(0x02, 0x10); // Addr 0x1000 -> 0x21000
+            audio.OutPort(0x22C, 0x40); audio.OutPort(0x22C, 165); // Time constant ~11025 Hz
+            audio.OutPort(0x22C, 0x14); audio.OutPort(0x22C, 0xFF); audio.OutPort(0x22C, 0x00); // 256 bytes
+            Assert.Equal(256, audio.PcmBytesPlayed);
+            Assert.Equal(1, audio.PcmEventCount);
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "SFX" && e.Action == "DMA" && e.MemoryRef == "DMA1 @ 21000h");
+
+            audio.Reset();
+            Assert.Empty(audio.RecentAudioEvents);
+            Assert.Empty(audio.ActiveMidiChannels);
+        }
+
+        [Fact]
+        public void EmsImageTracking_Bload64KbWithHeader_Decodes320x200SpriteSheet()
+        {
+            // Verify 65,543-byte (65,536 payload + 7-byte 0xFD BSAVE header) sprite sheets decode cleanly as 320x200
+            byte[] bsavedSheet = new byte[7 + 65536];
+            bsavedSheet[0] = 0xFD;
+            bsavedSheet[5] = 0x00; bsavedSheet[6] = 0x00; // 64 KB wrapped 16-bit BSAVE length
+            for (int i = 0; i < 64000; i++) bsavedSheet[7 + i] = (byte)(i % 16);
+
+            Assert.True(QBasicImageEncoder.TryDecodeSprite(bsavedSheet, 13, 8, false, out int w, out int h, out string fmt, out byte[] px));
+            Assert.Equal(320, w);
+            Assert.Equal(200, h);
+            Assert.Contains("320×200", fmt);
+            Assert.Equal(64000, px.Length);
+
+            // Verify VirtualEms logical block read across 4x16KB pages
+            var ems = new VirtualEms();
+            int ax = 0x4300, bx = 8, dx = 0;
+            ems.Int67(ref ax, ref bx, ref dx);
+            int hdl = dx;
+            for (int p = 0; p < 4; p++)
+            {
+                ax = 0x4400 | p; bx = p; dx = hdl;
+                ems.Int67(ref ax, ref bx, ref dx);
+            }
+            var (mappedH, mappedLp) = ems.GetMappedPage(0);
+            Assert.Equal(hdl, mappedH);
+            Assert.Equal(0, mappedLp);
+            ems.WriteBlock(0xD0000, bsavedSheet, 7, 65536);
+
+            byte[] readBack = new byte[65536];
+            Assert.True(ems.TryReadLogicalBlock(hdl, 0, readBack, 65536));
+            Assert.Equal(bsavedSheet[7 + 1234], readBack[1234]);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

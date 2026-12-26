@@ -416,6 +416,10 @@ namespace stoves3.basInt.csharp.conversion
             public int ScreenModeAtCapture { get; set; }
             public int BitDepthAtCapture { get; set; }
             public bool FourPlaneAtCapture { get; set; }
+            public int EmsHandle { get; set; } = -1;
+            public int EmsStartPage { get; set; } = -1;
+            public string ArrayRefName { get; set; }
+            public long LastEncodeTickMs { get; set; }
             public long CachedVersion { get; set; } = -1;
             public long CachedPaletteVersion { get; set; } = -1;
             public int CachedWidth { get; set; }
@@ -1900,6 +1904,8 @@ namespace stoves3.basInt.csharp.conversion
 
             int phys = PcMemoryMap.ToPhysicalAddress(_currentDefSeg, offset);
             string bloadVar = null;
+            int emsHandle = -1;
+            int emsStartPage = -1;
             if (_currentDefSeg == 0xA000)
             {
                 _host.Screen.WriteVideoMemory(offset, payload);
@@ -1908,7 +1914,18 @@ namespace stoves3.basInt.csharp.conversion
             else if (VirtualEms.IsFrameAddress(phys))
             {
                 _memory.Ems.WriteBlock(phys, payload, 0, payload.Length);
-                bloadVar = "(EMS Page Frame)";
+                (emsHandle, emsStartPage) = _memory.Ems.GetMappedPage(Math.Max(0, offset >> 14));
+                if (emsHandle >= 0 && emsStartPage >= 0)
+                {
+                    int endPage = emsStartPage + Math.Max(0, (payload.Length - 1) / VirtualEms.PageSize);
+                    bloadVar = endPage > emsStartPage
+                        ? $"EMS H{emsHandle} Pg {emsStartPage}-{endPage}"
+                        : $"EMS H{emsHandle} Pg {emsStartPage}";
+                }
+                else
+                {
+                    bloadVar = "(EMS Page Frame)";
+                }
             }
             else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName))
             {
@@ -1922,8 +1939,11 @@ namespace stoves3.basInt.csharp.conversion
                     _memory.WriteByte(_currentDefSeg, (offset + i) & 0xFFFF, payload[i], _host);
             }
 
+            string trackId = (emsHandle >= 0 && emsStartPage >= 0)
+                ? $"EMS:H{emsHandle}:P{emsStartPage}"
+                : $"BLOAD:{fileName.ToUpperInvariant()}:{_currentDefSeg:X4}:{Math.Max(0, offset):X4}";
             RecordTrackedImage(
-                id: $"BLOAD:{fileName.ToUpperInvariant()}:{_currentDefSeg:X4}:{Math.Max(0, offset):X4}",
+                id: trackId,
                 method: "BLOAD",
                 variableName: bloadVar,
                 fileName: fileName,
@@ -1931,7 +1951,9 @@ namespace stoves3.basInt.csharp.conversion
                 offset: Math.Max(0, offset),
                 rawBytes: hasHeader ? raw : payload,
                 hasBsaveHeader: hasHeader,
-                basLine: _currentBasLine);
+                basLine: _currentBasLine,
+                emsHandle: emsHandle,
+                emsStartPage: emsStartPage);
         }
 
         /// <summary>
@@ -4044,16 +4066,16 @@ namespace stoves3.basInt.csharp.conversion
             };
         }
 
-        private void RecordTrackedImage(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine)
+        private void RecordTrackedImage(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine, int emsHandle = -1, int emsStartPage = -1)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
             lock (_stateLock)
             {
-                RecordTrackedImageUnsafe(id, method, variableName, fileName, segment, offset, rawBytes, hasBsaveHeader, basLine);
+                RecordTrackedImageUnsafe(id, method, variableName, fileName, segment, offset, rawBytes, hasBsaveHeader, basLine, emsHandle, emsStartPage);
             }
         }
 
-        private void RecordTrackedImageUnsafe(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine)
+        private void RecordTrackedImageUnsafe(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine, int emsHandle = -1, int emsStartPage = -1)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
             if (!_trackedImages.TryGetValue(id, out var entry))
@@ -4081,14 +4103,84 @@ namespace stoves3.basInt.csharp.conversion
             entry.ScreenModeAtCapture = _host.Screen.ScreenModeNumber;
             entry.BitDepthAtCapture = _host.Screen.ModeSpec.BitDepthBpp;
             entry.FourPlaneAtCapture = _host.Screen.ModeSpec.BitDepthBpp == 4 && _host.Screen.ModeSpec.IsGraphics;
+            if (emsHandle >= 0 && emsStartPage >= 0)
+            {
+                entry.EmsHandle = emsHandle;
+                entry.EmsStartPage = emsStartPage;
+            }
             entry.HitCount++;
             entry.Version++;
+        }
+
+        private void MarkEmsImageDirty(int emsHandle, int startLogicalPage, int byteLength)
+        {
+            string id = $"EMS:H{emsHandle}:P{startLogicalPage}";
+            lock (_stateLock)
+            {
+                if (!_trackedImages.TryGetValue(id, out var entry))
+                {
+                    if (_trackedImages.Count >= 64) return;
+                    int endPage = startLogicalPage + Math.Max(0, (byteLength - 1) / VirtualEms.PageSize);
+                    entry = new TrackedImageEntry
+                    {
+                        Id = id,
+                        Method = "EMS",
+                        VariableName = endPage > startLogicalPage
+                            ? $"EMS H{emsHandle} Pg {startLogicalPage}-{endPage}"
+                            : $"EMS H{emsHandle} Pg {startLogicalPage}",
+                        Segment = VirtualEms.FrameSegment,
+                        Offset = 0,
+                        EmsHandle = emsHandle,
+                        EmsStartPage = startLogicalPage,
+                        ByteLength = byteLength,
+                        SourceBasLine = _currentBasLine
+                    };
+                    _trackedImages[id] = entry;
+                }
+                entry.ByteLength = Math.Max(entry.ByteLength, byteLength);
+                entry.ScreenModeAtCapture = _host.Screen.ScreenModeNumber;
+                entry.BitDepthAtCapture = _host.Screen.ModeSpec.BitDepthBpp;
+                entry.FourPlaneAtCapture = _host.Screen.ModeSpec.BitDepthBpp == 4 && _host.Screen.ModeSpec.IsGraphics;
+                entry.HitCount++;
+                entry.Version++;
+            }
+        }
+
+        private void MarkArrayImageDirty(string arrayName, int segment, int offset, int byteLength)
+        {
+            string id = $"BUF:{arrayName.ToUpperInvariant()}";
+            lock (_stateLock)
+            {
+                if (!_trackedImages.TryGetValue(id, out var entry))
+                {
+                    if (_trackedImages.Count >= 64) return;
+                    entry = new TrackedImageEntry
+                    {
+                        Id = id,
+                        Method = "PAGE",
+                        VariableName = $"{arrayName} (64 KB page)",
+                        ArrayRefName = arrayName,
+                        Segment = segment,
+                        Offset = offset,
+                        ByteLength = byteLength,
+                        SourceBasLine = _currentBasLine
+                    };
+                    _trackedImages[id] = entry;
+                }
+                entry.ByteLength = Math.Max(entry.ByteLength, byteLength);
+                entry.ScreenModeAtCapture = _host.Screen.ScreenModeNumber;
+                entry.BitDepthAtCapture = _host.Screen.ModeSpec.BitDepthBpp;
+                entry.FourPlaneAtCapture = _host.Screen.ModeSpec.BitDepthBpp == 4 && _host.Screen.ModeSpec.IsGraphics;
+                entry.HitCount++;
+                entry.Version++;
+            }
         }
 
         public List<TrackedImageInfo> CaptureTrackedImages()
         {
             var result = new List<TrackedImageInfo>();
             long palVersion = _host.Screen.PaletteVersion;
+            long nowTick = Environment.TickCount64;
             byte[] paletteRgb = null;
 
             lock (_stateLock)
@@ -4096,15 +4188,36 @@ namespace stoves3.basInt.csharp.conversion
                 foreach (var entry in _trackedImages.Values
                     .OrderBy(e => e.Method)
                     .ThenBy(e => e.Segment)
+                    .ThenBy(e => e.EmsHandle)
+                    .ThenBy(e => e.EmsStartPage)
                     .ThenBy(e => e.Offset))
                 {
-                    if (entry.CachedVersion != entry.Version || entry.CachedPaletteVersion != palVersion)
+                    bool isLiveBacked = (entry.EmsHandle >= 0 && entry.EmsStartPage >= 0) || !string.IsNullOrEmpty(entry.ArrayRefName);
+                    bool versionChanged = entry.CachedVersion != entry.Version;
+                    bool palChanged = entry.CachedPaletteVersion != palVersion;
+                    bool throttleReady = !isLiveBacked || entry.CachedVersion < 0 || palChanged || (nowTick - entry.LastEncodeTickMs) >= 400;
+
+                    if ((versionChanged || palChanged) && throttleReady)
                     {
+                        byte[] bytesToDecode = entry.RawBytes;
+                        if (entry.EmsHandle >= 0 && entry.EmsStartPage >= 0)
+                        {
+                            int readLen = Math.Clamp(entry.ByteLength, 64000, 65536);
+                            byte[] live = new byte[readLen];
+                            if (_memory.Ems.TryReadLogicalBlock(entry.EmsHandle, entry.EmsStartPage, live, readLen))
+                                bytesToDecode = live;
+                        }
+                        else if (!string.IsNullOrEmpty(entry.ArrayRefName) && _arrays.TryGetValue(entry.ArrayRefName, out var arr))
+                        {
+                            if (arr.BinaryBuffer != null && arr.BinaryBuffer.Length >= 64000)
+                                bytesToDecode = arr.BinaryBuffer;
+                        }
+
                         paletteRgb ??= _host.Screen.SnapshotPaletteRgb(_host.Config);
                         if (QBasicImageEncoder.TryDecodeSprite(
-                                entry.RawBytes,
-                                entry.ScreenModeAtCapture,
-                                entry.BitDepthAtCapture,
+                                bytesToDecode,
+                                entry.ScreenModeAtCapture > 0 ? entry.ScreenModeAtCapture : _host.Screen.ScreenModeNumber,
+                                entry.BitDepthAtCapture > 0 ? entry.BitDepthAtCapture : _host.Screen.ModeSpec.BitDepthBpp,
                                 entry.FourPlaneAtCapture,
                                 out int w,
                                 out int h,
@@ -4125,6 +4238,7 @@ namespace stoves3.basInt.csharp.conversion
                         }
                         entry.CachedVersion = entry.Version;
                         entry.CachedPaletteVersion = palVersion;
+                        entry.LastEncodeTickMs = nowTick;
                     }
 
                     int phys = PcMemoryMap.ToPhysicalAddress(entry.Segment, entry.Offset);

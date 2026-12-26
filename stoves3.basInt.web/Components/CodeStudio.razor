@@ -86,15 +86,15 @@
                     <span class="help-category">@_selectedHelp.Category</span>
                     @if (!string.IsNullOrEmpty(_selectedHelp.RuntimeHint))
                     {
-                        <span class="help-live-val">@_selectedHelp.RuntimeHint</span>
+                        <span class="help-live-val">@RenderTextWithLineLinks(_selectedHelp.RuntimeHint)</span>
                     }
                 </div>
                 <button type="button" class="help-close" @onclick="ClearHelp" title="Dismiss help card">×</button>
             </div>
             <div class="help-syntax"><code>@_selectedHelp.Syntax</code></div>
-            <p class="help-summary">@_selectedHelp.Summary</p>
+            <p class="help-summary">@RenderTextWithLineLinks(_selectedHelp.Summary)</p>
             <div class="help-dotnet">
-                <strong>.NET Conversion:</strong> @_selectedHelp.DotNetMapping
+                <strong>.NET Conversion:</strong> @RenderTextWithLineLinks(_selectedHelp.DotNetMapping)
             </div>
         }
         else
@@ -232,6 +232,9 @@
     private string _editingStringValue = string.Empty;
 
     private static readonly HashSet<int> EmptyIntSet = new();
+    private static readonly System.Text.RegularExpressions.Regex LineRefRegex = new(@"\b(lines?)\s+(\d+)(?:\s*[-–—]\s*(\d+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    private int _pendingJumpLine;
+    private bool _pendingJumpIsRange;
     private readonly Dictionary<int, List<QBasicToken>> _tokenCache = new();
     private bool _forceRender = true;
     private ExecutionStatus _lastRenderedStatus = ExecutionStatus.Ready;
@@ -322,6 +325,19 @@
         {
             _scrollAfterRender = false;
             await ScrollToActiveLineAsync();
+        }
+
+        if (_pendingJumpLine > 0)
+        {
+            int target = _pendingJumpLine;
+            bool isRange = _pendingJumpIsRange;
+            _pendingJumpLine = 0;
+            _pendingJumpIsRange = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.scrollLineIntoView", $"bas-line-{target}", isRange ? "start" : "center", true);
+            }
+            catch { }
         }
     }
 
@@ -474,6 +490,72 @@
         }
         catch { }
     }
+
+    private async Task JumpToBasLineAsync(int lineNo, bool isRange)
+    {
+        if (lineNo <= 0) return;
+        bool needsRender = false;
+        if (_viewMode == "cs")
+        {
+            _viewMode = "bas";
+            needsRender = true;
+        }
+        if (!string.IsNullOrWhiteSpace(_filterText))
+        {
+            _filterText = string.Empty;
+            needsRender = true;
+        }
+        if (needsRender)
+        {
+            _pendingJumpLine = lineNo;
+            _pendingJumpIsRange = isRange;
+            _forceRender = true;
+            StateHasChanged();
+            return;
+        }
+        try
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.scrollLineIntoView", $"bas-line-{lineNo}", isRange ? "start" : "center", true);
+        }
+        catch { }
+    }
+
+    private RenderFragment RenderTextWithLineLinks(string text) => builder =>
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        int seq = 0;
+        int pos = 0;
+        foreach (System.Text.RegularExpressions.Match m in LineRefRegex.Matches(text))
+        {
+            if (m.Index > pos)
+            {
+                builder.AddContent(seq++, text.Substring(pos, m.Index - pos));
+            }
+            if (int.TryParse(m.Groups[2].Value, out int startLine) && startLine > 0)
+            {
+                bool isRange = m.Groups[3].Success;
+                int capturedStart = startLine;
+                bool capturedIsRange = isRange;
+                string label = m.Value;
+                builder.OpenElement(seq++, "button");
+                builder.AddAttribute(seq++, "type", "button");
+                builder.AddAttribute(seq++, "class", "help-line-link");
+                builder.AddAttribute(seq++, "title", isRange ? $"Jump to line {startLine} (top of view)" : $"Jump to line {startLine}");
+                builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => JumpToBasLineAsync(capturedStart, capturedIsRange)));
+                builder.AddContent(seq++, label);
+                builder.CloseElement();
+            }
+            else
+            {
+                builder.AddContent(seq++, m.Value);
+            }
+            pos = m.Index + m.Length;
+        }
+        if (pos < text.Length)
+        {
+            builder.AddContent(seq++, text.Substring(pos));
+        }
+    };
 
     private RenderFragment RenderBasLineTokens(string lineText, int lineNo) => builder =>
     {

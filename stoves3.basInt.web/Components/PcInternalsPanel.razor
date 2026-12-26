@@ -275,7 +275,7 @@
                     <h3 class="int-heading">Images &amp; Sprite Buffers in Memory (@trackedImages.Count)</h3>
                     @if (trackedImages.Count == 0)
                     {
-                        <p class="empty-note">Run a graphics program to inspect images and sprite buffers referenced via <code>GET</code>, <code>PUT</code>/<code>DATA</code>, <code>BLOAD</code>, or <code>BSAVE</code>.</p>
+                        <p class="empty-note">Run a graphics program to inspect images and sprite buffers referenced via <code>GET</code>, <code>PUT</code>/<code>DATA</code>, <code>BLOAD</code>, <code>BSAVE</code>, or extended memory (<code>EMS</code>).</p>
                     }
                     else
                     {
@@ -297,6 +297,7 @@
                                         string methodCls = img.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
                                             : img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
                                             : img.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                                            : (img.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || img.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                                             : "m-put";
                                         <tr>
                                             <td class="vram-img-cell">
@@ -348,6 +349,7 @@
                         string hCls = _hoveredImage.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
                             : _hoveredImage.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
                             : _hoveredImage.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                            : (_hoveredImage.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || _hoveredImage.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                             : "m-put";
                         <div class="vram-img-popover is-visible" role="tooltip"
                              style="left: @(_hoverX)px; top: @(_hoverY)px;">
@@ -529,34 +531,120 @@
         else if (_activeTab == "audio")
         {
             <div class="internals-grid-2">
-                <div class="int-section">
-                    <h3 class="int-heading">PC Speaker Tone Queue (Recent PLAY / SOUND)</h3>
-                    @{
-                        List<SpeakerToneEvent> tones;
-                        lock (Session.Speaker.RecentTones) { tones = Session.Speaker.RecentTones.AsEnumerable().Reverse().Take(20).ToList(); }
-                    }
-                    @if (tones.Count == 0)
-                    {
-                        <p class="empty-note">No PC speaker tones played yet. Play CRAZYKNT.BAS to victory or run SPEAKER.BAS to hear square-wave MML audio.</p>
-                    }
-                    else
-                    {
-                        <table class="data-table compact">
-                            <thead>
-                                <tr><th>Note / Event</th><th>Frequency</th><th>Duration</th></tr>
-                            </thead>
-                            <tbody>
-                                @foreach (var t in tones)
-                                {
-                                    <tr>
-                                        <td class="mono">@t.NoteLabel</td>
-                                        <td class="mono">@(t.IsPause ? "REST" : $"{t.FrequencyHz:F1} Hz")</td>
-                                        <td class="mono">@t.DurationMs ms</td>
-                                    </tr>
-                                }
-                            </tbody>
-                        </table>
-                    }
+                <div class="memory-tab-stack">
+                    <div class="int-section">
+                        <h3 class="int-heading">PC Speaker Tone Queue (Recent PLAY / SOUND)</h3>
+                        @{
+                            List<SpeakerToneEvent> tones;
+                            lock (Session.Speaker.RecentTones) { tones = Session.Speaker.RecentTones.AsEnumerable().Reverse().Take(20).ToList(); }
+                        }
+                        @if (tones.Count == 0)
+                        {
+                            <p class="empty-note">No PC speaker tones played yet. Play CRAZYKNT.BAS to victory or run SPEAKER.BAS to hear square-wave MML audio.</p>
+                        }
+                        else
+                        {
+                            <table class="data-table compact">
+                                <thead>
+                                    <tr><th>Note / Event</th><th>Frequency</th><th>Duration</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var t in tones)
+                                    {
+                                        <tr>
+                                            <td class="mono">@t.NoteLabel</td>
+                                            <td class="mono">@(t.IsPause ? "REST" : $"{t.FrequencyHz:F1} Hz")</td>
+                                            <td class="mono">@t.DurationMs ms</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
+
+                    <div class="int-section" id="midi-sfx-section" aria-label="MIDI and SFX Audio Status and Queue">
+                        @{
+                            var audio = Session.Memory.Audio;
+                            bool midiOn = audio.MidiPlaying;
+                            bool pcmOn = audio.PcmPlaying;
+                            string midiAddr = (audio.MidiSongSegment != 0 || audio.MidiSongOffset != 0)
+                                ? $"{audio.MidiSongSegment:X4}:{audio.MidiSongOffset:X4}h"
+                                : "—";
+                            string midiChannels = audio.ActiveMidiChannels?.Count > 0
+                                ? string.Join(", ", audio.ActiveMidiChannels)
+                                : "—";
+                            string dmaAddr = audio.LastDmaPhysicalAddress > 0
+                                ? $"DMA{audio.LastDmaChannel} @ {audio.LastDmaPhysicalAddress:X5}h"
+                                : $"DMA{audio.LastDmaChannel} (idle)";
+                            List<VirtualAudioHardware.AudioEventEntry> audioEvents;
+                            lock (audio.RecentAudioEvents)
+                            {
+                                audioEvents = audio.RecentAudioEvents.AsEnumerable().Reverse().Take(20).ToList();
+                            }
+                        }
+                        <h3 class="int-heading">MIDI / SFX Audio (SBMIDI &amp; Sound Blaster 16)</h3>
+                        <div class="kv-grid">
+                            <div class="kv-item">
+                                <span>MIDI Status (INT 80h)</span>
+                                <strong class="mono">@(midiOn ? "PLAYING" : "IDLE") · @audio.MidiStartCount starts</strong>
+                            </div>
+                            <div class="kv-item">
+                                <span>MIDI Song Address</span>
+                                <strong class="mono">@midiAddr</strong>
+                            </div>
+                            <div class="kv-item">
+                                <span>MIDI Channels / Format</span>
+                                <strong class="mono">@(audio.LastMidi != null ? $"Fmt {audio.LastMidi.Format} · {audio.LastMidi.TrackCount} trk · Ch {midiChannels}" : "None loaded")</strong>
+                            </div>
+                            <div class="kv-item">
+                                <span>MIDI Length / Events</span>
+                                <strong class="mono">@(audio.LastMidi != null ? $"{audio.LastMidi.DurationMs / 1000.0:F1} s · {audio.LastMidi.Events.Count:N0} ev" : "—")</strong>
+                            </div>
+                            <div class="kv-item">
+                                <span>SFX / DMA Channel</span>
+                                <strong class="mono">@(pcmOn ? "PLAYING" : "IDLE") · @dmaAddr</strong>
+                            </div>
+                            <div class="kv-item">
+                                <span>SB16 Sample Rate / Bytes</span>
+                                <strong class="mono">@(audio.LastSampleRate > 0 ? $"{audio.LastSampleRate:N0} Hz · {audio.PcmBytesPlayed:N0} B ({audio.PcmEventCount}×)" : "No PCM yet")</strong>
+                            </div>
+                        </div>
+
+                        @if (audioEvents.Count == 0)
+                        {
+                            <p class="empty-note" style="margin-top:8px;">No MIDI music or Sound Blaster DMA sound effects played yet. Run WETSPOT2.BAS to inspect SBMIDI tracks, active channels, and PCM SFX transfers.</p>
+                        }
+                        else
+                        {
+                            <div class="vars-table-wrap" style="margin-top:8px;">
+                                <table class="data-table compact" id="midi-sfx-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Type</th>
+                                            <th>Memory / DMA</th>
+                                            <th>Channels / Format</th>
+                                            <th>Detail</th>
+                                            <th>Dur</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var ev in audioEvents)
+                                        {
+                                            <tr>
+                                                <td class="col-nowrap">
+                                                    <span class="vram-method-badge @(ev.Kind == "MIDI" ? (ev.Action == "STOP" ? "m-bsave" : "m-bload") : "m-get")">@ev.Kind @ev.Action</span>
+                                                </td>
+                                                <td class="mono muted col-nowrap">@ev.MemoryRef</td>
+                                                <td class="mono col-nowrap" title="@ev.ChannelsOrFormat">@ev.ChannelsOrFormat</td>
+                                                <td class="mono muted col-nowrap">@ev.Detail</td>
+                                                <td class="mono muted col-nowrap">@(ev.DurationMs >= 1000 ? $"{ev.DurationMs / 1000.0:F1} s" : $"{ev.DurationMs} ms")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </div>
                 </div>
 
                 <div class="int-section">

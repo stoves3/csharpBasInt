@@ -67,9 +67,15 @@ namespace stoves3.basInt.csharp.core
         private double _playSeconds;
         private int _playTotal;
         private int _playChannel;
+        private int _lastPlayAddress;
+        private int _lastPlayLength;
         public bool PcmPlaying { get { lock (_lock) return _playTotal > 0 && (DateTime.UtcNow - _playStart).TotalSeconds < _playSeconds; } }
         public long PcmBytesPlayed { get; private set; }
         public int LastSampleRate { get; private set; }
+        public int LastDmaChannel { get { lock (_lock) return _playChannel; } }
+        public int LastDmaPhysicalAddress { get { lock (_lock) return _lastPlayAddress; } }
+        public int LastDmaLength { get { lock (_lock) return _lastPlayLength; } }
+        public int PcmEventCount { get; private set; }
 
         // ---- SBMIDI ----
         public int MidiSongSegment { get; private set; }
@@ -77,6 +83,25 @@ namespace stoves3.basInt.csharp.core
         public bool MidiPlaying { get; private set; }
         public int MidiStartCount { get; private set; }
         public MidiSequence LastMidi { get; private set; }
+        public List<int> ActiveMidiChannels { get; private set; } = new();
+        public List<AudioEventEntry> RecentAudioEvents { get; } = new();
+
+        public sealed class AudioEventEntry
+        {
+            public DateTime TimestampUtc { get; init; } = DateTime.UtcNow;
+            public string Kind { get; init; } // "MIDI" or "SFX"
+            public string Action { get; init; } // "PLAY", "STOP", "DMA"
+            public string MemoryRef { get; init; } // "SEG:OFFh" or "DMA1 @ XXXXXh"
+            public string ChannelsOrFormat { get; init; }
+            public string Detail { get; init; }
+            public int DurationMs { get; init; }
+        }
+
+        private void RecordAudioEventLocked(AudioEventEntry entry)
+        {
+            RecentAudioEvents.Add(entry);
+            while (RecentAudioEvents.Count > 25) RecentAudioEvents.RemoveAt(0);
+        }
 
         public static bool IsDspPort(int port) => port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x4 or 0x5 or 0x6 or 0xA or 0xC or 0xE);
         public static bool IsOplPort(int port) =>
@@ -98,7 +123,11 @@ namespace stoves3.basInt.csharp.core
                 _oplT1Running = _oplT2Running = false;
                 _oplT1Reads = _oplT2Reads = 0;
                 _mpuIn.Clear(); MpuUartMode = false;
-                _playTotal = 0; _dmaFlipFlop = false; _countReadHigh = false; MidiPlaying = false; MidiSongSegment = MidiSongOffset = 0;
+                _playTotal = 0; _lastPlayAddress = 0; _lastPlayLength = 0; _dmaFlipFlop = false; _countReadHigh = false;
+                PcmBytesPlayed = 0; LastSampleRate = 0; PcmEventCount = 0;
+                MidiPlaying = false; MidiSongSegment = MidiSongOffset = 0; MidiStartCount = 0; LastMidi = null;
+                ActiveMidiChannels = new List<int>();
+                RecentAudioEvents.Clear();
                 _mixer[0x22] = 0xCC; // Default SB master volume
                 _mixer[0x04] = 0xCC; // Default SB voice volume
                 _mixer[0x26] = 0xCC; // Default SB FM/MIDI volume
@@ -309,8 +338,18 @@ namespace stoves3.basInt.csharp.core
             int rate = 1_000_000 / Math.Max(1, 256 - _timeConstant);
             var data = new byte[length];
             for (int i = 0; i < length; i++) data[i] = ReadPhysical(phys + i);
-            _playStart = DateTime.UtcNow; _playTotal = length; _playChannel = ch; _playSeconds = (double)length / rate;
-            LastSampleRate = rate; PcmBytesPlayed += length;
+            _playStart = DateTime.UtcNow; _playTotal = length; _playChannel = ch; _lastPlayAddress = phys; _lastPlayLength = length;
+            _playSeconds = (double)length / rate;
+            LastSampleRate = rate; PcmBytesPlayed += length; PcmEventCount++;
+            RecordAudioEventLocked(new AudioEventEntry
+            {
+                Kind = "SFX",
+                Action = "DMA",
+                MemoryRef = $"DMA{ch} @ {phys:X5}h",
+                ChannelsOrFormat = $"8-bit mono · {rate:N0} Hz",
+                Detail = $"{length:N0} B PCM",
+                DurationMs = (int)Math.Round(_playSeconds * 1000.0)
+            });
             Sink?.PlayPcm8(data, rate);
         }
 
@@ -371,15 +410,53 @@ namespace stoves3.basInt.csharp.core
         {
             int seg = MidiSongSegment, off = MidiSongOffset;
             if (!MidiSequence.TryParseFromMemory(a => read(seg, (off + a) & 0xFFFF), out var seq)) return false;
-            LastMidi = seq; MidiPlaying = true; MidiStartCount++;
+            var chSet = new SortedSet<int>();
+            foreach (var ev in seq.Events) chSet.Add(ev.Status & 0x0F);
+            lock (_lock)
+            {
+                LastMidi = seq;
+                MidiPlaying = true;
+                MidiStartCount++;
+                ActiveMidiChannels = new List<int>(chSet);
+                string chLabel = ActiveMidiChannels.Count > 0 ? $"Ch {string.Join(",", ActiveMidiChannels)}" : "No ch";
+                RecordAudioEventLocked(new AudioEventEntry
+                {
+                    Kind = "MIDI",
+                    Action = "PLAY",
+                    MemoryRef = $"{seg:X4}:{off:X4}h",
+                    ChannelsOrFormat = $"SMF Fmt {seq.Format} · {seq.TrackCount} trk · {chLabel}",
+                    Detail = $"{seq.Events.Count:N0} events",
+                    DurationMs = (int)Math.Round(seq.DurationMs)
+                });
+            }
             Sink?.PlayMidi(seq);
             return true;
         }
 
         public void MidiStop()
         {
-            if (MidiPlaying) Sink?.StopMidi();
-            MidiPlaying = false;
+            bool wasPlaying;
+            int seg, off;
+            lock (_lock)
+            {
+                wasPlaying = MidiPlaying;
+                seg = MidiSongSegment;
+                off = MidiSongOffset;
+                MidiPlaying = false;
+                if (wasPlaying)
+                {
+                    RecordAudioEventLocked(new AudioEventEntry
+                    {
+                        Kind = "MIDI",
+                        Action = "STOP",
+                        MemoryRef = $"{seg:X4}:{off:X4}h",
+                        ChannelsOrFormat = "SBMIDI INT 80h",
+                        Detail = "Playback stopped",
+                        DurationMs = 0
+                    });
+                }
+            }
+            if (wasPlaying) Sink?.StopMidi();
         }
     }
 }

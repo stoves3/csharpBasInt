@@ -1852,6 +1852,43 @@ html, body {
 .vram-method-badge.m-bload { background: rgba(54, 194, 128, 0.18); color: #7be8b3; border: 1px solid rgba(54, 194, 128, 0.35); }
 .vram-method-badge.m-bsave { background: rgba(242, 184, 75, 0.16); color: #f2cb77; border: 1px solid rgba(242, 184, 75, 0.35); }
 .vram-method-badge.m-put { background: rgba(183, 128, 255, 0.18); color: #d3b3ff; border: 1px solid rgba(183, 128, 255, 0.35); }
+.vram-method-badge.m-ems { background: rgba(46, 168, 156, 0.2); color: #7ae2d6; border: 1px solid rgba(46, 168, 156, 0.42); }
+
+/* Clickable line/range references inside QBasic help card */
+.help-line-link {
+    background: rgba(46, 168, 156, 0.14);
+    color: #7ae2d6;
+    border: 1px solid rgba(46, 168, 156, 0.38);
+    border-radius: 3px;
+    padding: 0 5px;
+    margin: 0 1px;
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: 0.94em;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: rgba(122, 226, 214, 0.55);
+    text-underline-offset: 2px;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.help-line-link:hover,
+.help-line-link:focus-visible {
+    background: rgba(46, 168, 156, 0.3);
+    color: #ffffff;
+    border-color: var(--accent-teal);
+    outline: none;
+}
+
+@keyframes qbLineJumpFlash {
+    0% { background: rgba(46, 168, 156, 0.42); }
+    100% { background: transparent; }
+}
+
+.code-line.line-jump-flash {
+    animation: qbLineJumpFlash 1.5s ease-out;
+}
 
 .vram-img-popover {
     position: fixed;

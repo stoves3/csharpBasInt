@@ -90,11 +90,19 @@ namespace stoves3.basInt.csharp.conversion
             if (VirtualEms.IsFrameAddress(phys) && VirtualEms.IsFrameAddress(phys + len - 1))
             {
                 _memory.Ems.WriteBlock(phys, data, 0, len);
+                if (len >= 64000)
+                {
+                    var (emsH, emsLp) = _memory.Ems.GetMappedPage(o >> 14);
+                    if (emsH >= 0 && emsLp >= 0)
+                        MarkEmsImageDirty(emsH, emsLp, len);
+                }
                 return;
             }
             if (_segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
             {
                 arr.WriteRawBlock(o, data, len);
+                if (len >= 64000)
+                    MarkArrayImageDirty(arrName, s, o, len);
                 return;
             }
             for (int i = 0; i < len; i++)

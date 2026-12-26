@@ -26,8 +26,8 @@ namespace stoves3.basInt.csharp.core
 
             if (data == null || data.Length < 4) return false;
 
-            // Raw 320x200 Mode 13h screen capture (BLOAD/BSAVE to &HA000 or EMS page)
-            if (data.Length == 64000 || data.Length == 64007 || (data.Length >= 64000 && data.Length <= 65536))
+            // Raw 320x200 Mode 13h screen capture or full 64 KB sprite sheet (BLOAD/BSAVE to &HA000 or EMS page, with optional 7-byte BSAVE header)
+            if (data.Length >= 64000 && data.Length <= 65543)
             {
                 int off = (data.Length >= 7 && data[0] == 0xFD) ? 7 : 0;
                 if (data.Length - off >= 64000)

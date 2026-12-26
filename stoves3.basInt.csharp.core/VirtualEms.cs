@@ -105,6 +105,36 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        public (int Handle, int LogicalPage) GetMappedPage(int physicalPage = 0)
+        {
+            if ((uint)physicalPage > 3) return (-1, -1);
+            lock (_lock)
+            {
+                return (_mappedHandle[physicalPage], _mappedPage[physicalPage]);
+            }
+        }
+
+        public bool TryReadLogicalBlock(int handle, int startLogicalPage, byte[] dst, int length)
+        {
+            if (handle < 0 || startLogicalPage < 0 || dst == null || length <= 0) return false;
+            lock (_lock)
+            {
+                if (!_handles.TryGetValue(handle, out var pages)) return false;
+                if (startLogicalPage >= pages.Count) return false;
+                int copied = 0;
+                int lp = startLogicalPage;
+                while (copied < length && lp < pages.Count)
+                {
+                    int chunk = Math.Min(PageSize, length - copied);
+                    System.Buffer.BlockCopy(pages[lp], 0, dst, copied, chunk);
+                    copied += chunk;
+                    lp++;
+                }
+                if (copied < length) Array.Clear(dst, copied, length - copied);
+                return copied > 0;
+            }
+        }
+
         /// <summary>Services INT 67h. Registers are passed by ref; returns true if the function was recognized.</summary>
         public void Int67(ref int ax, ref int bx, ref int dx)
         {
