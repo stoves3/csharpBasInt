@@ -183,6 +183,14 @@ namespace stoves3.basInt.csharp.conversion
             if (!cpu.CallFar(_currentDefSeg, entryOffset, 0x8F00, 0xFFFE, pushedWords))
                 throw new InvalidOperationException(cpu.LastError ?? $"CALL ABSOLUTE(&H{entryOffset:X4}) failed.");
 
+            if (argCount == 6 && writebacks.Count == 0)
+            {
+                RecordSlicedSpriteIfValid(
+                    pushedWords[0], pushedWords[1],
+                    pushedWords[2], pushedWords[3],
+                    pushedWords[4], pushedWords[5]);
+            }
+
             foreach (var wb in writebacks)
             {
                 int lo = MemRead8(0x5000, wb.TempOff);
@@ -314,10 +322,31 @@ namespace stoves3.basInt.csharp.conversion
                     int count = cx & 0xFFFF;
                     int avail = Math.Max(0, f.Data.Count - f.Position);
                     int toRead = Math.Min(count, avail);
+                    int startPos = f.Position;
                     int destOff = dx & 0xFFFF;
                     for (int i = 0; i < toRead; i++)
                         MemWrite8(effectiveDs, (destOff + i) & 0xFFFF, f.Data[f.Position + i]);
                     f.Position += toRead;
+                    if (toRead > 0 && !string.IsNullOrWhiteSpace(f.DosPath))
+                    {
+                        string shortName = System.IO.Path.GetFileName(f.DosPath);
+                        if (string.IsNullOrEmpty(shortName)) shortName = f.DosPath;
+                        string srcLabel = startPos > 0 ? $"{shortName} @ {startPos:X}h" : shortName;
+                        int physDest = PcMemoryMap.ToPhysicalAddress(effectiveDs, destOff);
+                        lock (_stateLock)
+                        {
+                            if (VirtualEms.IsFrameAddress(physDest))
+                            {
+                                var (emsH, emsLp) = _memory.Ems.GetMappedPage(Math.Max(0, destOff >> 14));
+                                if (emsH >= 0 && emsLp >= 0)
+                                    _emsPageSourceLabels[(emsH, emsLp)] = srcLabel;
+                            }
+                            else
+                            {
+                                _memRangeSources[(effectiveDs & 0xFFFF, destOff)] = srcLabel;
+                            }
+                        }
+                    }
                     ax = toRead;
                     flags &= ~1;
                     return true;

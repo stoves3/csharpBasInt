@@ -419,6 +419,8 @@ namespace stoves3.basInt.csharp.conversion
             public int EmsHandle { get; set; } = -1;
             public int EmsStartPage { get; set; } = -1;
             public string ArrayRefName { get; set; }
+            public string SourceImageRef { get; set; }
+            public string SourceRegion { get; set; }
             public long LastEncodeTickMs { get; set; }
             public long CachedVersion { get; set; } = -1;
             public long CachedPaletteVersion { get; set; } = -1;
@@ -429,6 +431,8 @@ namespace stoves3.basInt.csharp.conversion
         }
 
         private readonly Dictionary<string, TrackedImageEntry> _trackedImages = new Dictionary<string, TrackedImageEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<(int Handle, int Page), string> _emsPageSourceLabels = new Dictionary<(int Handle, int Page), string>();
+        private readonly Dictionary<(int Seg, int Off), string> _memRangeSources = new Dictionary<(int Seg, int Off), string>();
         private readonly Dictionary<int, int> _moduleDataPointers = new Dictionary<int, int>();
         private int GetModuleDataPtr(int line)
         {
@@ -469,6 +473,7 @@ namespace stoves3.basInt.csharp.conversion
             _program = program ?? throw new ArgumentNullException(nameof(program));
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _memory = host.Memory ?? new PcMemoryMap();
+            _memory.Audio.ResolveSourceLabel = ResolvePhysicalAudioSource;
             _mouse = host.Mouse ?? new VirtualMouseState();
             _fileManager = new QBasicFileManager(host.FileSystem);
             _basToCSharpLineMap = basToCSharpLineMap;
@@ -692,6 +697,8 @@ namespace stoves3.basInt.csharp.conversion
                 _lastYieldMs = 0;
                 _lastVSyncTickMs = 0;
                 _trackedImages.Clear();
+                _emsPageSourceLabels.Clear();
+                _memRangeSources.Clear();
                 _pollEmptyCounter = 0;
             }
             _memory.Reset();
@@ -3540,7 +3547,8 @@ namespace stoves3.basInt.csharp.conversion
                     }
                     else if (fn == 5)
                     {
-                        _memory.Audio.MidiPlay(MemRead8);
+                        string midiSrc = ResolveSegmentOffsetSource(_memory.Audio.MidiSongSegment, _memory.Audio.MidiSongOffset);
+                        _memory.Audio.MidiPlay(MemRead8, midiSrc);
                     }
                     break;
                 }
@@ -4066,6 +4074,222 @@ namespace stoves3.basInt.csharp.conversion
             };
         }
 
+        private string ResolvePhysicalAudioSource(int physical)
+        {
+            if (physical <= 0) return null;
+            lock (_stateLock)
+            {
+                if (VirtualEms.IsFrameAddress(physical))
+                {
+                    int frameOff = physical - 0xD0000;
+                    var (emsH, emsLp) = _memory.Ems.GetMappedPage(Math.Max(0, frameOff >> 14));
+                    if (emsH >= 0 && emsLp >= 0)
+                    {
+                        if (_emsPageSourceLabels.TryGetValue((emsH, emsLp), out var lbl))
+                            return lbl;
+                        if (_trackedImages.TryGetValue($"EMS:H{emsH}:P{emsLp}", out var e) && !string.IsNullOrEmpty(e.FileName))
+                            return e.FileName;
+                        // Check if this page falls inside a multi-page (e.g. 64 KB) EMS block
+                        for (int delta = 1; delta <= 3 && emsLp - delta >= 0; delta++)
+                        {
+                            if (_emsPageSourceLabels.TryGetValue((emsH, emsLp - delta), out var pLbl))
+                                return $"{pLbl} (Pg {emsLp})";
+                            if (_trackedImages.TryGetValue($"EMS:H{emsH}:P{emsLp - delta}", out var pe) && !string.IsNullOrEmpty(pe.FileName))
+                                return pe.FileName;
+                        }
+                    }
+                }
+
+                // Match exact segment:offset recorded by INT 21h AH=3Fh reads
+                foreach (var kv in _memRangeSources)
+                {
+                    int basePhys = PcMemoryMap.ToPhysicalAddress(kv.Key.Seg, kv.Key.Off);
+                    if (basePhys == physical)
+                        return kv.Value;
+                }
+            }
+            return null;
+        }
+
+        private string ResolveSegmentOffsetSource(int seg, int off)
+        {
+            int s = seg & 0xFFFF;
+            int o = off & 0xFFFF;
+            if (s == 0 && o == 0) return null;
+            lock (_stateLock)
+            {
+                if (_memRangeSources.TryGetValue((s, o), out var exact))
+                    return exact;
+            }
+            return ResolvePhysicalAudioSource(PcMemoryMap.ToPhysicalAddress(s, o));
+        }
+
+        private void RecordSlicedSpriteIfValid(int xPos, int yPos, int srcSeg, int srcOff, int dstSeg, int dstOff)
+        {
+            if (xPos < 0 || xPos > 319 || yPos < 0 || yPos > 199) return;
+            srcSeg &= 0xFFFF;
+            srcOff &= 0xFFFF;
+            dstSeg &= 0xFFFF;
+            dstOff &= 0xFFFF;
+
+            lock (_stateLock)
+            {
+                if (!_segmentToArray.TryGetValue(dstSeg, out var dstArrName)) return;
+
+                // Resolve the source image buffer (EMS frame, array page, or conventional seg:off)
+                TrackedImageEntry srcEntry = null;
+                string srcKey = $"{srcSeg:X4}:{srcOff:X4}";
+                int srcPhys = PcMemoryMap.ToPhysicalAddress(srcSeg, srcOff);
+
+                if (VirtualEms.IsFrameAddress(srcPhys))
+                {
+                    var (emsH, emsLp) = _memory.Ems.GetMappedPage(Math.Max(0, srcOff >> 14));
+                    if (emsH >= 0 && emsLp >= 0)
+                    {
+                        srcKey = $"EMS_H{emsH}_P{emsLp}";
+                        if (!_trackedImages.TryGetValue($"EMS:H{emsH}:P{emsLp}", out srcEntry))
+                        {
+                            for (int delta = 1; delta <= 3 && emsLp - delta >= 0; delta++)
+                            {
+                                if (_trackedImages.TryGetValue($"EMS:H{emsH}:P{emsLp - delta}", out srcEntry))
+                                {
+                                    srcKey = $"EMS_H{emsH}_P{emsLp - delta}";
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (_segmentToArray.TryGetValue(srcSeg, out var srcArrName))
+                {
+                    srcKey = $"BUF_{srcArrName.ToUpperInvariant()}";
+                    _trackedImages.TryGetValue($"BUF:{srcArrName.ToUpperInvariant()}", out srcEntry);
+                }
+                else
+                {
+                    srcEntry = _trackedImages.Values.FirstOrDefault(e =>
+                        !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) &&
+                        (e.Segment & 0xFFFF) == srcSeg && (e.Offset & 0xFFFF) == srcOff);
+                }
+
+                if (srcEntry == null) return;
+
+                int w = 16;
+                int h = 16;
+                byte[] spriteBytes = null;
+
+                // Prefer destination buffer if the CALL ABSOLUTE routine wrote a valid QBasic sprite header
+                if (_arrays.TryGetValue(dstArrName, out var dstArr) && dstArr.BinaryBuffer != null && dstArr.BinaryBuffer.Length >= 4 + dstOff)
+                {
+                    int b0 = dstArr.BinaryBuffer[dstOff];
+                    int b1 = dstArr.BinaryBuffer[dstOff + 1];
+                    int b2 = dstArr.BinaryBuffer[dstOff + 2];
+                    int b3 = dstArr.BinaryBuffer[dstOff + 3];
+                    int candBitsW = b0 | (b1 << 8);
+                    int candH = b2 | (b3 << 8);
+                    if (candBitsW >= 32 && candBitsW <= 512 && candBitsW % 8 == 0 && candH >= 4 && candH <= 64)
+                    {
+                        int candW = candBitsW / 8;
+                        int total = 4 + candW * candH;
+                        if (dstOff + total <= dstArr.BinaryBuffer.Length)
+                        {
+                            w = candW;
+                            h = candH;
+                            spriteBytes = new byte[total];
+                            System.Buffer.BlockCopy(dstArr.BinaryBuffer, dstOff, spriteBytes, 0, total);
+                        }
+                    }
+                }
+
+                // Fallback: extract a 16x16 raw 8bpp tile directly from the 320x200 source image
+                if (spriteBytes == null && xPos + 16 <= 320 && yPos + 16 <= 200)
+                {
+                    byte[] sheet = null;
+                    int sheetBase = 0;
+                    if (srcEntry.EmsHandle >= 0 && srcEntry.EmsStartPage >= 0)
+                    {
+                        byte[] live = new byte[64000];
+                        if (_memory.Ems.TryReadLogicalBlock(srcEntry.EmsHandle, srcEntry.EmsStartPage, live, 64000))
+                            sheet = live;
+                    }
+                    else if (!string.IsNullOrEmpty(srcEntry.ArrayRefName) && _arrays.TryGetValue(srcEntry.ArrayRefName, out var sArr) && sArr.BinaryBuffer != null && sArr.BinaryBuffer.Length >= 64000)
+                    {
+                        sheet = sArr.BinaryBuffer;
+                    }
+                    else if (srcEntry.RawBytes != null)
+                    {
+                        sheet = srcEntry.RawBytes;
+                        if (srcEntry.HasBsaveHeader && sheet.Length >= 64007)
+                            sheetBase = 7;
+                    }
+
+                    if (sheet != null && sheet.Length - sheetBase >= 64000)
+                    {
+                        w = 16;
+                        h = 16;
+                        spriteBytes = new byte[4 + w * h];
+                        spriteBytes[0] = (byte)((w * 8) & 0xFF);
+                        spriteBytes[1] = (byte)(((w * 8) >> 8) & 0xFF);
+                        spriteBytes[2] = (byte)(h & 0xFF);
+                        spriteBytes[3] = (byte)((h >> 8) & 0xFF);
+                        for (int row = 0; row < h; row++)
+                        {
+                            int srcIdx = sheetBase + (yPos + row) * 320 + xPos;
+                            System.Buffer.BlockCopy(sheet, srcIdx, spriteBytes, 4 + row * w, w);
+                        }
+                    }
+                }
+
+                if (spriteBytes == null) return;
+
+                // Skip completely blank / transparent tiles
+                bool anyNonZero = false;
+                for (int i = 4; i < spriteBytes.Length; i++)
+                {
+                    if (spriteBytes[i] != 0)
+                    {
+                        anyNonZero = true;
+                        break;
+                    }
+                }
+                if (!anyNonZero) return;
+
+                string id = $"SLICE:{srcKey}:{xPos},{yPos}:{w}x{h}";
+                if (!_trackedImages.TryGetValue(id, out var entry))
+                {
+                    int sliceCount = _trackedImages.Values.Count(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
+                    if (sliceCount >= 48) return;
+                    entry = new TrackedImageEntry { Id = id };
+                    _trackedImages[id] = entry;
+                }
+
+                string srcLabel = !string.IsNullOrEmpty(srcEntry.FileName)
+                    ? srcEntry.FileName
+                    : (!string.IsNullOrEmpty(srcEntry.VariableName) ? srcEntry.VariableName : srcKey);
+                string region = $"{w}×{h} @ ({xPos}, {yPos})";
+
+                if (entry.RawBytes == null || entry.RawBytes.Length != spriteBytes.Length)
+                    entry.RawBytes = new byte[spriteBytes.Length];
+                System.Buffer.BlockCopy(spriteBytes, 0, entry.RawBytes, 0, spriteBytes.Length);
+
+                entry.Method = "SLICE";
+                entry.VariableName = $"{dstArrName} ({xPos},{yPos})";
+                entry.FileName = null;
+                entry.Segment = srcSeg;
+                entry.Offset = srcOff;
+                entry.ByteLength = spriteBytes.Length;
+                entry.HasBsaveHeader = false;
+                entry.SourceBasLine = _currentBasLine;
+                entry.ScreenModeAtCapture = 13;
+                entry.BitDepthAtCapture = 8;
+                entry.FourPlaneAtCapture = false;
+                entry.SourceImageRef = srcLabel;
+                entry.SourceRegion = region;
+                entry.HitCount++;
+                entry.Version++;
+            }
+        }
+
         private void RecordTrackedImage(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine, int emsHandle = -1, int emsStartPage = -1)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
@@ -4080,7 +4304,8 @@ namespace stoves3.basInt.csharp.conversion
             if (rawBytes == null || rawBytes.Length == 0) return;
             if (!_trackedImages.TryGetValue(id, out var entry))
             {
-                if (_trackedImages.Count >= 64) return;
+                int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
+                if (nonSliceCount >= 64) return;
                 entry = new TrackedImageEntry { Id = id };
                 _trackedImages[id] = entry;
             }
@@ -4119,7 +4344,8 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (!_trackedImages.TryGetValue(id, out var entry))
                 {
-                    if (_trackedImages.Count >= 64) return;
+                    int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
+                    if (nonSliceCount >= 64) return;
                     int endPage = startLogicalPage + Math.Max(0, (byteLength - 1) / VirtualEms.PageSize);
                     entry = new TrackedImageEntry
                     {
@@ -4153,7 +4379,8 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (!_trackedImages.TryGetValue(id, out var entry))
                 {
-                    if (_trackedImages.Count >= 64) return;
+                    int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
+                    if (nonSliceCount >= 64) return;
                     entry = new TrackedImageEntry
                     {
                         Id = id,
@@ -4186,7 +4413,8 @@ namespace stoves3.basInt.csharp.conversion
             lock (_stateLock)
             {
                 foreach (var entry in _trackedImages.Values
-                    .OrderBy(e => e.Method)
+                    .OrderBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenBy(e => e.Method)
                     .ThenBy(e => e.Segment)
                     .ThenBy(e => e.EmsHandle)
                     .ThenBy(e => e.EmsStartPage)
@@ -4246,7 +4474,9 @@ namespace stoves3.basInt.csharp.conversion
                     string dims = entry.CachedWidth > 0 ? $"{entry.CachedWidth}×{entry.CachedHeight} px" : "Non-sprite / raw";
                     string srcDesc = !string.IsNullOrEmpty(entry.FileName)
                         ? $"File: {entry.FileName}"
-                        : (!string.IsNullOrEmpty(entry.VariableName) ? $"Var: {entry.VariableName}" : "Memory buffer");
+                        : (!string.IsNullOrEmpty(entry.SourceImageRef)
+                            ? $"From: {entry.SourceImageRef} ({entry.SourceRegion})"
+                            : (!string.IsNullOrEmpty(entry.VariableName) ? $"Var: {entry.VariableName}" : "Memory buffer"));
                     string detail = $"{entry.Method} · {srcDesc} · {segOff} (phys {phys:X5}h) · {dims} · {entry.CachedFormatLabel} · {entry.ByteLength:N0} B" +
                         (entry.HasBsaveHeader ? " (0xFD BSAVE header)" : "") +
                         (entry.SourceBasLine > 0 ? $" · Line {entry.SourceBasLine}" : "") +
@@ -4258,6 +4488,8 @@ namespace stoves3.basInt.csharp.conversion
                         Method = entry.Method,
                         VariableName = string.IsNullOrEmpty(entry.VariableName) ? "—" : entry.VariableName,
                         FileName = entry.FileName,
+                        SourceImageRef = entry.SourceImageRef,
+                        SourceRegion = entry.SourceRegion,
                         MemoryAddress = segOff,
                         PhysicalAddressHex = $"{phys:X5}h",
                         Segment = entry.Segment,

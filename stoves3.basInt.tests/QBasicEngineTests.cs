@@ -2088,6 +2088,109 @@ DEF SEG
             Assert.Equal(bsavedSheet[7 + 1234], readBack[1234]);
         }
 
+        [Fact]
+        public void AudioTelemetry_TracksMidiAndSfxSourceLabels_AndClearsOnReset()
+        {
+            var audio = new VirtualAudioHardware();
+            byte[] smf =
+            {
+                (byte)'M', (byte)'T', (byte)'h', (byte)'d',
+                0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+                (byte)'M', (byte)'T', (byte)'r', (byte)'k',
+                0, 0, 0, 12,
+                0x00, 0x90, 60, 100,
+                0x60, 0x80, 60, 0,
+                0x00, 0xFF, 0x2F, 0x00
+            };
+            audio.ReadPhysical = phys =>
+            {
+                int off = phys - 0x20000;
+                return (off >= 0 && off < smf.Length) ? smf[off] : (byte)0;
+            };
+            audio.ResolveSourceLabel = phys => phys == 0x21000 ? "RESOURCE.BIN @ 12C2h" : null;
+
+            audio.MidiSetSong(0x2000, 0x0000);
+            audio.MidiPlay((seg, off) =>
+            {
+                int idx = PcMemoryMap.ToPhysicalAddress(seg, off) - 0x20000;
+                return (idx >= 0 && idx < smf.Length) ? smf[idx] : (byte)0;
+            }, "THEEND.MID");
+
+            Assert.Equal("THEEND.MID", audio.LastMidiSource);
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "MIDI" && e.Action == "PLAY" && e.SourceLabel == "THEEND.MID");
+
+            audio.MidiStop();
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "MIDI" && e.Action == "STOP" && e.SourceLabel == "THEEND.MID");
+
+            // Trigger 8-bit DMA transfer from 0x21000 (resolved to RESOURCE.BIN @ 12C2h)
+            audio.OutPort(0x83, 0x02);
+            audio.OutPort(0x02, 0x00); audio.OutPort(0x02, 0x10);
+            audio.OutPort(0x22C, 0x40); audio.OutPort(0x22C, 165);
+            audio.OutPort(0x22C, 0x14); audio.OutPort(0x22C, 0x7F); audio.OutPort(0x22C, 0x00);
+
+            Assert.Equal("RESOURCE.BIN @ 12C2h", audio.LastPcmSource);
+            Assert.Contains(audio.RecentAudioEvents, e => e.Kind == "SFX" && e.Action == "DMA" && e.SourceLabel == "RESOURCE.BIN @ 12C2h");
+
+            audio.Reset();
+            Assert.Null(audio.LastMidiSource);
+            Assert.Null(audio.LastPcmSource);
+        }
+
+        [Fact]
+        public async Task SpriteSlicing_CallAbsolute6ByVal_TracksSegmentedSpriteWithSourceImageRef()
+        {
+            var host = new ScriptedTestHost();
+            // Build a 64 KB Mode 13h sprite sheet (SPRITES.BIN) with a blank tile at (0,0) and colored tile at (32,16)
+            byte[] sheet = new byte[64000];
+            for (int r = 0; r < 16; r++)
+            {
+                for (int c = 0; c < 16; c++)
+                {
+                    sheet[(16 + r) * 320 + (32 + c)] = (byte)(1 + ((r + c) % 14));
+                }
+            }
+            host.FileSystem.WriteFile("C:\\QBASIC\\SPRITES.BIN", sheet, "Image");
+
+            string bas = """
+            SCREEN 13
+            DIM InRegs AS RegTypeX, OutRegs AS RegTypeX
+            DIM Shape(256) AS INTEGER
+            DIM Stub AS STRING
+            Stub = CHR$(&HCA) + CHR$(&H0C) + CHR$(&H00)
+            InRegs.ax = &H4300: InRegs.bx = 4
+            CALL INTERRUPTX(&H67, InRegs, OutRegs)
+            hdl% = OutRegs.dx
+            FOR p% = 0 TO 3
+              InRegs.ax = &H4400 + p%: InRegs.bx = p%: InRegs.dx = hdl%
+              CALL INTERRUPTX(&H67, InRegs, OutRegs)
+            NEXT p%
+            DEF SEG = &HD000
+            BLOAD "SPRITES.BIN", 0
+            DEF SEG = VARSEG(Stub)
+            CALL ABSOLUTE(BYVAL 0, BYVAL 0, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            CALL ABSOLUTE(BYVAL 32, BYVAL 16, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            DEF SEG
+            END
+            """;
+            var prog = QBasicParser.Parse(bas, "SLICETEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            var images = interp.CaptureTrackedImages();
+            Assert.Contains(images, i => i.Method == "BLOAD" && i.FileName == "SPRITES.BIN");
+            // Blank tile at (0,0) must be skipped
+            Assert.DoesNotContain(images, i => i.Method == "SLICE" && i.SourceRegion == "16×16 @ (0, 0)");
+            // Non-zero tile at (32,16) must be captured with SourceImageRef and valid thumbnail
+            var slice = Assert.Single(images, i => i.Method == "SLICE");
+            Assert.Equal("SPRITES.BIN", slice.SourceImageRef);
+            Assert.Equal("16×16 @ (32, 16)", slice.SourceRegion);
+            Assert.Equal(16, slice.Width);
+            Assert.Equal(16, slice.Height);
+            Assert.StartsWith("data:image/bmp;base64,", slice.ThumbnailDataUrl);
+            Assert.Contains("SPRITES.BIN", slice.DetailSummary);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

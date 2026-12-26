@@ -11,7 +11,10 @@
                 Disk Drives &amp; OS (@Session.FileSystem.GetDrives().Count)
             </button>
             <button type="button" id="tab-pc-audio" class="int-tab @(_activeTab == "audio" ? "active" : "")" @onclick='() => _activeTab = "audio"'>
-                PC Speaker &amp; Log
+                PC Speaker / MIDI &amp; SFX
+            </button>
+            <button type="button" id="tab-pc-log" class="int-tab @(_activeTab == "log" ? "active" : "")" @onclick='() => _activeTab = "log"'>
+                Log
             </button>
         </div>
 
@@ -269,114 +272,182 @@
                 </div>
 
                 @{
+                    int palCount = Telemetry.IsGraphicsMode && Telemetry.PaletteColors >= 256
+                        ? 256
+                        : Math.Clamp(Telemetry.SimultaneousColors, 2, 256);
+                    var palBytes = GetCachedPaletteRgb(Telemetry.ScreenMode);
+                    int activePalIdx = (_hoveredPalIdx >= 0 && _hoveredPalIdx < palCount) ? _hoveredPalIdx : Math.Clamp(Telemetry.ForegroundColor, 0, palCount - 1);
+                    int ar = palBytes[activePalIdx * 3];
+                    int ag = palBytes[activePalIdx * 3 + 1];
+                    int ab = palBytes[activePalIdx * 3 + 2];
+                    string aHex = $"#{ar:X2}{ag:X2}{ab:X2}";
+                }
+                <div class="int-section" id="vram-palette-section" aria-label="Active Color Palette">
+                    <div class="palette-section-header">
+                        <h3 class="int-heading" style="margin:0;">Active Color Palette (DAC · @palCount colors)</h3>
+                        <span class="palette-meta-line mono">SCR @Telemetry.ScreenMode · rev @Session.Screen.PaletteVersion</span>
+                    </div>
+                    @if (palCount > 16)
+                    {
+                        <div class="palette-grid-256" id="vram-palette-grid" @onmouseleave="() => _hoveredPalIdx = -1">
+                            @for (int i = 0; i < palCount; i++)
+                            {
+                                int idx = i;
+                                int r = palBytes[i * 3];
+                                int g = palBytes[i * 3 + 1];
+                                int b = palBytes[i * 3 + 2];
+                                string hex = $"#{r:X2}{g:X2}{b:X2}";
+                                string tip = $"Index {i} ({i:X2}h) · {hex} · RGB({r},{g},{b}) · DAC({r / 4},{g / 4},{b / 4})";
+                                <div class="palette-swatch-256 @(_hoveredPalIdx == idx ? "is-selected" : "")"
+                                     style="background:@hex;"
+                                     title="@tip"
+                                     @onmouseenter="() => _hoveredPalIdx = idx"></div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="palette-grid-16" id="vram-palette-grid" @onmouseleave="() => _hoveredPalIdx = -1">
+                            @for (int i = 0; i < palCount; i++)
+                            {
+                                int idx = i;
+                                int r = palBytes[i * 3];
+                                int g = palBytes[i * 3 + 1];
+                                int b = palBytes[i * 3 + 2];
+                                string hex = $"#{r:X2}{g:X2}{b:X2}";
+                                string tip = $"Index {i} ({i:X2}h) · {hex} · RGB({r},{g},{b}) · DAC({r / 4},{g / 4},{b / 4})";
+                                <div class="palette-swatch-card @(_hoveredPalIdx == idx ? "is-selected" : "")"
+                                     title="@tip"
+                                     @onmouseenter="() => _hoveredPalIdx = idx">
+                                    <span class="palette-swatch-chip" style="background:@hex;"></span>
+                                    <span class="mono">@i <span class="muted">@hex</span></span>
+                                </div>
+                            }
+                        </div>
+                    }
+                    <div class="palette-readout mono" id="vram-palette-readout">
+                        <span class="palette-readout-swatch" style="background:@aHex;"></span>
+                        <span><strong>Idx @activePalIdx</strong> (0x@(activePalIdx.ToString("X2")))</span>
+                        <span>@aHex</span>
+                        <span class="muted">RGB(@ar, @ag, @ab)</span>
+                        <span class="muted">DAC(@(ar / 4), @(ag / 4), @(ab / 4))</span>
+                        @if (_hoveredPalIdx < 0)
+                        {
+                            <span class="muted">· Hover any swatch</span>
+                        }
+                    </div>
+                </div>
+
+                @{
                     var trackedImages = Session.GetTrackedImages();
                 }
                 <div class="int-section" id="vram-images-section" aria-label="Images and Sprite Buffers in Memory">
                     <h3 class="int-heading">Images &amp; Sprite Buffers in Memory (@trackedImages.Count)</h3>
                     @if (trackedImages.Count == 0)
                     {
-                        <p class="empty-note">Run a graphics program to inspect images and sprite buffers referenced via <code>GET</code>, <code>PUT</code>/<code>DATA</code>, <code>BLOAD</code>, <code>BSAVE</code>, or extended memory (<code>EMS</code>).</p>
+                        <p class="empty-note">Run a graphics program to inspect images and sprite buffers referenced via <code>GET</code>, <code>PUT</code>/<code>DATA</code>, <code>BLOAD</code>, <code>BSAVE</code>, extended memory (<code>EMS</code>), or segmented sprites (<code>SLICE</code>).</p>
                     }
                     else
                     {
-                        <div class="vars-table-wrap">
-                            <table class="data-table compact vram-img-table" id="vram-images-table">
-                                <thead>
-                                    <tr>
-                                        <th>Preview</th>
-                                        <th>Method</th>
-                                        <th>Variable / File</th>
-                                        <th>Memory Ref</th>
-                                        <th>Dimensions &amp; Format</th>
-                                        <th>Size</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var img in trackedImages)
-                                    {
-                                        string methodCls = img.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
-                                            : img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
-                                            : img.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
-                                            : (img.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || img.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
-                                            : "m-put";
-                                        <tr>
-                                            <td class="vram-img-cell">
-                                                <div class="vram-img-thumb-wrap" tabindex="0"
-                                                     title="@img.DetailSummary"
-                                                     @onmouseenter="e => ShowImageHover(img, e)"
-                                                     @onmouseleave="ClearImageHover">
-                                                    @if (!string.IsNullOrEmpty(img.ThumbnailDataUrl))
-                                                    {
-                                                        <img src="@img.ThumbnailDataUrl" alt="@img.VariableName" class="vram-img-thumb" />
-                                                    }
-                                                    else
-                                                    {
-                                                        <span class="vram-img-raw-badge mono">BIN</span>
-                                                    }
-                                                </div>
-                                            </td>
-                                            <td class="col-nowrap"><span class="vram-method-badge @methodCls">@img.Method</span></td>
-                                            <td class="val-ellipsis" title="@(string.IsNullOrEmpty(img.FileName) ? img.VariableName : $"{img.FileName} → {img.VariableName}")">
-                                                @if (!string.IsNullOrEmpty(img.FileName))
-                                                {
-                                                    <span class="mono strong">@img.FileName</span>
-                                                    @if (img.VariableName != "—")
-                                                    {
-                                                        <span class="muted"> (@img.VariableName)</span>
-                                                    }
-                                                }
-                                                else
-                                                {
-                                                    <span class="mono strong">@img.VariableName</span>
-                                                }
-                                            </td>
-                                            <td class="mono muted col-nowrap" title="Physical 20-bit address: @img.PhysicalAddressHex">@img.MemoryAddress</td>
-                                            <td class="mono muted col-nowrap" title="@img.FormatLabel">
-                                                @(img.Width > 0 ? $"{img.Width}×{img.Height}" : "—") · @img.FormatLabel
-                                            </td>
-                                            <td class="mono muted col-nowrap" title="@(img.HasBsaveHeader ? "Includes 7-byte MS-DOS 0xFD BSAVE header" : "Raw buffer bytes")">
-                                                @(img.ByteLength >= 1024 ? $"{img.ByteLength / 1024.0:F1} KB" : $"{img.ByteLength} B")
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
+                        <div class="vram-images-grid" id="vram-images-grid">
+                            @foreach (var img in trackedImages)
+                            {
+                                string methodCls = img.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
+                                    : img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
+                                    : img.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                                    : img.Method.StartsWith("SLICE", StringComparison.OrdinalIgnoreCase) ? "m-slice"
+                                    : (img.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || img.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
+                                    : "m-put";
+                                bool isSheet = img.Width >= 160 && img.Height >= 100;
+                                bool isPinned = _pinnedImage != null && _pinnedImage.Id == img.Id;
+                                string displayName = !string.IsNullOrEmpty(img.FileName) ? img.FileName : img.VariableName;
+                                string subLine = !string.IsNullOrEmpty(img.SourceImageRef)
+                                    ? $"← {img.SourceImageRef}"
+                                    : img.MemoryAddress;
+                                <div class="vram-img-card @(isSheet ? "is-sheet" : "") @(isPinned ? "is-pinned" : "")"
+                                     title="@img.DetailSummary">
+                                    <div class="vram-img-stage"
+                                         @onmouseenter="e => ShowImageHover(img, e)"
+                                         @onmouseleave="ClearImageHover"
+                                         @onclick="e => TogglePinImage(img, e)">
+                                        <span class="vram-method-badge vram-img-card-badge @methodCls">@img.Method</span>
+                                        <button type="button"
+                                                class="vram-img-zoom-btn"
+                                                aria-label="Zoom and inspect @displayName"
+                                                title="Zoom &amp; details"
+                                                @onclick:stopPropagation="true"
+                                                @onclick="e => TogglePinImage(img, e)">+</button>
+                                        @if (!string.IsNullOrEmpty(img.ThumbnailDataUrl))
+                                        {
+                                            <img src="@img.ThumbnailDataUrl" alt="@displayName" class="vram-img-card-thumb" />
+                                        }
+                                        else
+                                        {
+                                            <span class="vram-img-raw-badge mono">BIN · @(img.ByteLength >= 1024 ? $"{img.ByteLength / 1024.0:F0}K" : $"{img.ByteLength}B")</span>
+                                        }
+                                    </div>
+                                    <div class="vram-img-card-caption">
+                                        <div class="vram-img-card-title">
+                                            <span class="vram-img-card-name mono" title="@displayName">@displayName</span>
+                                            <span class="vram-img-card-dims mono">@(img.Width > 0 ? $"{img.Width}×{img.Height}" : "raw")</span>
+                                        </div>
+                                        <div class="vram-img-card-sub mono" title="@subLine">@subLine</div>
+                                    </div>
+                                </div>
+                            }
                         </div>
                     }
 
-                    @if (_hoveredImage != null)
+                    @{
+                        var popImage = _pinnedImage ?? _hoveredImage;
+                    }
+                    @if (popImage != null)
                     {
-                        string hCls = _hoveredImage.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
-                            : _hoveredImage.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
-                            : _hoveredImage.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
-                            : (_hoveredImage.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || _hoveredImage.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
+                        string hCls = popImage.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
+                            : popImage.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
+                            : popImage.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                            : popImage.Method.StartsWith("SLICE", StringComparison.OrdinalIgnoreCase) ? "m-slice"
+                            : (popImage.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || popImage.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                             : "m-put";
-                        <div class="vram-img-popover is-visible" role="tooltip"
+                        bool popPinned = _pinnedImage != null;
+                        <div class="vram-img-popover is-visible @(popPinned ? "is-pinned" : "")" role="tooltip"
                              style="left: @(_hoverX)px; top: @(_hoverY)px;">
-                            @if (!string.IsNullOrEmpty(_hoveredImage.ThumbnailDataUrl))
+                            @if (!string.IsNullOrEmpty(popImage.ThumbnailDataUrl))
                             {
                                 <div class="vram-popover-preview">
-                                    <img src="@_hoveredImage.ThumbnailDataUrl" alt="@_hoveredImage.VariableName preview" class="vram-popover-img" />
+                                    <img src="@popImage.ThumbnailDataUrl" alt="@popImage.VariableName preview" class="vram-popover-img" />
                                 </div>
                             }
                             <div class="vram-popover-meta">
                                 <div class="vram-popover-title">
-                                    <span class="vram-method-badge @hCls">@_hoveredImage.Method</span>
-                                    <strong class="mono">@(string.IsNullOrEmpty(_hoveredImage.FileName) ? _hoveredImage.VariableName : _hoveredImage.FileName)</strong>
+                                    <span class="vram-method-badge @hCls">@popImage.Method</span>
+                                    <strong class="mono">@(string.IsNullOrEmpty(popImage.FileName) ? popImage.VariableName : popImage.FileName)</strong>
+                                    @if (popPinned)
+                                    {
+                                        <button type="button" class="vram-popover-close" aria-label="Close details" @onclick="ClosePinnedImage">×</button>
+                                    }
                                 </div>
-                                @if (!string.IsNullOrEmpty(_hoveredImage.FileName) && _hoveredImage.VariableName != "—")
+                                @if (!string.IsNullOrEmpty(popImage.SourceImageRef))
                                 {
-                                    <div><span>Target / Var:</span> <span class="mono">@_hoveredImage.VariableName</span></div>
+                                    <div><span>Source Image:</span> <span class="mono">@popImage.SourceImageRef</span></div>
                                 }
-                                <div><span>Address:</span> <span class="mono">@_hoveredImage.MemoryAddress (phys @_hoveredImage.PhysicalAddressHex)</span></div>
-                                <div><span>Dimensions:</span> <span class="mono">@(_hoveredImage.Width > 0 ? $"{_hoveredImage.Width}×{_hoveredImage.Height} px" : "Raw binary")</span></div>
-                                <div><span>Format:</span> <span class="mono">@_hoveredImage.FormatLabel</span></div>
-                                <div><span>Bytes:</span> <span class="mono">@_hoveredImage.ByteLength.ToString("N0") B@(_hoveredImage.HasBsaveHeader ? " (0xFD BSAVE hdr)" : "")</span></div>
-                                @if (_hoveredImage.SourceBasLine > 0)
+                                @if (!string.IsNullOrEmpty(popImage.SourceRegion))
                                 {
-                                    <div><span>BAS Line:</span> <span class="mono">@_hoveredImage.SourceBasLine</span></div>
+                                    <div><span>Region:</span> <span class="mono">@popImage.SourceRegion</span></div>
                                 }
-                                <div><span>Accesses:</span> <span class="mono">@_hoveredImage.HitCount.ToString("N0")×</span></div>
+                                @if (!string.IsNullOrEmpty(popImage.FileName) && popImage.VariableName != "—")
+                                {
+                                    <div><span>Target / Var:</span> <span class="mono">@popImage.VariableName</span></div>
+                                }
+                                <div><span>Address:</span> <span class="mono">@popImage.MemoryAddress (phys @popImage.PhysicalAddressHex)</span></div>
+                                <div><span>Dimensions:</span> <span class="mono">@(popImage.Width > 0 ? $"{popImage.Width}×{popImage.Height} px" : "Raw binary")</span></div>
+                                <div><span>Format:</span> <span class="mono">@popImage.FormatLabel</span></div>
+                                <div><span>Bytes:</span> <span class="mono">@popImage.ByteLength.ToString("N0") B@(popImage.HasBsaveHeader ? " (0xFD BSAVE hdr)" : "")</span></div>
+                                @if (popImage.SourceBasLine > 0)
+                                {
+                                    <div><span>BAS Line:</span> <span class="mono">@popImage.SourceBasLine</span></div>
+                                }
+                                <div><span>Accesses:</span> <span class="mono">@popImage.HitCount.ToString("N0")×</span></div>
                             </div>
                         </div>
                     }
@@ -530,130 +601,147 @@
         }
         else if (_activeTab == "audio")
         {
-            <div class="internals-grid-2">
-                <div class="memory-tab-stack">
-                    <div class="int-section">
-                        <h3 class="int-heading">PC Speaker Tone Queue (Recent PLAY / SOUND)</h3>
-                        @{
-                            List<SpeakerToneEvent> tones;
-                            lock (Session.Speaker.RecentTones) { tones = Session.Speaker.RecentTones.AsEnumerable().Reverse().Take(20).ToList(); }
-                        }
-                        @if (tones.Count == 0)
+            <div class="memory-tab-stack">
+                <div class="int-section">
+                    <h3 class="int-heading">PC Speaker Tone Queue (Recent PLAY / SOUND)</h3>
+                    @{
+                        List<SpeakerToneEvent> tones;
+                        lock (Session.Speaker.RecentTones) { tones = Session.Speaker.RecentTones.AsEnumerable().Reverse().Take(20).ToList(); }
+                    }
+                    @if (tones.Count == 0)
+                    {
+                        <p class="empty-note">No PC speaker tones played yet. Play CRAZYKNT.BAS to victory or run SPEAKER.BAS to hear square-wave MML audio.</p>
+                    }
+                    else
+                    {
+                        <table class="data-table compact">
+                            <thead>
+                                <tr><th>Note / Event</th><th>Frequency</th><th>Duration</th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var t in tones)
+                                {
+                                    <tr>
+                                        <td class="mono">@t.NoteLabel</td>
+                                        <td class="mono">@(t.IsPause ? "REST" : $"{t.FrequencyHz:F1} Hz")</td>
+                                        <td class="mono">@t.DurationMs ms</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+
+                <div class="int-section" id="midi-sfx-section" aria-label="MIDI and SFX Audio Status and Queue">
+                    @{
+                        var audio = Session.Memory.Audio;
+                        bool midiOn = audio.MidiPlaying;
+                        bool pcmOn = audio.PcmPlaying;
+                        string midiAddr = (audio.MidiSongSegment != 0 || audio.MidiSongOffset != 0)
+                            ? $"{audio.MidiSongSegment:X4}:{audio.MidiSongOffset:X4}h"
+                            : "—";
+                        string midiChannels = audio.ActiveMidiChannels?.Count > 0
+                            ? string.Join(", ", audio.ActiveMidiChannels)
+                            : "—";
+                        string dmaAddr = audio.LastDmaPhysicalAddress > 0
+                            ? $"DMA{audio.LastDmaChannel} @ {audio.LastDmaPhysicalAddress:X5}h"
+                            : $"DMA{audio.LastDmaChannel} (idle)";
+                        List<VirtualAudioHardware.AudioEventEntry> audioEvents;
+                        lock (audio.RecentAudioEvents)
                         {
-                            <p class="empty-note">No PC speaker tones played yet. Play CRAZYKNT.BAS to victory or run SPEAKER.BAS to hear square-wave MML audio.</p>
+                            audioEvents = audio.RecentAudioEvents.AsEnumerable().Reverse().Take(20).ToList();
                         }
-                        else
-                        {
-                            <table class="data-table compact">
+                    }
+                    <h3 class="int-heading">MIDI / SFX Audio (SBMIDI &amp; Sound Blaster 16)</h3>
+                    <div class="kv-grid">
+                        <div class="kv-item">
+                            <span>MIDI Status (INT 80h)</span>
+                            <strong class="mono">@(midiOn ? "PLAYING" : "IDLE") · @audio.MidiStartCount starts</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>MIDI Source</span>
+                            <strong class="mono">@(string.IsNullOrEmpty(audio.LastMidiSource) ? "—" : audio.LastMidiSource)</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>MIDI Song Address</span>
+                            <strong class="mono">@midiAddr</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>MIDI Channels / Format</span>
+                            <strong class="mono">@(audio.LastMidi != null ? $"Fmt {audio.LastMidi.Format} · {audio.LastMidi.TrackCount} trk · Ch {midiChannels}" : "None loaded")</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>MIDI Length / Events</span>
+                            <strong class="mono">@(audio.LastMidi != null ? $"{audio.LastMidi.DurationMs / 1000.0:F1} s · {audio.LastMidi.Events.Count:N0} ev" : "—")</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>SFX Source</span>
+                            <strong class="mono">@(string.IsNullOrEmpty(audio.LastPcmSource) ? "—" : audio.LastPcmSource)</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>SFX / DMA Channel</span>
+                            <strong class="mono">@(pcmOn ? "PLAYING" : "IDLE") · @dmaAddr</strong>
+                        </div>
+                        <div class="kv-item">
+                            <span>SB16 Sample Rate / Bytes</span>
+                            <strong class="mono">@(audio.LastSampleRate > 0 ? $"{audio.LastSampleRate:N0} Hz · {audio.PcmBytesPlayed:N0} B ({audio.PcmEventCount}×)" : "No PCM yet")</strong>
+                        </div>
+                    </div>
+
+                    @if (audioEvents.Count == 0)
+                    {
+                        <p class="empty-note" style="margin-top:8px;">No MIDI music or Sound Blaster DMA sound effects played yet. Run WETSPOT2.BAS to inspect SBMIDI tracks, active channels, sources, and PCM SFX transfers.</p>
+                    }
+                    else
+                    {
+                        <div class="vars-table-wrap" style="margin-top:8px;">
+                            <table class="data-table compact" id="midi-sfx-table">
                                 <thead>
-                                    <tr><th>Note / Event</th><th>Frequency</th><th>Duration</th></tr>
+                                    <tr>
+                                        <th>Type</th>
+                                        <th>Source</th>
+                                        <th>Memory / DMA</th>
+                                        <th>Channels / Format</th>
+                                        <th>Detail</th>
+                                        <th>Dur</th>
+                                    </tr>
                                 </thead>
                                 <tbody>
-                                    @foreach (var t in tones)
+                                    @foreach (var ev in audioEvents)
                                     {
                                         <tr>
-                                            <td class="mono">@t.NoteLabel</td>
-                                            <td class="mono">@(t.IsPause ? "REST" : $"{t.FrequencyHz:F1} Hz")</td>
-                                            <td class="mono">@t.DurationMs ms</td>
+                                            <td class="col-nowrap">
+                                                <span class="vram-method-badge @(ev.Kind == "MIDI" ? (ev.Action == "STOP" ? "m-bsave" : "m-bload") : "m-get")">@ev.Kind @ev.Action</span>
+                                            </td>
+                                            <td class="mono val-ellipsis" title="@(string.IsNullOrEmpty(ev.SourceLabel) ? "—" : ev.SourceLabel)">@(string.IsNullOrEmpty(ev.SourceLabel) ? "—" : ev.SourceLabel)</td>
+                                            <td class="mono muted col-nowrap">@ev.MemoryRef</td>
+                                            <td class="mono col-nowrap" title="@ev.ChannelsOrFormat">@ev.ChannelsOrFormat</td>
+                                            <td class="mono muted col-nowrap">@ev.Detail</td>
+                                            <td class="mono muted col-nowrap">@(ev.DurationMs >= 1000 ? $"{ev.DurationMs / 1000.0:F1} s" : $"{ev.DurationMs} ms")</td>
                                         </tr>
                                     }
                                 </tbody>
                             </table>
-                        }
-                    </div>
-
-                    <div class="int-section" id="midi-sfx-section" aria-label="MIDI and SFX Audio Status and Queue">
-                        @{
-                            var audio = Session.Memory.Audio;
-                            bool midiOn = audio.MidiPlaying;
-                            bool pcmOn = audio.PcmPlaying;
-                            string midiAddr = (audio.MidiSongSegment != 0 || audio.MidiSongOffset != 0)
-                                ? $"{audio.MidiSongSegment:X4}:{audio.MidiSongOffset:X4}h"
-                                : "—";
-                            string midiChannels = audio.ActiveMidiChannels?.Count > 0
-                                ? string.Join(", ", audio.ActiveMidiChannels)
-                                : "—";
-                            string dmaAddr = audio.LastDmaPhysicalAddress > 0
-                                ? $"DMA{audio.LastDmaChannel} @ {audio.LastDmaPhysicalAddress:X5}h"
-                                : $"DMA{audio.LastDmaChannel} (idle)";
-                            List<VirtualAudioHardware.AudioEventEntry> audioEvents;
-                            lock (audio.RecentAudioEvents)
-                            {
-                                audioEvents = audio.RecentAudioEvents.AsEnumerable().Reverse().Take(20).ToList();
-                            }
-                        }
-                        <h3 class="int-heading">MIDI / SFX Audio (SBMIDI &amp; Sound Blaster 16)</h3>
-                        <div class="kv-grid">
-                            <div class="kv-item">
-                                <span>MIDI Status (INT 80h)</span>
-                                <strong class="mono">@(midiOn ? "PLAYING" : "IDLE") · @audio.MidiStartCount starts</strong>
-                            </div>
-                            <div class="kv-item">
-                                <span>MIDI Song Address</span>
-                                <strong class="mono">@midiAddr</strong>
-                            </div>
-                            <div class="kv-item">
-                                <span>MIDI Channels / Format</span>
-                                <strong class="mono">@(audio.LastMidi != null ? $"Fmt {audio.LastMidi.Format} · {audio.LastMidi.TrackCount} trk · Ch {midiChannels}" : "None loaded")</strong>
-                            </div>
-                            <div class="kv-item">
-                                <span>MIDI Length / Events</span>
-                                <strong class="mono">@(audio.LastMidi != null ? $"{audio.LastMidi.DurationMs / 1000.0:F1} s · {audio.LastMidi.Events.Count:N0} ev" : "—")</strong>
-                            </div>
-                            <div class="kv-item">
-                                <span>SFX / DMA Channel</span>
-                                <strong class="mono">@(pcmOn ? "PLAYING" : "IDLE") · @dmaAddr</strong>
-                            </div>
-                            <div class="kv-item">
-                                <span>SB16 Sample Rate / Bytes</span>
-                                <strong class="mono">@(audio.LastSampleRate > 0 ? $"{audio.LastSampleRate:N0} Hz · {audio.PcmBytesPlayed:N0} B ({audio.PcmEventCount}×)" : "No PCM yet")</strong>
-                            </div>
                         </div>
-
-                        @if (audioEvents.Count == 0)
-                        {
-                            <p class="empty-note" style="margin-top:8px;">No MIDI music or Sound Blaster DMA sound effects played yet. Run WETSPOT2.BAS to inspect SBMIDI tracks, active channels, and PCM SFX transfers.</p>
-                        }
-                        else
-                        {
-                            <div class="vars-table-wrap" style="margin-top:8px;">
-                                <table class="data-table compact" id="midi-sfx-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Type</th>
-                                            <th>Memory / DMA</th>
-                                            <th>Channels / Format</th>
-                                            <th>Detail</th>
-                                            <th>Dur</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var ev in audioEvents)
-                                        {
-                                            <tr>
-                                                <td class="col-nowrap">
-                                                    <span class="vram-method-badge @(ev.Kind == "MIDI" ? (ev.Action == "STOP" ? "m-bsave" : "m-bload") : "m-get")">@ev.Kind @ev.Action</span>
-                                                </td>
-                                                <td class="mono muted col-nowrap">@ev.MemoryRef</td>
-                                                <td class="mono col-nowrap" title="@ev.ChannelsOrFormat">@ev.ChannelsOrFormat</td>
-                                                <td class="mono muted col-nowrap">@ev.Detail</td>
-                                                <td class="mono muted col-nowrap">@(ev.DurationMs >= 1000 ? $"{ev.DurationMs / 1000.0:F1} s" : $"{ev.DurationMs} ms")</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
-                        }
-                    </div>
+                    }
                 </div>
-
-                <div class="int-section">
-                    <h3 class="int-heading">Virtual PC Runtime Log</h3>
-                    <div class="log-list">
-                        @{
-                            List<RuntimeLogEntry> logs;
-                            lock (Session.Logs) { logs = Session.Logs.Take(30).ToList(); }
-                        }
+            </div>
+        }
+        else if (_activeTab == "log")
+        {
+            <div class="int-section" id="runtime-log-section" aria-label="Virtual PC Runtime Log">
+                <h3 class="int-heading">Virtual PC Runtime Log</h3>
+                <div class="log-list">
+                    @{
+                        List<RuntimeLogEntry> logs;
+                        lock (Session.Logs) { logs = Session.Logs.Take(100).ToList(); }
+                    }
+                    @if (logs.Count == 0)
+                    {
+                        <p class="empty-note">No runtime log entries yet.</p>
+                    }
+                    else
+                    {
                         @foreach (var entry in logs)
                         {
                             <div class="log-row">
@@ -661,7 +749,7 @@
                                 <span>@entry.Message</span>
                             </div>
                         }
-                    </div>
+                    }
                 </div>
             </div>
         }
@@ -676,8 +764,14 @@
 
     private string _activeTab = "memory";
     private TrackedImageInfo _hoveredImage;
+    private TrackedImageInfo _pinnedImage;
     private int _hoverX;
     private int _hoverY;
+    private int _hoveredPalIdx = -1;
+    private byte[] _cachedPalBytes;
+    private long _cachedPalVersion = -1;
+    private int _cachedPalMode = -1;
+    private Adapter _cachedPalAdapter = (Adapter)(-1);
     private string _biosFilter = string.Empty;
     private bool _showBiosDict = true;
     private char _newDriveLetter = 'E';
@@ -685,15 +779,56 @@
     private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;
     private string _newDirInput = "\\QBASIC";
 
+    private byte[] GetCachedPaletteRgb(int screenMode)
+    {
+        long ver = Session.Screen.PaletteVersion;
+        var adapter = Session.Config.ActiveMonitor.Adapter;
+        if (_cachedPalBytes == null || _cachedPalVersion != ver || _cachedPalMode != screenMode || _cachedPalAdapter != adapter)
+        {
+            _cachedPalBytes = Session.Screen.SnapshotPaletteRgb(Session.Config);
+            _cachedPalVersion = ver;
+            _cachedPalMode = screenMode;
+            _cachedPalAdapter = adapter;
+        }
+        return _cachedPalBytes;
+    }
+
+    private void UpdatePopoverPosition(MouseEventArgs e)
+    {
+        _hoverX = (int)Math.Max(12, Math.Min(e.ClientX + 18, 860));
+        _hoverY = (int)Math.Max(12, Math.Min(e.ClientY - 24, 460));
+    }
+
     private void ShowImageHover(TrackedImageInfo img, MouseEventArgs e)
     {
+        if (_pinnedImage != null) return;
         _hoveredImage = img;
-        _hoverX = (int)Math.Max(12, Math.Min(e.ClientX + 18, 920));
-        _hoverY = (int)Math.Max(12, e.ClientY - 24);
+        UpdatePopoverPosition(e);
     }
 
     private void ClearImageHover()
     {
+        _hoveredImage = null;
+    }
+
+    private void TogglePinImage(TrackedImageInfo img, MouseEventArgs e)
+    {
+        if (_pinnedImage != null && _pinnedImage.Id == img.Id)
+        {
+            _pinnedImage = null;
+            _hoveredImage = null;
+        }
+        else
+        {
+            _pinnedImage = img;
+            _hoveredImage = null;
+            UpdatePopoverPosition(e);
+        }
+    }
+
+    private void ClosePinnedImage()
+    {
+        _pinnedImage = null;
         _hoveredImage = null;
     }
 

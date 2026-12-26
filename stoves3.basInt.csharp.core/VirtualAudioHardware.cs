@@ -27,6 +27,7 @@ namespace stoves3.basInt.csharp.core
     {
         private readonly object _lock = new();
         public Func<int, byte> ReadPhysical = p => 0;
+        public Func<int, string> ResolveSourceLabel;
         public IAudioSink Sink;
 
         // ---- DSP (Sound Blaster 16) ----
@@ -76,6 +77,7 @@ namespace stoves3.basInt.csharp.core
         public int LastDmaPhysicalAddress { get { lock (_lock) return _lastPlayAddress; } }
         public int LastDmaLength { get { lock (_lock) return _lastPlayLength; } }
         public int PcmEventCount { get; private set; }
+        public string LastPcmSource { get; private set; }
 
         // ---- SBMIDI ----
         public int MidiSongSegment { get; private set; }
@@ -83,6 +85,7 @@ namespace stoves3.basInt.csharp.core
         public bool MidiPlaying { get; private set; }
         public int MidiStartCount { get; private set; }
         public MidiSequence LastMidi { get; private set; }
+        public string LastMidiSource { get; private set; }
         public List<int> ActiveMidiChannels { get; private set; } = new();
         public List<AudioEventEntry> RecentAudioEvents { get; } = new();
 
@@ -91,6 +94,7 @@ namespace stoves3.basInt.csharp.core
             public DateTime TimestampUtc { get; init; } = DateTime.UtcNow;
             public string Kind { get; init; } // "MIDI" or "SFX"
             public string Action { get; init; } // "PLAY", "STOP", "DMA"
+            public string SourceLabel { get; init; } // e.g. "THEEND.MID" or "RESOURCE.BIN @ 12C2h"
             public string MemoryRef { get; init; } // "SEG:OFFh" or "DMA1 @ XXXXXh"
             public string ChannelsOrFormat { get; init; }
             public string Detail { get; init; }
@@ -124,8 +128,8 @@ namespace stoves3.basInt.csharp.core
                 _oplT1Reads = _oplT2Reads = 0;
                 _mpuIn.Clear(); MpuUartMode = false;
                 _playTotal = 0; _lastPlayAddress = 0; _lastPlayLength = 0; _dmaFlipFlop = false; _countReadHigh = false;
-                PcmBytesPlayed = 0; LastSampleRate = 0; PcmEventCount = 0;
-                MidiPlaying = false; MidiSongSegment = MidiSongOffset = 0; MidiStartCount = 0; LastMidi = null;
+                PcmBytesPlayed = 0; LastSampleRate = 0; PcmEventCount = 0; LastPcmSource = null;
+                MidiPlaying = false; MidiSongSegment = MidiSongOffset = 0; MidiStartCount = 0; LastMidi = null; LastMidiSource = null;
                 ActiveMidiChannels = new List<int>();
                 RecentAudioEvents.Clear();
                 _mixer[0x22] = 0xCC; // Default SB master volume
@@ -338,13 +342,15 @@ namespace stoves3.basInt.csharp.core
             int rate = 1_000_000 / Math.Max(1, 256 - _timeConstant);
             var data = new byte[length];
             for (int i = 0; i < length; i++) data[i] = ReadPhysical(phys + i);
+            string srcLabel = ResolveSourceLabel?.Invoke(phys);
             _playStart = DateTime.UtcNow; _playTotal = length; _playChannel = ch; _lastPlayAddress = phys; _lastPlayLength = length;
             _playSeconds = (double)length / rate;
-            LastSampleRate = rate; PcmBytesPlayed += length; PcmEventCount++;
+            LastSampleRate = rate; PcmBytesPlayed += length; PcmEventCount++; LastPcmSource = srcLabel;
             RecordAudioEventLocked(new AudioEventEntry
             {
                 Kind = "SFX",
                 Action = "DMA",
+                SourceLabel = srcLabel,
                 MemoryRef = $"DMA{ch} @ {phys:X5}h",
                 ChannelsOrFormat = $"8-bit mono · {rate:N0} Hz",
                 Detail = $"{length:N0} B PCM",
@@ -406,15 +412,18 @@ namespace stoves3.basInt.csharp.core
             MidiSongSegment = seg & 0xFFFF; MidiSongOffset = off & 0xFFFF;
         }
 
-        public bool MidiPlay(Func<int, int, byte> read)
+        public bool MidiPlay(Func<int, int, byte> read, string sourceLabel = null)
         {
             int seg = MidiSongSegment, off = MidiSongOffset;
             if (!MidiSequence.TryParseFromMemory(a => read(seg, (off + a) & 0xFFFF), out var seq)) return false;
+            int phys = ((seg & 0xFFFF) * 16 + (off & 0xFFFF)) & 0xFFFFF;
+            string resolved = !string.IsNullOrWhiteSpace(sourceLabel) ? sourceLabel : ResolveSourceLabel?.Invoke(phys);
             var chSet = new SortedSet<int>();
             foreach (var ev in seq.Events) chSet.Add(ev.Status & 0x0F);
             lock (_lock)
             {
                 LastMidi = seq;
+                LastMidiSource = resolved;
                 MidiPlaying = true;
                 MidiStartCount++;
                 ActiveMidiChannels = new List<int>(chSet);
@@ -423,6 +432,7 @@ namespace stoves3.basInt.csharp.core
                 {
                     Kind = "MIDI",
                     Action = "PLAY",
+                    SourceLabel = resolved,
                     MemoryRef = $"{seg:X4}:{off:X4}h",
                     ChannelsOrFormat = $"SMF Fmt {seq.Format} · {seq.TrackCount} trk · {chLabel}",
                     Detail = $"{seq.Events.Count:N0} events",
@@ -437,11 +447,13 @@ namespace stoves3.basInt.csharp.core
         {
             bool wasPlaying;
             int seg, off;
+            string src;
             lock (_lock)
             {
                 wasPlaying = MidiPlaying;
                 seg = MidiSongSegment;
                 off = MidiSongOffset;
+                src = LastMidiSource;
                 MidiPlaying = false;
                 if (wasPlaying)
                 {
@@ -449,6 +461,7 @@ namespace stoves3.basInt.csharp.core
                     {
                         Kind = "MIDI",
                         Action = "STOP",
+                        SourceLabel = src,
                         MemoryRef = $"{seg:X4}:{off:X4}h",
                         ChannelsOrFormat = "SBMIDI INT 80h",
                         Detail = "Playback stopped",

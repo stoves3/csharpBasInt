@@ -61,6 +61,8 @@ namespace stoves3.basInt.csharp.core
         public long Version { get; init; }
         public string ThumbnailDataUrl { get; init; }
         public string DetailSummary { get; init; }
+        public string SourceImageRef { get; init; }
+        public string SourceRegion { get; init; }
     }
 
     /// <summary>
