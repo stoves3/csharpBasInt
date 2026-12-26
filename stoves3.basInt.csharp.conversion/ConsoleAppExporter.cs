@@ -19,13 +19,13 @@ namespace stoves3.basInt.csharp.conversion
             {
                 string cls = transpiled.ProgramClassName;
 
-                AddTextEntry(zip, $"{cls}.csproj", GenerateCsproj(cls));
+                AddTextEntry(zip, $"{cls}.csproj", GenerateCsproj(cls, program.Name));
                 AddTextEntry(zip, "Program.cs", GenerateEntryPoint(cls, program.Name));
                 AddTextEntry(zip, $"{cls}.cs", transpiled.CSharpCode);
                 AddTextEntry(zip, "QBasicProgramBase.cs", GenerateRuntimeBase());
                 AddTextEntry(zip, "README.md", GenerateReadme(cls, program.Name));
 
-                // Include original .BAS source for reference
+                // Include original .BAS source as an embedded resource for reference
                 AddTextEntry(zip, $"source/{program.Name}", program.SourceText ?? string.Empty);
 
                 // Include all non-program virtual disk dependencies in their configured drive layout
@@ -62,17 +62,36 @@ namespace stoves3.basInt.csharp.conversion
             sw.Write(content);
         }
 
-        private static string GenerateCsproj(string className) =>
+        private static string EscapeXml(string s) => (s ?? string.Empty)
+            .Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;")
+            .Replace("\"", "&quot;");
+
+        private static string GenerateCsproj(string className, string basName)
+        {
+            string xmlBas = EscapeXml(string.IsNullOrWhiteSpace(basName) ? "PROGRAM.BAS" : basName);
+            return
 $@"<Project Sdk=""Microsoft.NET.Sdk"">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
-    <AssemblyName>{className}</AssemblyName>
+    <AssemblyName>{EscapeXml(className)}</AssemblyName>
     <RootNamespace>GeneratedQBasicApp</RootNamespace>
     <Nullable>disable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <None Remove=""source\{xmlBas}"" />
+    <EmbeddedResource Include=""source\{xmlBas}"" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update=""drives\**\*"">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 </Project>
 ";
+        }
 
         private static string GenerateEntryPoint(string className, string basName) =>
 $@"using System;
@@ -84,7 +103,7 @@ namespace GeneratedQBasicApp
         static void Main(string[] args)
         {{
             Console.OutputEncoding = System.Text.Encoding.UTF8;
-            Console.Title = ""{basName} — Transpiled by csharpBasInt"";
+            Console.Title = ""{EscapeXml(basName)} — Transpiled by csharpBasInt"";
             try
             {{
                 var app = new {className}();
@@ -120,8 +139,8 @@ dotnet run
 - `{className}.cs` — Transpiled C# source code
 - `QBasicProgramBase.cs` — Self-contained QBasic .NET console runtime
 - `Program.cs` — Console entry point
-- `source/{basName}` — Original QBasic source
-- `drives/` — Exported virtual DOS drive assets (if any)
+- `source/{basName}` — Original QBasic source (included as an `EmbeddedResource` in `{className}.csproj`)
+- `drives/` — Exported virtual DOS drive assets (copied to output directory on build)
 ";
 
         private static string GenerateRuntimeBase() =>
@@ -436,10 +455,92 @@ namespace GeneratedQBasicApp
         protected double SIN(double n) => Math.Sin(n);
         protected double COS(double n) => Math.Cos(n);
         protected double TAN(double n) => Math.Tan(n);
-        protected double RND(double arg = 1) { if (arg > 0) _lastRnd = _rng.NextDouble(); return _lastRnd; }
-        protected void RANDOMIZE(double? seed) => _rng = seed.HasValue ? new Random((int)seed.Value) : new Random();
+        protected double ATN(double n) => Math.Atan(n);
+        protected double LOG(double n) => Math.Log(Math.Max(1e-300, n));
+        protected double EXP(double n) => Math.Exp(n);
+        protected double SGN(double n) => Math.Sign(n);
+        protected double CINT(double n) => Math.Round(n, MidpointRounding.ToEven);
+        protected double CLNG(double n) => Math.Round(n, MidpointRounding.ToEven);
+        protected double CSNG(double n) => (float)n;
+        protected double CDBL(double n) => n;
+        protected double RND(double arg = 1)
+        {
+            if (arg < 0)
+            {
+                _rng = new Random(BitConverter.SingleToInt32Bits((float)arg));
+                _lastRnd = _rng.NextDouble();
+            }
+            else if (arg > 0)
+            {
+                _lastRnd = _rng.NextDouble();
+            }
+            return _lastRnd;
+        }
+        protected void RANDOMIZE(double? seed)
+        {
+            if (seed.HasValue)
+            {
+                uint floatBits = BitConverter.SingleToUInt32Bits((float)seed.Value);
+                uint rawBits = (uint)(BitConverter.DoubleToInt64Bits(seed.Value) & 0xFFFFFFFFL);
+                uint currentMix = ((uint)_rng.Next() << 1) ^ (uint)(Environment.TickCount64 & 0xFFFFFFFFL);
+                _rng = new Random(unchecked((int)(floatBits ^ (rawBits * 0x9E3779B9u) ^ currentMix)));
+            }
+            else
+            {
+                _rng = new Random();
+            }
+        }
         protected double TIMER() => DateTime.Now.TimeOfDay.TotalSeconds;
+        protected string DATE_STR() => DateTime.Now.ToString(""MM-dd-yyyy"", CultureInfo.InvariantCulture);
+        protected string TIME_STR() => DateTime.Now.ToString(""HH:mm:ss"", CultureInfo.InvariantCulture);
+        protected string COMMAND_STR() => Environment.CommandLine;
+        protected string ENVIRON_STR(object key) => key is string s ? (Environment.GetEnvironmentVariable(s) ?? string.Empty) : string.Empty;
+        protected string LTRIM_STR(string s) => (s ?? string.Empty).TrimStart(' ');
+        protected string RTRIM_STR(string s) => (s ?? string.Empty).TrimEnd(' ');
+        protected string SPACE_STR(double n) => new string(' ', Math.Max(0, (int)n));
+        protected string STRING_STR(double count, object ch)
+        {
+            int n = Math.Max(0, (int)count);
+            char c = ch is string s && s.Length > 0 ? s[0] : (ch is IConvertible cv ? (char)((Convert.ToInt32(cv) % 256 + 256) % 256) : ' ');
+            return new string(c, n);
+        }
+        protected string HEX_STR(double n) => ((long)Math.Truncate(n)).ToString(""X"", CultureInfo.InvariantCulture);
+        protected string OCT_STR(double n) => Convert.ToString((long)Math.Truncate(n), 8);
+        protected double INSTR(double startOrText, string text, string needle = null)
+        {
+            int start = 1;
+            string hay = text ?? string.Empty;
+            string find = needle ?? string.Empty;
+            if (needle != null) start = Math.Max(1, (int)startOrText);
+            int idx = hay.IndexOf(find, Math.Min(hay.Length, start - 1), StringComparison.Ordinal);
+            return idx >= 0 ? idx + 1 : 0;
+        }
+        protected double INSTR(string hay, string needle)
+        {
+            if (string.IsNullOrEmpty(needle)) return 1;
+            int idx = (hay ?? string.Empty).IndexOf(needle, StringComparison.Ordinal);
+            return idx >= 0 ? idx + 1 : 0;
+        }
+        protected string SPC(double n) => new string(' ', Math.Max(0, (int)n));
+        protected string TAB(double n) => new string(' ', Math.Max(0, (int)n - _col));
+        protected double CSRLIN() { try { return Console.CursorTop + 1; } catch { return 1; } }
+        protected double POS(double dummy = 0) { try { return Console.CursorLeft + 1; } catch { return _col; } }
+        protected double SCREEN_CELL(double row, double col, double colorFlag = 0) => 32;
+        protected double POINT(double x, double y) => 0;
+        protected double PEEK(double addr) => 0;
+        protected double VARSEG(object sym = null) => 0x5000;
+        protected double VARPTR(object sym = null) => 0;
+        protected double ERR() => 0;
+        protected double ERL() => 0;
         protected double FRE(double arg) => 65536;
+        protected double EOF(double handle) => _openFiles.TryGetValue((int)handle, out var st) && st.Position >= st.Length ? -1 : 0;
+        protected double LOF(double handle) => _openFiles.TryGetValue((int)handle, out var st) ? st.Length : 0;
+        protected double LOC(double handle) => _openFiles.TryGetValue((int)handle, out var st) ? st.Position : 0;
+        protected double FREEFILE() { int h = 1; while (_openFiles.ContainsKey(h)) h++; return h; }
+        protected void WAIT(double port, double andMask, double xorMask = 0)
+        {
+            if ((int)port == 0x3DA && ((int)andMask & 8) != 0 && ((int)xorMask & 8) == 0) Thread.Sleep(14);
+        }
         protected string INPUT_STR(double count)
         {
             var sb = new StringBuilder();
@@ -465,12 +566,18 @@ namespace GeneratedQBasicApp
         protected double SADD(string s) => 0;
         protected double CVI(string s) => s != null && s.Length >= 2 ? BitConverter.ToInt16(new[] { (byte)s[0], (byte)s[1] }, 0) : 0;
         protected double CVL(string s) => s != null && s.Length >= 4 ? BitConverter.ToInt32(new[] { (byte)s[0], (byte)s[1], (byte)s[2], (byte)s[3] }, 0) : 0;
+        protected double CVS(string s) => s != null && s.Length >= 4 ? BitConverter.ToSingle(new[] { (byte)s[0], (byte)s[1], (byte)s[2], (byte)s[3] }, 0) : 0;
+        protected double CVD(string s) => s != null && s.Length >= 8 ? BitConverter.ToDouble(new[] { (byte)s[0], (byte)s[1], (byte)s[2], (byte)s[3], (byte)s[4], (byte)s[5], (byte)s[6], (byte)s[7] }, 0) : 0;
         protected string MKI_STR(double v) { var b = BitConverter.GetBytes((short)v); return new string(new[] { (char)b[0], (char)b[1] }); }
         protected string MKL_STR(double v) { var b = BitConverter.GetBytes((int)v); return new string(new[] { (char)b[0], (char)b[1], (char)b[2], (char)b[3] }); }
+        protected string MKS_STR(double v) { var b = BitConverter.GetBytes((float)v); return new string(new[] { (char)b[0], (char)b[1], (char)b[2], (char)b[3] }); }
+        protected string MKD_STR(double v) { var b = BitConverter.GetBytes(v); var c = new char[8]; for (int i = 0; i < 8; i++) c[i] = (char)b[i]; return new string(c); }
         protected void VIEW_SCREEN(double x1, double y1, double x2, double y2, bool screenCoords = true) { }
         protected void VIEW_SCREEN_RESET() { }
         protected void SEEK(double handle, double pos) { }
         protected void GET_FILE(double handle, double? pos, ref double target) { }
+        protected void GET_FILE(double handle, double? pos, ref string target) { }
+        protected void GET_FILE(double handle, double? pos, object target) { }
         protected void PUT_FILE(double handle, double? pos, object val) { }
         protected string MID_ASSIGN(string target, double start, double? len, string repl)
         {
@@ -496,7 +603,47 @@ namespace GeneratedQBasicApp
         protected void SET_ARRAY(string name, object val, params double[] idx)
         {
             if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
-            map[string.Join("","", idx)] = val;
+            map[string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)))] = val;
+        }
+
+        protected double GET_ARRAY_NUM(string name, params double[] idx)
+        {
+            if (_arrays.TryGetValue(name, out var map))
+            {
+                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)));
+                if (map.TryGetValue(k, out var val))
+                    return val is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(val?.ToString());
+            }
+            return 0;
+        }
+
+        protected string GET_ARRAY_STR(string name, params double[] idx)
+        {
+            if (_arrays.TryGetValue(name, out var map))
+            {
+                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)));
+                if (map.TryGetValue(k, out var val))
+                    return val?.ToString() ?? string.Empty;
+            }
+            return string.Empty;
+        }
+
+        protected void SET_ARRAY_FIELD(string name, string field, object val, params double[] idx)
+        {
+            if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
+            string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+            map[k] = val;
+        }
+
+        protected double GET_ARRAY_FIELD(string name, string field, params double[] idx)
+        {
+            if (_arrays.TryGetValue(name, out var map))
+            {
+                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+                if (map.TryGetValue(k, out var val))
+                    return val is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(val?.ToString());
+            }
+            return 0;
         }
 
         protected void OPEN(string fileName, string mode, int handle)

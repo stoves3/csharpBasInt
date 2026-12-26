@@ -206,7 +206,7 @@
                 </div>
             </div>
 
-            <div class="internals-grid-2">
+            <div class="memory-tab-stack">
                 <div class="int-section">
                     <h3 class="int-heading">Video Adapter, Framebuffer &amp; Pages</h3>
                     <div class="vram-meter" title="Video RAM Utilization">
@@ -263,6 +263,118 @@
                                         </span>
                                     </div>
                                 }
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                @{
+                    var trackedImages = Session.GetTrackedImages();
+                }
+                <div class="int-section" id="vram-images-section" aria-label="Images and Sprite Buffers in Memory">
+                    <h3 class="int-heading">Images &amp; Sprite Buffers in Memory (@trackedImages.Count)</h3>
+                    @if (trackedImages.Count == 0)
+                    {
+                        <p class="empty-note">Run a graphics program to inspect images and sprite buffers referenced via <code>GET</code>, <code>PUT</code>/<code>DATA</code>, <code>BLOAD</code>, or <code>BSAVE</code>.</p>
+                    }
+                    else
+                    {
+                        <div class="vars-table-wrap">
+                            <table class="data-table compact vram-img-table" id="vram-images-table">
+                                <thead>
+                                    <tr>
+                                        <th>Preview</th>
+                                        <th>Method</th>
+                                        <th>Variable / File</th>
+                                        <th>Memory Ref</th>
+                                        <th>Dimensions &amp; Format</th>
+                                        <th>Size</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var img in trackedImages)
+                                    {
+                                        string methodCls = img.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
+                                            : img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
+                                            : img.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                                            : "m-put";
+                                        <tr>
+                                            <td class="vram-img-cell">
+                                                <div class="vram-img-thumb-wrap" tabindex="0"
+                                                     title="@img.DetailSummary"
+                                                     @onmouseenter="e => ShowImageHover(img, e)"
+                                                     @onmouseleave="ClearImageHover">
+                                                    @if (!string.IsNullOrEmpty(img.ThumbnailDataUrl))
+                                                    {
+                                                        <img src="@img.ThumbnailDataUrl" alt="@img.VariableName" class="vram-img-thumb" />
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="vram-img-raw-badge mono">BIN</span>
+                                                    }
+                                                </div>
+                                            </td>
+                                            <td class="col-nowrap"><span class="vram-method-badge @methodCls">@img.Method</span></td>
+                                            <td class="val-ellipsis" title="@(string.IsNullOrEmpty(img.FileName) ? img.VariableName : $"{img.FileName} → {img.VariableName}")">
+                                                @if (!string.IsNullOrEmpty(img.FileName))
+                                                {
+                                                    <span class="mono strong">@img.FileName</span>
+                                                    @if (img.VariableName != "—")
+                                                    {
+                                                        <span class="muted"> (@img.VariableName)</span>
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    <span class="mono strong">@img.VariableName</span>
+                                                }
+                                            </td>
+                                            <td class="mono muted col-nowrap" title="Physical 20-bit address: @img.PhysicalAddressHex">@img.MemoryAddress</td>
+                                            <td class="mono muted col-nowrap" title="@img.FormatLabel">
+                                                @(img.Width > 0 ? $"{img.Width}×{img.Height}" : "—") · @img.FormatLabel
+                                            </td>
+                                            <td class="mono muted col-nowrap" title="@(img.HasBsaveHeader ? "Includes 7-byte MS-DOS 0xFD BSAVE header" : "Raw buffer bytes")">
+                                                @(img.ByteLength >= 1024 ? $"{img.ByteLength / 1024.0:F1} KB" : $"{img.ByteLength} B")
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+
+                    @if (_hoveredImage != null)
+                    {
+                        string hCls = _hoveredImage.Method.StartsWith("GET", StringComparison.OrdinalIgnoreCase) ? "m-get"
+                            : _hoveredImage.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? "m-bload"
+                            : _hoveredImage.Method.StartsWith("BSAVE", StringComparison.OrdinalIgnoreCase) ? "m-bsave"
+                            : "m-put";
+                        <div class="vram-img-popover is-visible" role="tooltip"
+                             style="left: @(_hoverX)px; top: @(_hoverY)px;">
+                            @if (!string.IsNullOrEmpty(_hoveredImage.ThumbnailDataUrl))
+                            {
+                                <div class="vram-popover-preview">
+                                    <img src="@_hoveredImage.ThumbnailDataUrl" alt="@_hoveredImage.VariableName preview" class="vram-popover-img" />
+                                </div>
+                            }
+                            <div class="vram-popover-meta">
+                                <div class="vram-popover-title">
+                                    <span class="vram-method-badge @hCls">@_hoveredImage.Method</span>
+                                    <strong class="mono">@(string.IsNullOrEmpty(_hoveredImage.FileName) ? _hoveredImage.VariableName : _hoveredImage.FileName)</strong>
+                                </div>
+                                @if (!string.IsNullOrEmpty(_hoveredImage.FileName) && _hoveredImage.VariableName != "—")
+                                {
+                                    <div><span>Target / Var:</span> <span class="mono">@_hoveredImage.VariableName</span></div>
+                                }
+                                <div><span>Address:</span> <span class="mono">@_hoveredImage.MemoryAddress (phys @_hoveredImage.PhysicalAddressHex)</span></div>
+                                <div><span>Dimensions:</span> <span class="mono">@(_hoveredImage.Width > 0 ? $"{_hoveredImage.Width}×{_hoveredImage.Height} px" : "Raw binary")</span></div>
+                                <div><span>Format:</span> <span class="mono">@_hoveredImage.FormatLabel</span></div>
+                                <div><span>Bytes:</span> <span class="mono">@_hoveredImage.ByteLength.ToString("N0") B@(_hoveredImage.HasBsaveHeader ? " (0xFD BSAVE hdr)" : "")</span></div>
+                                @if (_hoveredImage.SourceBasLine > 0)
+                                {
+                                    <div><span>BAS Line:</span> <span class="mono">@_hoveredImage.SourceBasLine</span></div>
+                                }
+                                <div><span>Accesses:</span> <span class="mono">@_hoveredImage.HitCount.ToString("N0")×</span></div>
                             </div>
                         </div>
                     }
@@ -475,12 +587,27 @@
     [Parameter] public EventCallback<ImportProgressReport> UploadProgressChanged { get; set; }
 
     private string _activeTab = "memory";
+    private TrackedImageInfo _hoveredImage;
+    private int _hoverX;
+    private int _hoverY;
     private string _biosFilter = string.Empty;
     private bool _showBiosDict = true;
     private char _newDriveLetter = 'E';
     private string _newDriveLabel = "DATA_VOL";
     private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;
     private string _newDirInput = "\\QBASIC";
+
+    private void ShowImageHover(TrackedImageInfo img, MouseEventArgs e)
+    {
+        _hoveredImage = img;
+        _hoverX = (int)Math.Max(12, Math.Min(e.ClientX + 18, 920));
+        _hoverY = (int)Math.Max(12, e.ClientY - 24);
+    }
+
+    private void ClearImageHover()
+    {
+        _hoveredImage = null;
+    }
 
     private IEnumerable<char> AvailableDriveLetters()
     {

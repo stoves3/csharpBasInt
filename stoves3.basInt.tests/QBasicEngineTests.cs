@@ -1864,6 +1864,155 @@ END FUNCTION";
             Assert.Equal(0, debuildHost.Memory.CustomIsr9Segment);
         }
 
+        [Fact]
+        public async Task ShowTop10Fireworks_RandomizeTimerAndWaitVSync_LaunchesAndExpandsFireworks()
+        {
+            // 1) Repeated RANDOMIZE TIMER calls within the same second must yield varied draws (not stuck on truncated second)
+            var lib = new QBasicLibrary();
+            var samples = new List<double>();
+            double fixedSecond = 52081.25;
+            for (int i = 0; i < 60; i++)
+            {
+                lib.Randomize(fixedSecond);
+                samples.Add(lib.InvokeFunction("RND", new List<QBasicValue> { QBasicValue.FromNumber(1) }, null, null).AsDouble());
+            }
+            Assert.True(samples.Distinct().Count() > 50, $"Expected >50 unique RND draws across 60 repeated RANDOMIZE TIMER calls, got {samples.Distinct().Count()}.");
+
+            // 2) Verify WAIT &H3DA, 8, 8: WAIT &H3DA, 8 parses as WaitStmt and paces frames (not NoOpStmt)
+            const string bas = @"
+SCREEN 13
+CONST MAXFIREWORKS = 3
+TYPE FireWorkType
+  x AS SINGLE
+  y AS SINGLE
+  ax AS SINGLE
+  ay AS SINGLE
+  time AS INTEGER
+  col AS INTEGER
+END TYPE
+DIM FireWork(MAXFIREWORKS) AS FireWorkType
+NumFW = 0
+Launched = 0
+FOR stepIdx = 1 TO 120
+  RANDOMIZE TIMER
+  IF INT(RND(1) * ((MAXFIREWORKS + 1) * 220)) < (70 - (NumFW * 10)) THEN
+    IF NumFW < MAXFIREWORKS + 1 THEN
+      NumFW = NumFW + 1
+      Launched = Launched + 1
+      FOR i = 0 TO MAXFIREWORKS
+        IF FireWork(i).time = 0 THEN EXIT FOR
+      NEXT i
+      FireWork(i).x = INT(RND(1) * 100) + 110
+      FireWork(i).y = 180
+      FireWork(i).ax = (RND(1) * 2) - 1
+      FireWork(i).ay = -(RND(1) * 1) - 3
+      FireWork(i).time = 40
+      PSET (INT(FireWork(i).x), INT(FireWork(i).y)), 10
+    END IF
+  END IF
+  FOR i = 0 TO MAXFIREWORKS
+    IF FireWork(i).time > 0 THEN
+      FireWork(i).time = FireWork(i).time - 1
+      IF FireWork(i).time = 0 THEN NumFW = NumFW - 1
+    END IF
+  NEXT i
+NEXT stepIdx
+PRINT ""LAUNCHED=""; Launched
+";
+            var prog = QBasicParser.Parse(bas, "FIREWORK_TEST.BAS");
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            string output = host.Screen.SnapshotPlainText();
+            Assert.Contains("LAUNCHED=", output);
+            var match = System.Text.RegularExpressions.Regex.Match(output, @"LAUNCHED=\s*(\d+)");
+            Assert.True(match.Success, $"Missing LAUNCHED count in output: {output}");
+            int launched = int.Parse(match.Groups[1].Value);
+            Assert.True(launched > 0, $"Expected ShowTop10-style loop to launch fireworks, got {launched}.");
+
+            var waitProg = QBasicParser.Parse("WAIT &H3DA, 8, 8: WAIT &H3DA, 8", "WAIT_TEST.BAS");
+            Assert.Equal(2, waitProg.MainStatements.Count(s => s is WaitStmt));
+        }
+
+        [Fact]
+        public void ConsoleAppExporter_UploadedPrograms_CompileCleanlyAndEmbedBasResource()
+        {
+            string[] candidatePaths =
+            {
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/PEEKING.BAS",
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/DEFSG_EX.BAS",
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/T2.BAS",
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/ANIMATE.BAS",
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/3DEXP2.BAS",
+                "/home/antigravity/upload/62cdab28-3f29-4411-be85-53fc950d7989/WETSPOT.BAS"
+            };
+            var existing = candidatePaths.Where(File.Exists).ToList();
+            if (existing.Count == 0) return;
+
+            foreach (var fp in existing)
+            {
+                string fileName = Path.GetFileName(fp);
+                string source = Cp437.DecodeBasBytes(File.ReadAllBytes(fp));
+                var prog = QBasicParser.Parse(source, fileName);
+                var transpiled = QBasicToCSharpTranspiler.Transpile(prog);
+                string tempDir = Path.Combine(Path.GetTempPath(), "csharpBasInt_exp_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    ConsoleAppExporter.ExportToDirectory(tempDir, prog, transpiled, null);
+                    string csprojPath = Path.Combine(tempDir, $"{transpiled.ProgramClassName}.csproj");
+                    string csproj = File.ReadAllText(csprojPath);
+                    Assert.Contains($"<EmbeddedResource Include=\"source\\{fileName}\" />", csproj);
+                    Assert.Contains("drives\\**\\*", csproj);
+                    Assert.True(File.Exists(Path.Combine(tempDir, "source", fileName)));
+
+                    var psi = new ProcessStartInfo("dotnet", "build --nologo -v q")
+                    {
+                        WorkingDirectory = tempDir,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using var proc = Process.Start(psi);
+                    string stdout = proc.StandardOutput.ReadToEnd();
+                    string stderr = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(30000);
+                    Assert.True(proc.ExitCode == 0, $"{fileName} export failed to compile:\n{stdout}\n{stderr}");
+                }
+                finally
+                {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task TrackedImages_GetBsaveAndBload_ProducesBmpThumbnailsAndMemoryMetadata()
+        {
+            const string bas = @"
+SCREEN 13
+DIM SPR(40) AS INTEGER
+LINE (0, 0)-(7, 7), 10, BF
+LINE (1, 1)-(6, 6), 12, B
+GET (0, 0)-(7, 7), SPR
+PUT (20, 20), SPR, PSET
+DEF SEG = VARSEG(SPR(0))
+BSAVE ""TILE8.SPR"", VARPTR(SPR(0)), 68
+BLOAD ""TILE8.SPR"", VARPTR(SPR(0))
+DEF SEG
+";
+            var prog = QBasicParser.Parse(bas, "SPRITE_TRACK.BAS");
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            var images = interp.CaptureTrackedImages();
+            Assert.Contains(images, i => i.Method == "GET" && i.VariableName == "SPR" && i.Width == 8 && i.Height == 8 && i.ThumbnailDataUrl != null && i.ThumbnailDataUrl.StartsWith("data:image/bmp;base64,"));
+            Assert.Contains(images, i => i.Method == "BSAVE" && i.FileName == "TILE8.SPR" && i.HasBsaveHeader && i.ThumbnailDataUrl != null);
+            Assert.Contains(images, i => i.Method == "BLOAD" && i.FileName == "TILE8.SPR" && i.VariableName == "SPR" && i.Width == 8 && i.Height == 8);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

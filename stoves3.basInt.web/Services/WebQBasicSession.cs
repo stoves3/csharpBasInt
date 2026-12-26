@@ -665,6 +665,11 @@ namespace stoves3.basInt.web.Services
             return Interpreter?.CaptureTelemetry();
         }
 
+        public List<TrackedImageInfo> GetTrackedImages()
+        {
+            return Interpreter?.CaptureTrackedImages() ?? new List<TrackedImageInfo>();
+        }
+
         #region IQBasicHost
 
         public string PollKey() => _keyQueue.TryDequeue(out var k) ? k : string.Empty;

@@ -945,9 +945,18 @@ namespace stoves3.basInt.csharp.conversion
                         return new SeekStmt { FileHandle = handle, PositionExpr = posExpr, SourceLine = line, SourcePreview = preview };
                     }
 
+                    case "WAIT":
+                    {
+                        Advance(); // WAIT
+                        var port = ParseExpression();
+                        MatchKind(QBasicTokenKind.Comma);
+                        var andMask = ParseExpression();
+                        BasExpr xorMask = MatchKind(QBasicTokenKind.Comma) ? ParseExpression() : null;
+                        return new WaitStmt { PortExpr = port, AndMaskExpr = andMask, XorMaskExpr = xorMask, SourceLine = line, SourcePreview = preview };
+                    }
+
                     case "CLEAR":
                     case "WINDOW":
-                    case "WAIT":
                     case "DRAW":
                     case "NAME":
                     case "RMDIR":

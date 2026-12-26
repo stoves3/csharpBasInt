@@ -30,7 +30,24 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<int, int> _csToBas = new Dictionary<int, int>();
         private readonly HashSet<string> _sharedVarNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _stringArrayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _arrayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _constNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _constStringNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _explicitStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _emittedConstFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _udtVarTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private int _indent;
+
+        private string ResolveParameterCsType(BasProcedure proc, string paramName)
+        {
+            if (proc?.ParameterTypes != null && proc.ParameterTypes.TryGetValue(paramName, out string explicitType) && !string.IsNullOrWhiteSpace(explicitType))
+            {
+                if (explicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase)) return "string";
+                if (_program.UserTypes.ContainsKey(explicitType)) return SanitizeIdentifier(explicitType);
+                return "double";
+            }
+            return QBasicValue.InferTypeFromName(paramName) == QBasicDataType.String ? "string" : "double";
+        }
 
         private QBasicToCSharpTranspiler(QBasicProgram program)
         {
@@ -86,16 +103,43 @@ namespace stoves3.basInt.csharp.conversion
                 EmitEmbeddedDataTable();
             }
 
-            // Emit shared/module fields
-            if (_sharedVarNames.Count > 0)
+            // Emit shared/module fields (skip names that collide with SUB/FUNCTION or base-class methods)
+            var emittedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var procMethodNames = new HashSet<string>(_program.Procedures.Keys.Select(SanitizeIdentifier), StringComparer.OrdinalIgnoreCase);
+            var fieldCandidates = _sharedVarNames
+                .Where(n => !n.Contains('.'))
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (fieldCandidates.Count > 0 || _udtVarTypes.Count > 0)
             {
                 EmitLine("// Module-level & SHARED QBasic variables", 0);
-                foreach (var v in _sharedVarNames.Where(n => !n.Contains('.')).OrderBy(x => x))
+                foreach (var kv in _udtVarTypes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
                 {
+                    string san = SanitizeVar(kv.Key);
+                    if (emittedFields.Contains(san) || procMethodNames.Contains(san)) continue;
+                    emittedFields.Add(san);
+                    EmitLine($"private {SanitizeIdentifier(kv.Value)} {san} = new {SanitizeIdentifier(kv.Value)}();", 0);
+                }
+                foreach (var v in fieldCandidates)
+                {
+                    string san = SanitizeVar(v);
+                    if (emittedFields.Contains(san) || procMethodNames.Contains(san) || _constNames.Contains(v)) continue;
+                    emittedFields.Add(san);
                     var t = _program.ResolveDefaultType(v);
-                    string csType = t == QBasicDataType.String ? "string" : "double";
-                    string def = t == QBasicDataType.String ? "\"\"" : "0";
-                    EmitLine($"private {csType} {SanitizeVar(v)} = {def};", 0);
+                    string csType = (_explicitStringVars.Contains(v) || t == QBasicDataType.String) ? "string" : "double";
+                    string def = csType == "string" ? "\"\"" : "0";
+                    EmitLine($"private {csType} {san} = {def};", 0);
+                }
+                foreach (var cName in _constNames.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    string san = SanitizeVar(cName);
+                    if (emittedFields.Contains(san) || procMethodNames.Contains(san)) continue;
+                    emittedFields.Add(san);
+                    _emittedConstFields.Add(san);
+                    var t = _program.ResolveDefaultType(cName);
+                    string csType = (_constStringNames.Contains(cName) || t == QBasicDataType.String) ? "string" : "double";
+                    string def = csType == "string" ? "\"\"" : "0";
+                    EmitLine($"private {csType} {san} = {def};", 0);
                 }
                 EmitLine("", 0);
             }
@@ -120,38 +164,57 @@ namespace stoves3.basInt.csharp.conversion
             {
                 EmitLine("", 0);
                 var localVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var emittedLocalSan = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var procShared = CollectProcedureShared(proc.Body);
                 string retType = proc.IsFunction
                     ? (QBasicValue.InferTypeFromName(proc.Name) == QBasicDataType.String ? "string" : "double")
                     : "void";
-                var paramDecls = proc.Parameters.Select(p =>
+                var paramDecls = new List<string>();
+                foreach (var p in proc.Parameters)
                 {
+                    string pt = ResolveParameterCsType(proc, p);
+                    string san = SanitizeVar(p);
+                    if (!emittedLocalSan.Add(san)) san = $"{san}_{emittedLocalSan.Count}";
                     localVars.Add(p);
-                    string pt = QBasicValue.InferTypeFromName(p) == QBasicDataType.String ? "string" : "double";
-                    return $"{pt} {SanitizeVar(p)}";
-                });
+                    paramDecls.Add($"{pt} {san}");
+                }
 
                 EmitLine($"private {retType} {SanitizeIdentifier(proc.Name)}({string.Join(", ", paramDecls)})", proc.StartLine);
                 EmitLine("{", proc.StartLine);
                 _indent++;
 
-                // Declare local variables used inside this SUB/FUNCTION
-                var usedLocals = CollectAssignedVars(proc.Body)
-                    .Where(v => !procShared.Contains(v) && !localVars.Contains(v))
-                    .OrderBy(v => v)
-                    .ToList();
                 if (proc.IsFunction)
                 {
-                    string fDef = retType == "string" ? "\"\"" : "0";
-                    EmitLine($"{retType} {SanitizeVar(proc.Name)} = {fDef};", proc.StartLine);
+                    string fnRetVar = SanitizeVar(proc.Name);
+                    if (emittedLocalSan.Add(fnRetVar))
+                    {
+                        string fDef = retType == "string" ? "\"\"" : "0";
+                        EmitLine($"{retType} {fnRetVar} = {fDef};", proc.StartLine);
+                    }
                     localVars.Add(proc.Name);
                 }
+
+                // Declare local variables used inside this SUB/FUNCTION (deduplicated after sanitization)
+                var procLocalStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var s in proc.Body)
+                {
+                    if (s is DimStmt ld && !ld.IsShared)
+                        foreach (var dec in ld.Declarations)
+                            if (dec.Dimensions.Count == 0 && !string.IsNullOrEmpty(dec.ExplicitType) && dec.ExplicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase))
+                                procLocalStringVars.Add(dec.Name);
+                }
+                var usedLocals = CollectAssignedVars(proc.Body)
+                    .Where(v => !procShared.Contains(v) && !localVars.Contains(v) && !emittedFields.Contains(SanitizeVar(v)) && !_constNames.Contains(v))
+                    .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
                 foreach (var lv in usedLocals)
                 {
+                    string san = SanitizeVar(lv);
+                    if (!emittedLocalSan.Add(san)) continue;
                     var t = QBasicValue.InferTypeFromName(lv);
-                    string csType = t == QBasicDataType.String ? "string" : "double";
-                    string def = t == QBasicDataType.String ? "\"\"" : "0";
-                    EmitLine($"{csType} {SanitizeVar(lv)} = {def};", proc.StartLine);
+                    string csType = (procLocalStringVars.Contains(lv) || t == QBasicDataType.String) ? "string" : "double";
+                    string def = csType == "string" ? "\"\"" : "0";
+                    EmitLine($"{csType} {san} = {def};", proc.StartLine);
                     localVars.Add(lv);
                 }
 
@@ -272,22 +335,37 @@ namespace stoves3.basInt.csharp.conversion
                     if (c.Definitions.Count > 0)
                     {
                         foreach (var (cName, cVal) in c.Definitions)
-                            EmitLine($"var {SanitizeVar(cName)} = {EmitExpr(cVal)};", line);
+                        {
+                            string san = SanitizeVar(cName);
+                            EmitLine(_emittedConstFields.Contains(san) ? $"{san} = {EmitExpr(cVal)};" : $"var {san} = {EmitExpr(cVal)};", line);
+                        }
                     }
                     else
                     {
-                        EmitLine($"var {SanitizeVar(c.Name)} = {EmitExpr(c.Value)};", line);
+                        string san = SanitizeVar(c.Name);
+                        EmitLine(_emittedConstFields.Contains(san) ? $"{san} = {EmitExpr(c.Value)};" : $"var {san} = {EmitExpr(c.Value)};", line);
                     }
                     break;
 
                 case AssignStmt a:
-                    if (a.ArrayIndices != null && a.ArrayIndices.Count > 0)
+                    if (a.ArrayIndices != null && a.ArrayIndices.Count > 0 && !string.IsNullOrEmpty(a.MemberField))
                     {
-                        EmitLine($"SET_ARRAY(\"{a.VariableName}\", {EmitExpr(a.Value)}, {string.Join(", ", a.ArrayIndices.Select(EmitExpr))});", line);
+                        EmitLine($"SET_ARRAY_FIELD(\"{a.VariableName.ToUpperInvariant()}\", \"{a.MemberField.ToUpperInvariant()}\", {EmitExpr(a.Value)}, {string.Join(", ", a.ArrayIndices.Select(EmitExpr))});", line);
+                    }
+                    else if (a.ArrayIndices != null && a.ArrayIndices.Count > 0)
+                    {
+                        EmitLine($"SET_ARRAY(\"{a.VariableName.ToUpperInvariant()}\", {EmitExpr(a.Value)}, {string.Join(", ", a.ArrayIndices.Select(EmitExpr))});", line);
+                    }
+                    else if (!string.IsNullOrEmpty(a.MemberField))
+                    {
+                        EmitLine($"{SanitizeVar(a.VariableName)}.{SanitizeVar(a.MemberField)} = {EmitExpr(a.Value)};", line);
                     }
                     else
                     {
-                        EmitLine($"{SanitizeVar(a.VariableName)} = {EmitExpr(a.Value)};", line);
+                        string lhs = a.VariableName.Contains('.')
+                            ? string.Join(".", a.VariableName.Split('.', 2).Select(SanitizeVar))
+                            : SanitizeVar(a.VariableName);
+                        EmitLine($"{lhs} = {EmitExpr(a.Value)};", line);
                     }
                     break;
 
@@ -576,6 +654,10 @@ namespace stoves3.basInt.csharp.conversion
                     EmitLine($"OUT({EmitExpr(oStmt.PortExpr)}, {EmitExpr(oStmt.ValueExpr)});", line);
                     break;
 
+                case WaitStmt wStmt:
+                    EmitLine($"WAIT({EmitExpr(wStmt.PortExpr)}, {EmitExpr(wStmt.AndMaskExpr)}, {(wStmt.XorMaskExpr != null ? EmitExpr(wStmt.XorMaskExpr) : "0")});", line);
+                    break;
+
                 case ReadStmt r:
                 {
                     var targets = r.Targets.Count > 0
@@ -587,7 +669,7 @@ namespace stoves3.basInt.csharp.conversion
                         string readCall = isStr ? "READ_STR()" : "READ_NUM()";
                         if (t.ArrayIndices != null && t.ArrayIndices.Count > 0)
                         {
-                            EmitLine($"SET_ARRAY(\"{t.VariableName}\", {readCall}, {string.Join(", ", t.ArrayIndices.Select(EmitExpr))});", line);
+                            EmitLine($"SET_ARRAY(\"{t.VariableName.ToUpperInvariant()}\", {readCall}, {string.Join(", ", t.ArrayIndices.Select(EmitExpr))});", line);
                         }
                         else if (!string.IsNullOrEmpty(t.MemberField))
                         {
@@ -665,9 +747,22 @@ namespace stoves3.basInt.csharp.conversion
 
         private string EmitBoolExpr(BasExpr expr)
         {
-            if (expr is BinaryExpr b && b.Operator is "=" or "<>" or "<" or "<=" or ">" or ">=" or "AND" or "OR")
+            if (expr is UnaryExpr u && u.Operator == "NOT")
+                return $"!({EmitBoolExpr(u.Operand)})";
+            if (expr is BinaryExpr b)
             {
-                return EmitExpr(expr);
+                switch (b.Operator)
+                {
+                    case "=": return $"({EmitExpr(b.Left)} == {EmitExpr(b.Right)})";
+                    case "<>": return $"({EmitExpr(b.Left)} != {EmitExpr(b.Right)})";
+                    case "<":
+                    case "<=":
+                    case ">":
+                    case ">=":
+                        return $"({EmitExpr(b.Left)} {b.Operator} {EmitExpr(b.Right)})";
+                    case "AND": return $"({EmitBoolExpr(b.Left)} && {EmitBoolExpr(b.Right)})";
+                    case "OR": return $"({EmitBoolExpr(b.Left)} || {EmitBoolExpr(b.Right)})";
+                }
             }
             return $"IS_TRUE({EmitExpr(expr)})";
         }
@@ -681,14 +776,32 @@ namespace stoves3.basInt.csharp.conversion
                 case StringLiteralExpr s:
                     return EscapeString(s.Value);
                 case VariableExpr v:
+                {
+                    string uv = v.Name.ToUpperInvariant();
+                    if (uv.Contains('.'))
+                    {
+                        var dotParts = v.Name.Split('.', 2);
+                        return $"{SanitizeVar(dotParts[0])}.{SanitizeVar(dotParts[1])}";
+                    }
+                    if (uv == "ERR") return "ERR()";
+                    if (uv == "ERL") return "ERL()";
+                    if (uv == "TRUE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "(-1)";
+                    if (uv == "FALSE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "0";
+                    if (QBasicLibrary.IsBuiltInFunction(uv) && uv is "TIMER" or "CSRLIN" or "INKEY$" or "DATE$" or "TIME$" or "FREEFILE" or "COMMAND$")
+                        return $"{SanitizeBuiltIn(uv)}()";
                     return SanitizeVar(v.Name);
+                }
                 case MemberAccessExpr ma:
+                {
+                    if (ma.Target is CallOrArrayExpr arrCall)
+                        return $"GET_ARRAY_FIELD(\"{arrCall.Name.ToUpperInvariant()}\", \"{ma.FieldName.ToUpperInvariant()}\", {string.Join(", ", arrCall.Arguments.Select(EmitExpr))})";
                     return $"{EmitExpr(ma.Target)}.{SanitizeVar(ma.FieldName)}";
+                }
                 case ByValExpr bv:
                     return EmitExpr(bv.Inner);
                 case UnaryExpr u:
                     return u.Operator == "NOT"
-                        ? $"!IS_TRUE({EmitExpr(u.Operand)})"
+                        ? $"((double)(~(int)({EmitExpr(u.Operand)})))"
                         : $"({u.Operator}{EmitExpr(u.Operand)})";
                 case BinaryExpr b:
                 {
@@ -696,10 +809,17 @@ namespace stoves3.basInt.csharp.conversion
                     string r = EmitExpr(b.Right);
                     return b.Operator switch
                     {
-                        "=" => $"({l} == {r})",
-                        "<>" => $"({l} != {r})",
-                        "AND" => $"({EmitBoolExpr(b.Left)} && {EmitBoolExpr(b.Right)})",
-                        "OR" => $"({EmitBoolExpr(b.Left)} || {EmitBoolExpr(b.Right)})",
+                        "=" => $"(({l}) == ({r}) ? -1.0 : 0.0)",
+                        "<>" => $"(({l}) != ({r}) ? -1.0 : 0.0)",
+                        "<" => $"(({l}) < ({r}) ? -1.0 : 0.0)",
+                        "<=" => $"(({l}) <= ({r}) ? -1.0 : 0.0)",
+                        ">" => $"(({l}) > ({r}) ? -1.0 : 0.0)",
+                        ">=" => $"(({l}) >= ({r}) ? -1.0 : 0.0)",
+                        "AND" => $"((double)((int)({l}) & (int)({r})))",
+                        "OR" => $"((double)((int)({l}) | (int)({r})))",
+                        "XOR" => $"((double)((int)({l}) ^ (int)({r})))",
+                        "EQV" => $"((double)(~((int)({l}) ^ (int)({r}))))",
+                        "IMP" => $"((double)((~(int)({l})) | (int)({r})))",
                         "^" => $"Math.Pow({l}, {r})",
                         "\\" => $"((int)({l}) / (int)({r}))",
                         "MOD" => $"((int)({l}) % (int)({r}))",
@@ -709,12 +829,32 @@ namespace stoves3.basInt.csharp.conversion
                 case CallOrArrayExpr call:
                 {
                     string upper = call.Name.ToUpperInvariant();
+                    if (upper is "VARSEG" or "VARPTR" or "SADD")
+                    {
+                        string sym = call.Arguments.Count > 0 ? ExtractSymbolName(call.Arguments[0]) : "";
+                        return $"{upper}({EscapeString(sym)})";
+                    }
+                    if (upper == "SCREEN")
+                    {
+                        var scrArgs = string.Join(", ", call.Arguments.Select(EmitExpr));
+                        return $"SCREEN_CELL({scrArgs})";
+                    }
                     var args = string.Join(", ", call.Arguments.Select(EmitExpr));
                     if (QBasicLibrary.IsBuiltInFunction(upper))
                     {
                         return $"{SanitizeBuiltIn(upper)}({args})";
                     }
-                    return $"{SanitizeIdentifier(upper)}({args})";
+                    if (_program.Procedures.ContainsKey(upper))
+                    {
+                        return $"{SanitizeIdentifier(upper)}({args})";
+                    }
+                    // QBasic array indexing (either explicitly DIM'd or implicitly referenced)
+                    string getter = (_stringArrayNames.Contains(upper) || upper.EndsWith("$", StringComparison.Ordinal))
+                        ? "GET_ARRAY_STR"
+                        : "GET_ARRAY_NUM";
+                    return call.Arguments.Count > 0
+                        ? $"{getter}({EscapeString(upper)}, {args})"
+                        : $"{getter}({EscapeString(upper)})";
                 }
                 default:
                     return "0";
@@ -802,33 +942,79 @@ namespace stoves3.basInt.csharp.conversion
         {
             foreach (var v in CollectAssignedVars(_program.MainStatements))
                 _sharedVarNames.Add(v);
-            CollectStringArrayDeclarations(_program.MainStatements);
+            CollectDeclarationsRecursive(_program.MainStatements, isMain: true);
             foreach (var proc in _program.Procedures.Values)
             {
                 foreach (var v in CollectProcedureShared(proc.Body))
                     _sharedVarNames.Add(v);
-                CollectStringArrayDeclarations(proc.Body);
+                CollectDeclarationsRecursive(proc.Body, isMain: false);
             }
         }
 
-        private void CollectStringArrayDeclarations(IEnumerable<BasStatement> stmts)
+        private void CollectDeclarationsRecursive(IEnumerable<BasStatement> stmts, bool isMain)
         {
             foreach (var s in stmts)
             {
-                if (s is DimStmt dim)
+                switch (s)
                 {
-                    foreach (var d in dim.Declarations)
-                    {
-                        if (d.Dimensions.Count > 0 &&
-                            (string.Equals(d.ExplicitType, "STRING", StringComparison.OrdinalIgnoreCase) ||
-                             d.Name.EndsWith("$", StringComparison.Ordinal)))
+                    case ConstStmt c when isMain:
+                        if (c.Definitions.Count > 0)
                         {
-                            _stringArrayNames.Add(d.Name);
+                            foreach (var (cName, cVal) in c.Definitions)
+                            {
+                                _constNames.Add(cName);
+                                if (cVal is StringLiteralExpr || cName.EndsWith("$", StringComparison.Ordinal))
+                                    _constStringNames.Add(cName);
+                            }
                         }
-                    }
+                        else if (!string.IsNullOrEmpty(c.Name))
+                        {
+                            _constNames.Add(c.Name);
+                            if (c.Value is StringLiteralExpr || c.Name.EndsWith("$", StringComparison.Ordinal))
+                                _constStringNames.Add(c.Name);
+                        }
+                        break;
+                    case DimStmt dim:
+                        foreach (var d in dim.Declarations)
+                        {
+                            if (d.Dimensions.Count > 0)
+                            {
+                                _arrayNames.Add(d.Name);
+                                if (string.Equals(d.ExplicitType, "STRING", StringComparison.OrdinalIgnoreCase) ||
+                                    d.Name.EndsWith("$", StringComparison.Ordinal))
+                                {
+                                    _stringArrayNames.Add(d.Name);
+                                }
+                            }
+                            else if ((isMain || dim.IsShared) && !string.IsNullOrEmpty(d.ExplicitType) && _program.UserTypes.ContainsKey(d.ExplicitType))
+                            {
+                                _udtVarTypes[d.Name] = d.ExplicitType;
+                            }
+                            else if (isMain || dim.IsShared)
+                            {
+                                _sharedVarNames.Add(d.Name);
+                                if (!string.IsNullOrEmpty(d.ExplicitType) && d.ExplicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase))
+                                    _explicitStringVars.Add(d.Name);
+                            }
+                        }
+                        break;
+                    case ForStmt f: CollectDeclarationsRecursive(f.Body, isMain); break;
+                    case WhileStmt w: CollectDeclarationsRecursive(w.Body, isMain); break;
+                    case DoLoopStmt dl: CollectDeclarationsRecursive(dl.Body, isMain); break;
+                    case IfStmt i: foreach (var b in i.Branches) CollectDeclarationsRecursive(b.Statements, isMain); break;
+                    case SelectCaseStmt sc: foreach (var cl in sc.Cases) CollectDeclarationsRecursive(cl.Statements, isMain); break;
                 }
             }
         }
+
+        private static string ExtractSymbolName(BasExpr expr) => expr switch
+        {
+            VariableExpr v => v.Name.ToUpperInvariant(),
+            CallOrArrayExpr c => c.Name.ToUpperInvariant(),
+            MemberAccessExpr m => ExtractSymbolName(m.Target),
+            ByValExpr bv => ExtractSymbolName(bv.Inner),
+            _ => string.Empty
+        };
 
         private static HashSet<string> CollectProcedureShared(List<BasStatement> body)
         {
@@ -844,19 +1030,93 @@ namespace stoves3.basInt.csharp.conversion
         private static HashSet<string> CollectAssignedVars(List<BasStatement> stmts)
         {
             var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void WalkExpr(BasExpr expr)
+            {
+                switch (expr)
+                {
+                    case VariableExpr v when !v.Name.Contains('.'):
+                        string uv = v.Name.ToUpperInvariant();
+                        if (uv is not ("ERR" or "ERL" or "TRUE" or "FALSE" or "TIMER" or "CSRLIN" or "INKEY$" or "DATE$" or "TIME$" or "FREEFILE" or "COMMAND$"))
+                            vars.Add(v.Name);
+                        break;
+                    case UnaryExpr u: WalkExpr(u.Operand); break;
+                    case BinaryExpr b: WalkExpr(b.Left); WalkExpr(b.Right); break;
+                    case ByValExpr bv: WalkExpr(bv.Inner); break;
+                    case MemberAccessExpr ma: WalkExpr(ma.Target); break;
+                    case CallOrArrayExpr call:
+                        if (!call.Name.Equals("VARSEG", StringComparison.OrdinalIgnoreCase) &&
+                            !call.Name.Equals("VARPTR", StringComparison.OrdinalIgnoreCase) &&
+                            !call.Name.Equals("SADD", StringComparison.OrdinalIgnoreCase))
+                        {
+                            foreach (var a in call.Arguments) WalkExpr(a);
+                        }
+                        break;
+                }
+            }
             void Walk(IEnumerable<BasStatement> list)
             {
                 foreach (var s in list)
                 {
                     switch (s)
                     {
-                        case AssignStmt a when a.ArrayIndices == null: vars.Add(a.VariableName); break;
+                        case DimStmt dim:
+                            foreach (var d in dim.Declarations)
+                                if (d.Dimensions.Count == 0 && !dim.IsShared) vars.Add(d.Name);
+                            break;
+                        case AssignStmt a:
+                            if (a.ArrayIndices == null && string.IsNullOrEmpty(a.MemberField)) vars.Add(a.VariableName);
+                            if (a.ArrayIndices != null) foreach (var idx in a.ArrayIndices) WalkExpr(idx);
+                            WalkExpr(a.Value);
+                            break;
                         case InputStmt inp: foreach (var v in inp.TargetVariables) vars.Add(v); break;
-                        case ForStmt f: vars.Add(f.LoopVar); Walk(f.Body); break;
-                        case WhileStmt w: Walk(w.Body); break;
-                        case DoLoopStmt d: Walk(d.Body); break;
-                        case IfStmt i: foreach (var b in i.Branches) Walk(b.Statements); break;
-                        case SelectCaseStmt sc: foreach (var c in sc.Cases) Walk(c.Statements); break;
+                        case SwapStmt sw:
+                            if (!string.IsNullOrEmpty(sw.VarA) && !sw.VarA.Contains('.')) vars.Add(sw.VarA);
+                            if (!string.IsNullOrEmpty(sw.VarB) && !sw.VarB.Contains('.')) vars.Add(sw.VarB);
+                            break;
+                        case PrintStmt p:
+                            foreach (var it in p.Items) if (it.Expression != null) WalkExpr(it.Expression);
+                            break;
+                        case ForStmt f:
+                            vars.Add(f.LoopVar);
+                            WalkExpr(f.StartExpr); WalkExpr(f.EndExpr); if (f.StepExpr != null) WalkExpr(f.StepExpr);
+                            Walk(f.Body);
+                            break;
+                        case WhileStmt w: WalkExpr(w.Condition); Walk(w.Body); break;
+                        case DoLoopStmt d:
+                            if (d.PreCondition != null) WalkExpr(d.PreCondition);
+                            if (d.PostCondition != null) WalkExpr(d.PostCondition);
+                            Walk(d.Body);
+                            break;
+                        case IfStmt i:
+                            foreach (var b in i.Branches) { if (b.Condition != null) WalkExpr(b.Condition); Walk(b.Statements); }
+                            break;
+                        case SelectCaseStmt sc:
+                            WalkExpr(sc.TestExpression);
+                            foreach (var c in sc.Cases) Walk(c.Statements);
+                            break;
+                        case CallStmt cs:
+                            foreach (var a in cs.Arguments) WalkExpr(a);
+                            break;
+                        case GraphicsStmt g:
+                            if (g.X1 != null) WalkExpr(g.X1);
+                            if (g.Y1 != null) WalkExpr(g.Y1);
+                            if (g.X2 != null) WalkExpr(g.X2);
+                            if (g.Y2 != null) WalkExpr(g.Y2);
+                            if (g.Radius != null) WalkExpr(g.Radius);
+                            if (g.ColorExpr != null) WalkExpr(g.ColorExpr);
+                            break;
+                        case GetGraphicsStmt gg:
+                            WalkExpr(gg.X1); WalkExpr(gg.Y1); WalkExpr(gg.X2); WalkExpr(gg.Y2);
+                            break;
+                        case PutGraphicsStmt pg:
+                            WalkExpr(pg.X); WalkExpr(pg.Y);
+                            break;
+                        case PokeStmt pk:
+                            WalkExpr(pk.AddressExpr); WalkExpr(pk.ValueExpr);
+                            break;
+                        case OutStmt o:
+                            WalkExpr(o.PortExpr); WalkExpr(o.ValueExpr);
+                            break;
                         case ReadStmt r:
                             foreach (var t in r.Targets)
                                 if (t.ArrayIndices == null || t.ArrayIndices.Count == 0) vars.Add(t.VariableName);
@@ -923,25 +1183,26 @@ namespace stoves3.basInt.csharp.conversion
                 : name.EndsWith("!") ? "_sng"
                 : "";
             string core = name.TrimEnd('$', '%', '&', '#', '!');
-            core = Regex.Replace(core, @"[^A-Za-z0-9_]", "_");
+            core = Regex.Replace(core, @"[^A-Za-z0-9_]", "_").ToUpperInvariant();
+            if (string.IsNullOrEmpty(core) || char.IsDigit(core[0])) core = "V_" + core;
             string full = core + suffix;
             return CSharpReserved.Contains(full) ? "@" + full : full;
         }
 
         private static string SanitizeIdentifier(string name)
         {
-            string core = Regex.Replace(name.TrimEnd('$', '%', '&', '#', '!'), @"[^A-Za-z0-9_]", "_");
+            string core = Regex.Replace(name.TrimEnd('$', '%', '&', '#', '!'), @"[^A-Za-z0-9_]", "_").ToUpperInvariant();
             if (string.IsNullOrEmpty(core) || char.IsDigit(core[0])) core = "P_" + core;
             return CSharpReserved.Contains(core) ? "QB_" + core : core;
         }
 
         private static string SanitizeLabel(string label)
         {
-            string core = Regex.Replace(label ?? "LBL", @"[^A-Za-z0-9_]", "_");
+            string core = Regex.Replace(label ?? "LBL", @"[^A-Za-z0-9_]", "_").ToUpperInvariant();
             return "LBL_" + core;
         }
 
-        private static string SanitizeBuiltIn(string fn) => fn.Replace("$", "_STR");
+        private static string SanitizeBuiltIn(string fn) => fn.ToUpperInvariant().Replace("$", "_STR");
 
         private static string EscapeString(string s)
         {

@@ -541,6 +541,13 @@ namespace stoves3.basInt.csharp.conversion
         public string TargetLabel { get; init; }
     }
 
+    public class WaitStmt : BasStatement
+    {
+        public BasExpr PortExpr { get; init; }
+        public BasExpr AndMaskExpr { get; init; }
+        public BasExpr XorMaskExpr { get; init; }
+    }
+
     public class NoOpStmt : BasStatement
     {
         public string Note { get; init; }

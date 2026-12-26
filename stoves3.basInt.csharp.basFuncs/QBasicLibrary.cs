@@ -342,9 +342,20 @@ namespace stoves3.basInt.csharp.basFuncs
         public void Randomize(double? seed)
         {
             if (seed.HasValue)
-                _rng = new Random((int)Math.Truncate(seed.Value));
+            {
+                // Preserve fractional seconds (critical for repeated RANDOMIZE TIMER inside loops)
+                // and mix with current RNG state like QuickBASIC instead of resetting identically
+                // every frame within the same integer second.
+                uint floatBits = BitConverter.SingleToUInt32Bits((float)seed.Value);
+                uint rawBits = (uint)(BitConverter.DoubleToInt64Bits(seed.Value) & 0xFFFFFFFFL);
+                uint currentMix = ((uint)_rng.Next() << 1) ^ (uint)(Environment.TickCount64 & 0xFFFFFFFFL);
+                int mixedSeed = unchecked((int)(floatBits ^ (rawBits * 0x9E3779B9u) ^ currentMix));
+                _rng = new Random(mixedSeed);
+            }
             else
+            {
                 _rng = new Random();
+            }
         }
 
         public static bool IsBuiltInFunction(string name)

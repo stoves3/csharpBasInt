@@ -41,6 +41,28 @@ namespace stoves3.basInt.csharp.core
         public int ReturnBasLine { get; init; }
     }
 
+    public class TrackedImageInfo
+    {
+        public string Id { get; init; }
+        public string Method { get; init; } // GET, BLOAD, BSAVE, PUT / DATA
+        public string VariableName { get; init; }
+        public string FileName { get; init; }
+        public string MemoryAddress { get; init; }
+        public string PhysicalAddressHex { get; init; }
+        public int Segment { get; init; }
+        public int Offset { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public string FormatLabel { get; init; }
+        public int ByteLength { get; init; }
+        public bool HasBsaveHeader { get; init; }
+        public int SourceBasLine { get; init; }
+        public long HitCount { get; init; }
+        public long Version { get; init; }
+        public string ThumbnailDataUrl { get; init; }
+        public string DetailSummary { get; init; }
+    }
+
     /// <summary>
     /// Complete real-time "Behind the Scenes" snapshot of the simulated QBasic PC.
     /// </summary>

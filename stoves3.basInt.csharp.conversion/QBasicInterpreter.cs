@@ -397,6 +397,34 @@ namespace stoves3.basInt.csharp.conversion
         private double _paceOriginMs;
         private long _paceOriginInst;
         private double _lastYieldMs;
+        private double _lastVSyncTickMs;
+
+        private sealed class TrackedImageEntry
+        {
+            public string Id { get; init; }
+            public string Method { get; set; }
+            public string VariableName { get; set; }
+            public string FileName { get; set; }
+            public int Segment { get; set; }
+            public int Offset { get; set; }
+            public int ByteLength { get; set; }
+            public bool HasBsaveHeader { get; set; }
+            public int SourceBasLine { get; set; }
+            public long HitCount { get; set; }
+            public long Version { get; set; }
+            public byte[] RawBytes { get; set; }
+            public int ScreenModeAtCapture { get; set; }
+            public int BitDepthAtCapture { get; set; }
+            public bool FourPlaneAtCapture { get; set; }
+            public long CachedVersion { get; set; } = -1;
+            public long CachedPaletteVersion { get; set; } = -1;
+            public int CachedWidth { get; set; }
+            public int CachedHeight { get; set; }
+            public string CachedFormatLabel { get; set; }
+            public string CachedDataUrl { get; set; }
+        }
+
+        private readonly Dictionary<string, TrackedImageEntry> _trackedImages = new Dictionary<string, TrackedImageEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, int> _moduleDataPointers = new Dictionary<int, int>();
         private int GetModuleDataPtr(int line)
         {
@@ -658,6 +686,8 @@ namespace stoves3.basInt.csharp.conversion
                 _paceOriginMs = 0;
                 _paceOriginInst = 0;
                 _lastYieldMs = 0;
+                _lastVSyncTickMs = 0;
+                _trackedImages.Clear();
                 _pollEmptyCounter = 0;
             }
             _memory.Reset();
@@ -1521,6 +1551,16 @@ namespace stoves3.basInt.csharp.conversion
                     }
 
                     arr.WriteSpriteAtIndex(startIdx, sprite);
+                    RecordTrackedImage(
+                        id: $"GET:{arr.Name}:{(startIdx.HasValue ? startIdx.Value.ToString() : "0")}",
+                        method: "GET",
+                        variableName: startIdx.HasValue ? $"{arr.Name}({startIdx.Value})" : arr.Name,
+                        fileName: null,
+                        segment: arr.SegmentId,
+                        offset: startIdx.HasValue ? Math.Max(0, (startIdx.Value - (arr.LowerBounds.Length > 0 ? arr.LowerBounds[0] : _program.OptionBase)) * arr.ElementByteSize) : 0,
+                        rawBytes: sprite,
+                        hasBsaveHeader: false,
+                        basLine: getGfx.SourceLine);
                     return FlowSignal.None;
                 }
 
@@ -1548,6 +1588,28 @@ namespace stoves3.basInt.csharp.conversion
                     if (spriteBytes != null && spriteBytes.Length >= 4)
                     {
                         _host.Screen.BlitSpriteBytes(x, y, spriteBytes, action);
+                        string idxSuffix = startIdx.HasValue ? startIdx.Value.ToString() : "0";
+                        string getKey = $"GET:{arr.Name}:{idxSuffix}";
+                        lock (_stateLock)
+                        {
+                            if (!_trackedImages.ContainsKey(getKey))
+                            {
+                                RecordTrackedImageUnsafe(
+                                    id: $"PUT:{arr.Name}:{idxSuffix}",
+                                    method: "PUT / DATA",
+                                    variableName: startIdx.HasValue ? $"{arr.Name}({startIdx.Value})" : arr.Name,
+                                    fileName: null,
+                                    segment: arr.SegmentId,
+                                    offset: startIdx.HasValue ? Math.Max(0, (startIdx.Value - (arr.LowerBounds.Length > 0 ? arr.LowerBounds[0] : _program.OptionBase)) * arr.ElementByteSize) : 0,
+                                    rawBytes: spriteBytes,
+                                    hasBsaveHeader: false,
+                                    basLine: putGfx.SourceLine);
+                            }
+                            else
+                            {
+                                _trackedImages[getKey].HitCount++;
+                            }
+                        }
                     }
                     return FlowSignal.None;
                 }
@@ -1593,6 +1655,48 @@ namespace stoves3.basInt.csharp.conversion
                     int port = EvalExpr(outStmt.PortExpr, frame).AsInt();
                     byte val = (byte)(EvalExpr(outStmt.ValueExpr, frame).AsInt() & 0xFF);
                     _memory.HandleOutPort(port, val, _host.Screen);
+                    return FlowSignal.None;
+                }
+
+                case WaitStmt waitStmt:
+                {
+                    int port = EvalExpr(waitStmt.PortExpr, frame).AsInt();
+                    int andMask = EvalExpr(waitStmt.AndMaskExpr, frame).AsInt() & 0xFF;
+                    int xorMask = waitStmt.XorMaskExpr != null ? (EvalExpr(waitStmt.XorMaskExpr, frame).AsInt() & 0xFF) : 0;
+                    if (port == 0x3DA && (andMask & 0x08) != 0)
+                    {
+                        // WAIT &H3DA, 8, 8 waits for active display (VSync off) -> passes immediately.
+                        // WAIT &H3DA, 8 waits for vertical retrace start (~70 Hz VGA Mode 13h / ~14.3 ms frame pacing).
+                        if ((xorMask & 0x08) == 0)
+                        {
+                            double nowMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+                            double targetIntervalMs = _host.Screen.ScreenModeNumber == 13 ? (1000.0 / 70.0) : (1000.0 / 60.0);
+                            double elapsedMs = nowMs - _lastVSyncTickMs;
+                            if (_lastVSyncTickMs > 0 && elapsedMs < targetIntervalMs)
+                            {
+                                int delayMs = (int)(targetIntervalMs - elapsedMs);
+                                if (delayMs >= 1)
+                                {
+                                    await Task.Delay(delayMs, ct);
+                                }
+                                _lastVSyncTickMs += targetIntervalMs;
+                                if (Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency - _lastVSyncTickMs > targetIntervalMs * 2)
+                                    _lastVSyncTickMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+                            }
+                            else
+                            {
+                                _lastVSyncTickMs = nowMs;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int attempt = 0; attempt < 64; attempt++)
+                        {
+                            byte status = _memory.HandleInPort(port, _host);
+                            if (((status ^ xorMask) & andMask) != 0) break;
+                        }
+                    }
                     return FlowSignal.None;
                 }
 
@@ -1750,6 +1854,19 @@ namespace stoves3.basInt.csharp.conversion
 
             _host.FileSystem.WriteFile(fileName, full, "Image");
             _host.LogEvent($"BSAVE saved {fileName} ({full.Length:N0} bytes, seg {_currentDefSeg:X4}h).");
+            string bsaveVar = _currentDefSeg == 0xA000
+                ? "(VGA VRAM)"
+                : (_segmentToArray.TryGetValue(_currentDefSeg, out var bsArr) ? bsArr : null);
+            RecordTrackedImage(
+                id: $"BSAVE:{fileName.ToUpperInvariant()}",
+                method: "BSAVE",
+                variableName: bsaveVar,
+                fileName: fileName,
+                segment: _currentDefSeg,
+                offset: Math.Max(0, offset),
+                rawBytes: full,
+                hasBsaveHeader: true,
+                basLine: _currentBasLine);
         }
 
         private void ExecuteBload(string fileName, int offset)
@@ -1766,8 +1883,10 @@ namespace stoves3.basInt.csharp.conversion
 
             byte[] raw = entry.Content ?? Array.Empty<byte>();
             byte[] payload;
+            bool hasHeader = false;
             if (raw.Length >= 7 && raw[0] == 0xFD)
             {
+                hasHeader = true;
                 int declaredLen = raw[5] | (raw[6] << 8);
                 int avail = raw.Length - 7;
                 int len = declaredLen > 0 && declaredLen <= avail ? declaredLen : avail;
@@ -1780,24 +1899,39 @@ namespace stoves3.basInt.csharp.conversion
             }
 
             int phys = PcMemoryMap.ToPhysicalAddress(_currentDefSeg, offset);
+            string bloadVar = null;
             if (_currentDefSeg == 0xA000)
             {
                 _host.Screen.WriteVideoMemory(offset, payload);
+                bloadVar = "(VGA VRAM)";
             }
             else if (VirtualEms.IsFrameAddress(phys))
             {
                 _memory.Ems.WriteBlock(phys, payload, 0, payload.Length);
+                bloadVar = "(EMS Page Frame)";
             }
             else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName))
             {
                 var arr = GetOrCreateArray(arrName);
                 arr.WriteRawBlock(Math.Max(0, offset), payload, payload.Length);
+                bloadVar = arrName;
             }
             else
             {
                 for (int i = 0; i < payload.Length; i++)
                     _memory.WriteByte(_currentDefSeg, (offset + i) & 0xFFFF, payload[i], _host);
             }
+
+            RecordTrackedImage(
+                id: $"BLOAD:{fileName.ToUpperInvariant()}:{_currentDefSeg:X4}:{Math.Max(0, offset):X4}",
+                method: "BLOAD",
+                variableName: bloadVar,
+                fileName: fileName,
+                segment: _currentDefSeg,
+                offset: Math.Max(0, offset),
+                rawBytes: hasHeader ? raw : payload,
+                hasBsaveHeader: hasHeader,
+                basLine: _currentBasLine);
         }
 
         /// <summary>
@@ -3908,6 +4042,127 @@ namespace stoves3.basInt.csharp.conversion
                 OpenFileHandles = _host.FileSystem.GetOpenHandles(),
                 LastSpeakerTone = _host.Speaker.LastTone
             };
+        }
+
+        private void RecordTrackedImage(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine)
+        {
+            if (rawBytes == null || rawBytes.Length == 0) return;
+            lock (_stateLock)
+            {
+                RecordTrackedImageUnsafe(id, method, variableName, fileName, segment, offset, rawBytes, hasBsaveHeader, basLine);
+            }
+        }
+
+        private void RecordTrackedImageUnsafe(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine)
+        {
+            if (rawBytes == null || rawBytes.Length == 0) return;
+            if (!_trackedImages.TryGetValue(id, out var entry))
+            {
+                if (_trackedImages.Count >= 64) return;
+                entry = new TrackedImageEntry { Id = id };
+                _trackedImages[id] = entry;
+            }
+
+            // Copy up to 65,543 bytes (full VGA Mode 13h 64 KB page + 7-byte BSAVE header)
+            // so subsequent in-place mutations don't tear the snapshot during rendering.
+            int copyLen = Math.Min(rawBytes.Length, 65543);
+            if (entry.RawBytes == null || entry.RawBytes.Length != copyLen)
+                entry.RawBytes = new byte[copyLen];
+            System.Buffer.BlockCopy(rawBytes, 0, entry.RawBytes, 0, copyLen);
+
+            entry.Method = method;
+            entry.VariableName = string.IsNullOrWhiteSpace(variableName) ? entry.VariableName : variableName;
+            entry.FileName = string.IsNullOrWhiteSpace(fileName) ? entry.FileName : fileName;
+            entry.Segment = segment;
+            entry.Offset = offset;
+            entry.ByteLength = rawBytes.Length;
+            entry.HasBsaveHeader = hasBsaveHeader;
+            entry.SourceBasLine = basLine;
+            entry.ScreenModeAtCapture = _host.Screen.ScreenModeNumber;
+            entry.BitDepthAtCapture = _host.Screen.ModeSpec.BitDepthBpp;
+            entry.FourPlaneAtCapture = _host.Screen.ModeSpec.BitDepthBpp == 4 && _host.Screen.ModeSpec.IsGraphics;
+            entry.HitCount++;
+            entry.Version++;
+        }
+
+        public List<TrackedImageInfo> CaptureTrackedImages()
+        {
+            var result = new List<TrackedImageInfo>();
+            long palVersion = _host.Screen.PaletteVersion;
+            byte[] paletteRgb = null;
+
+            lock (_stateLock)
+            {
+                foreach (var entry in _trackedImages.Values
+                    .OrderBy(e => e.Method)
+                    .ThenBy(e => e.Segment)
+                    .ThenBy(e => e.Offset))
+                {
+                    if (entry.CachedVersion != entry.Version || entry.CachedPaletteVersion != palVersion)
+                    {
+                        paletteRgb ??= _host.Screen.SnapshotPaletteRgb(_host.Config);
+                        if (QBasicImageEncoder.TryDecodeSprite(
+                                entry.RawBytes,
+                                entry.ScreenModeAtCapture,
+                                entry.BitDepthAtCapture,
+                                entry.FourPlaneAtCapture,
+                                out int w,
+                                out int h,
+                                out string fmt,
+                                out byte[] pixels))
+                        {
+                            entry.CachedWidth = w;
+                            entry.CachedHeight = h;
+                            entry.CachedFormatLabel = fmt;
+                            entry.CachedDataUrl = QBasicImageEncoder.EncodeIndexedBmpDataUrl(pixels, w, h, paletteRgb);
+                        }
+                        else
+                        {
+                            entry.CachedWidth = 0;
+                            entry.CachedHeight = 0;
+                            entry.CachedFormatLabel = entry.HasBsaveHeader ? "BSAVE binary payload" : "Raw binary buffer";
+                            entry.CachedDataUrl = null;
+                        }
+                        entry.CachedVersion = entry.Version;
+                        entry.CachedPaletteVersion = palVersion;
+                    }
+
+                    int phys = PcMemoryMap.ToPhysicalAddress(entry.Segment, entry.Offset);
+                    string segOff = $"{entry.Segment & 0xFFFF:X4}:{entry.Offset & 0xFFFF:X4}h";
+                    string dims = entry.CachedWidth > 0 ? $"{entry.CachedWidth}×{entry.CachedHeight} px" : "Non-sprite / raw";
+                    string srcDesc = !string.IsNullOrEmpty(entry.FileName)
+                        ? $"File: {entry.FileName}"
+                        : (!string.IsNullOrEmpty(entry.VariableName) ? $"Var: {entry.VariableName}" : "Memory buffer");
+                    string detail = $"{entry.Method} · {srcDesc} · {segOff} (phys {phys:X5}h) · {dims} · {entry.CachedFormatLabel} · {entry.ByteLength:N0} B" +
+                        (entry.HasBsaveHeader ? " (0xFD BSAVE header)" : "") +
+                        (entry.SourceBasLine > 0 ? $" · Line {entry.SourceBasLine}" : "") +
+                        $" · {entry.HitCount:N0}× accessed";
+
+                    result.Add(new TrackedImageInfo
+                    {
+                        Id = entry.Id,
+                        Method = entry.Method,
+                        VariableName = string.IsNullOrEmpty(entry.VariableName) ? "—" : entry.VariableName,
+                        FileName = entry.FileName,
+                        MemoryAddress = segOff,
+                        PhysicalAddressHex = $"{phys:X5}h",
+                        Segment = entry.Segment,
+                        Offset = entry.Offset,
+                        Width = entry.CachedWidth,
+                        Height = entry.CachedHeight,
+                        FormatLabel = entry.CachedFormatLabel,
+                        ByteLength = entry.ByteLength,
+                        HasBsaveHeader = entry.HasBsaveHeader,
+                        SourceBasLine = entry.SourceBasLine,
+                        HitCount = entry.HitCount,
+                        Version = entry.Version,
+                        ThumbnailDataUrl = entry.CachedDataUrl,
+                        DetailSummary = detail
+                    });
+                }
+            }
+
+            return result;
         }
     }
 }
