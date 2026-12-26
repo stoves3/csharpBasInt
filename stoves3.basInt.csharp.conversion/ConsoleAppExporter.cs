@@ -285,8 +285,22 @@ namespace stoves3.basInt.csharp.conversion
                 sb.AppendLine($"            [\"{EscapeXml(p.FileName)}\"] = () => new {p.ClassName}(),");
                 if (!bare.Equals(p.FileName, StringComparison.OrdinalIgnoreCase))
                     sb.AppendLine($"            [\"{EscapeXml(bare)}\"] = () => new {p.ClassName}(),");
+                if (!p.ClassName.Equals(p.FileName, StringComparison.OrdinalIgnoreCase) && !p.ClassName.Equals(bare, StringComparison.OrdinalIgnoreCase))
+                    sb.AppendLine($"            [\"{EscapeXml(p.ClassName)}\"] = () => new {p.ClassName}(),");
             }
             sb.AppendLine("        };");
+            sb.AppendLine();
+            sb.AppendLine("        private static Func<QBasicProgramBase> ResolveProgram(string name)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            string raw = (name ?? string.Empty).Trim().Replace('\\\\', '/');");
+            sb.AppendLine("            int colon = raw.IndexOf(':');");
+            sb.AppendLine("            if (colon >= 0) raw = raw[(colon + 1)..];");
+            sb.AppendLine("            string key = Path.GetFileName(raw).Trim();");
+            sb.AppendLine("            if (BundledPrograms.TryGetValue(key, out var factory)) return factory;");
+            sb.AppendLine("            string noExt = Path.GetFileNameWithoutExtension(key);");
+            sb.AppendLine("            if (BundledPrograms.TryGetValue(noExt, out factory)) return factory;");
+            sb.AppendLine("            return null;");
+            sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        static void Main(string[] args)");
             sb.AppendLine("        {");
@@ -303,37 +317,37 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                return;");
             sb.AppendLine("            }");
             sb.AppendLine();
-            sb.AppendLine($"            string target = args.Length > 0 ? Path.GetFileName(args[0]) : \"{primaryClassName}\";");
-            sb.AppendLine("            if (!RunProgram(target))");
+            sb.AppendLine($"            string nextTarget = args.Length > 0 ? args[0] : \"{primaryClassName}\";");
+            sb.AppendLine("            while (!string.IsNullOrWhiteSpace(nextTarget))");
             sb.AppendLine("            {");
-            sb.AppendLine($"                Console.Error.WriteLine($\"Unknown program '{{target}}'. Run with --list to see bundled programs.\");");
-            sb.AppendLine("                Environment.ExitCode = 1;");
-            sb.AppendLine("            }");
-            sb.AppendLine("        }");
-            sb.AppendLine();
-            sb.AppendLine("        private static bool RunProgram(string name)");
-            sb.AppendLine("        {");
-            sb.AppendLine("            string key = Path.GetFileName((name ?? string.Empty).Trim());");
-            sb.AppendLine("            if (!BundledPrograms.TryGetValue(key, out var factory))");
-            sb.AppendLine("            {");
-            sb.AppendLine("                string noExt = Path.GetFileNameWithoutExtension(key);");
-            sb.AppendLine("                if (!BundledPrograms.TryGetValue(noExt, out factory)) return false;");
-            sb.AppendLine("            }");
-            sb.AppendLine("            try");
-            sb.AppendLine("            {");
+            sb.AppendLine("                var factory = ResolveProgram(nextTarget);");
+            sb.AppendLine("                if (factory == null)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    Console.Error.WriteLine($\"Unknown or missing program '{nextTarget}'. Run with --list to see bundled programs.\");");
+            sb.AppendLine("                    Environment.ExitCode = 1;");
+            sb.AppendLine("                    break;");
+            sb.AppendLine("                }");
             sb.AppendLine("                var app = factory();");
-            sb.AppendLine("                app.ProgramLauncher = RunProgram;");
-            sb.AppendLine("                app.Run();");
+            sb.AppendLine("                app.ProgramLauncher = target => { throw new QBasicRunProgramException(target); };");
+            sb.AppendLine("                try");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    app.Run();");
+            sb.AppendLine("                    nextTarget = null;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                catch (QBasicRunProgramException runEx)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    nextTarget = runEx.TargetProgram;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                catch (QBasicProgramEndedException)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    nextTarget = null;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                finally");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    app.CloseAllOpenFiles();");
+            sb.AppendLine("                    Console.ResetColor();");
+            sb.AppendLine("                }");
             sb.AppendLine("            }");
-            sb.AppendLine("            catch (QBasicProgramEndedException)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                // Normal QBasic END termination");
-            sb.AppendLine("            }");
-            sb.AppendLine("            finally");
-            sb.AppendLine("            {");
-            sb.AppendLine("                Console.ResetColor();");
-            sb.AppendLine("            }");
-            sb.AppendLine("            return true;");
             sb.AppendLine("        }");
             sb.AppendLine("    }");
             sb.AppendLine("}");
@@ -388,6 +402,11 @@ using System.Threading;
 namespace GeneratedQBasicApp
 {
     public sealed class QBasicProgramEndedException : Exception { }
+    public sealed class QBasicRunProgramException : Exception
+    {
+        public string TargetProgram { get; }
+        public QBasicRunProgramException(string targetProgram) => TargetProgram = targetProgram ?? string.Empty;
+    }
 
     /// <summary>
     /// Self-contained .NET 8.0 QBasic Console Runtime generated by csharpBasInt.
@@ -407,6 +426,7 @@ namespace GeneratedQBasicApp
 
         public Func<string, bool> ProgramLauncher;
         public abstract void Run();
+        public void CloseAllOpenFiles() => CLOSE();
 
         protected void INIT_DATA(object[] items, Dictionary<string, int> labels = null)
         {
@@ -894,6 +914,24 @@ namespace GeneratedQBasicApp
                     return val?.ToString() ?? string.Empty;
             }
             return string.Empty;
+        }
+
+        protected T GET_ARRAY_UDT<T>(string name, params double[] idx) where T : new()
+        {
+            var inst = new T();
+            if (!_arrays.TryGetValue(name, out var map)) return inst;
+            string prefix = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."";
+            foreach (var f in typeof(T).GetFields())
+            {
+                if (!map.TryGetValue(prefix + f.Name, out var val) || val == null) continue;
+                try
+                {
+                    if (f.FieldType == typeof(string)) f.SetValue(inst, val.ToString() ?? string.Empty);
+                    else if (f.FieldType == typeof(double)) f.SetValue(inst, val is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(val.ToString()));
+                }
+                catch { }
+            }
+            return inst;
         }
 
         protected void OPEN(string fileName, string mode, int handle)

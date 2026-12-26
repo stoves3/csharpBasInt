@@ -2377,8 +2377,8 @@ DEF SEG
             string programCs = pr.ReadToEnd();
             Assert.Contains("[\"MYGAME.BAS\"] = () => new MYGAME(),", programCs);
             Assert.Contains("[\"SETUP.BAS\"] = () => new SETUP(),", programCs);
-            Assert.Contains("app.ProgramLauncher = RunProgram;", programCs);
-            Assert.Contains("string target = args.Length > 0 ? Path.GetFileName(args[0]) : \"MYGAME\";", programCs);
+            Assert.Contains("throw new QBasicRunProgramException(target)", programCs);
+            Assert.Contains("string nextTarget = args.Length > 0 ? args[0] : \"MYGAME\";", programCs);
 
             using var cr = new StreamReader(z1.GetEntry("mygame.csproj")!.Open());
             string csproj = cr.ReadToEnd();
@@ -2422,6 +2422,103 @@ DEF SEG
             Assert.Equal(180, bloadImages.Count);
             Assert.Contains(bloadImages, i => i.FileName.EndsWith("T000.SQR", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(bloadImages, i => i.FileName.EndsWith("T179.SQR", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public async Task BloadTrackedImages_Supports1024AndSortsPutBeforeBload()
+        {
+            var host = new ScriptedTestHost();
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("SCREEN 13");
+            sb.AppendLine("DIM buf(200) AS INTEGER");
+            sb.AppendLine("DIM spr(200) AS INTEGER");
+            sb.AppendLine("DEF SEG = VARSEG(buf(0))");
+
+            for (int i = 0; i < 1023; i++)
+            {
+                string fileName = $"B{i:D4}.SQR";
+                byte[] tile = new byte[7 + 4 + 4 * 4];
+                tile[0] = 0xFD;
+                tile[5] = (byte)(4 + 16);
+                tile[7] = 32; // 4 * 8 bits
+                tile[9] = 4;  // 4 px high
+                for (int p = 0; p < 16; p++) tile[11 + p] = (byte)(1 + (i % 14));
+                host.FileSystem.WriteFile($"C:\\QBASIC\\TILES\\{fileName}", tile, "Image");
+                sb.AppendLine($"BLOAD \"TILES\\{fileName}\", 0");
+            }
+            // Add a PUT / DATA sprite AFTER BLOADs to verify PUT / DATA sorts before BLOAD
+            sb.AppendLine("spr(0) = 32: spr(1) = 4");
+            sb.AppendLine("FOR k% = 2 TO 10: spr(k%) = 14: NEXT k%");
+            sb.AppendLine("PUT (0, 0), spr, PSET");
+            sb.AppendLine("END");
+
+            var prog = QBasicParser.Parse(sb.ToString(), "CAP1024.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            var images = interp.CaptureTrackedImages();
+            Assert.Equal(1024, images.Count);
+            Assert.StartsWith("PUT", images[0].Method, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("BLOAD", images[1].Method);
+            Assert.Equal(1023, images.Count(i => i.Method == "BLOAD"));
+        }
+
+        [Fact]
+        public void Transpiler_HandlesInputUdt_ParamSuffix_CrossScopeGoto_UdtArrayArg_AndRunChainLauncher()
+        {
+            string bas = """
+            TYPE HeroType
+              cname AS STRING * 12
+              hp AS INTEGER
+            END TYPE
+            TYPE BeeType
+              x AS INTEGER
+            END TYPE
+            DIM SHARED Hero AS HeroType
+            DIM SHARED Bees(1 TO 2) AS BeeType
+            SELECT CASE x%
+              CASE 1
+                doneLbl:
+                PRINT "OK"
+            END SELECT
+            GOTO doneLbl
+            MoveBee Bees(1)
+            CHAIN Drive$ + "NEXT.BAS"
+            SUB ShowHero (l!, c$)
+              LOCATE l, 1
+              INPUT Hero.cname$
+              INPUT Hero.hp
+              PRINT c$
+            END SUB
+            SUB MoveBee (b AS BeeType)
+              PRINT b.x
+            END SUB
+            """;
+            var prog = QBasicParser.Parse(bas, "RPGTEST.BAS");
+            var tr = QBasicToCSharpTranspiler.Transpile(prog);
+            string cs = tr.CSharpCode;
+
+            Assert.Contains("LOCATE(L_sng, 1);", cs);
+            Assert.Contains("HERO.CNAME = INPUT_STR(", cs);
+            Assert.Contains("HERO.HP = INPUT_NUM(", cs);
+            Assert.Contains("MOVEBEE(GET_ARRAY_UDT<BEETYPE>(\"BEES\", 1));", cs);
+            Assert.Contains("private string DRIVE_str = \"\";", cs);
+            Assert.Contains("if (!(", cs); // Flattened control flow
+            Assert.Contains("goto LBL_DONELBL;", cs);
+
+            byte[] zip = ConsoleAppExporter.ExportPackageAsZip(
+                "multi.zip",
+                new[] { new ExportedProgramUnit(prog, tr) },
+                primaryProgram: null,
+                sourceZipBytes: null,
+                vfs: null);
+            using var z = new System.IO.Compression.ZipArchive(new MemoryStream(zip), System.IO.Compression.ZipArchiveMode.Read);
+            using var sr = new StreamReader(z.GetEntry("Program.cs")!.Open());
+            string programCs = sr.ReadToEnd();
+            Assert.Contains("QBasicRunProgramException", programCs);
+            Assert.Contains("while (!string.IsNullOrWhiteSpace(nextTarget))", programCs);
+            Assert.Contains("app.CloseAllOpenFiles();", programCs);
         }
 
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)

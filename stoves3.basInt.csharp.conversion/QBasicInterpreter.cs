@@ -432,9 +432,9 @@ namespace stoves3.basInt.csharp.conversion
             public string CachedDataUrl { get; set; }
         }
 
-        private const int MaxTrackedNonSliceImages = 512;
+        private const int MaxTrackedNonSliceImages = 1024;
         private const int MaxTrackedSliceImages = 256;
-        private const long MaxTrackedRawBytes = 16L * 1024 * 1024;
+        private const long MaxTrackedRawBytes = 32L * 1024 * 1024;
         private readonly Dictionary<string, TrackedImageEntry> _trackedImages = new Dictionary<string, TrackedImageEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(int Handle, int Page), string> _emsPageSourceLabels = new Dictionary<(int Handle, int Page), string>();
         private readonly Dictionary<(int Seg, int Off), string> _memRangeSources = new Dictionary<(int Seg, int Off), string>();
@@ -4432,10 +4432,14 @@ namespace stoves3.basInt.csharp.conversion
             lock (_stateLock)
             {
                 foreach (var entry in _trackedImages.Values
-                    .OrderBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .OrderBy(e =>
+                        string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? 3
+                        : e.Method != null && e.Method.StartsWith("PUT", StringComparison.OrdinalIgnoreCase) ? 0
+                        : e.Method != null && e.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase) ? 1
+                        : 2)
                     .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase)
                         ? (e.SourceImageRef ?? string.Empty).ToUpperInvariant()
-                        : e.Method)
+                        : (e.Method ?? string.Empty))
                     .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? e.SliceY : e.Segment)
                     .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? e.SliceX : e.EmsHandle)
                     .ThenBy(e => e.EmsStartPage)

@@ -1929,13 +1929,23 @@ html, body {
     grid-column: span 2;
 }
 
+.vram-img-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 4px 5px;
+    background: #161c26;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
 .vram-img-stage {
     position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     height: 76px;
-    padding: 5px;
+    padding: 4px;
     background: repeating-conic-gradient(#1b2029 0% 25%, #12161d 0% 50%) 50% / 8px 8px;
     cursor: zoom-in;
     overflow: hidden;
@@ -1956,22 +1966,20 @@ html, body {
     display: block;
 }
 
+.vram-img-card.is-bload-fill .vram-img-card-thumb {
+    width: 100%;
+    height: 100%;
+}
+
 .vram-img-card-badge {
-    position: absolute;
-    top: 4px;
-    left: 4px;
-    z-index: 2;
     pointer-events: none;
 }
 
 .vram-img-zoom-btn {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    z-index: 3;
     width: 18px;
     height: 18px;
     padding: 0;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;

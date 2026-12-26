@@ -371,17 +371,15 @@
                                     : (img.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || img.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                                     : "m-put";
                                 bool isSheet = img.Width >= 160 && img.Height >= 100;
+                                bool isBload = img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase);
                                 bool isPinned = _pinnedImage != null && _pinnedImage.Id == img.Id;
                                 string displayName = !string.IsNullOrEmpty(img.FileName) ? img.FileName : img.VariableName;
                                 string subLine = !string.IsNullOrEmpty(img.SourceImageRef)
                                     ? $"← {img.SourceImageRef}"
                                     : img.MemoryAddress;
-                                <div class="vram-img-card @(isSheet ? "is-sheet" : "") @(isPinned ? "is-pinned" : "")"
+                                <div class="vram-img-card @(isSheet ? "is-sheet" : "") @(isBload ? "is-bload-fill" : "") @(isPinned ? "is-pinned" : "")"
                                      title="@img.DetailSummary">
-                                    <div class="vram-img-stage"
-                                         @onmouseenter="e => ShowImageHover(img, e)"
-                                         @onmouseleave="ClearImageHover"
-                                         @onclick="e => TogglePinImage(img, e)">
+                                    <div class="vram-img-card-top">
                                         <span class="vram-method-badge vram-img-card-badge @methodCls">@img.Method</span>
                                         <button type="button"
                                                 class="vram-img-zoom-btn"
@@ -389,6 +387,11 @@
                                                 title="Zoom &amp; details"
                                                 @onclick:stopPropagation="true"
                                                 @onclick="e => TogglePinImage(img, e)">+</button>
+                                    </div>
+                                    <div class="vram-img-stage"
+                                         @onmouseenter="e => ShowImageHover(img, e)"
+                                         @onmouseleave="ClearImageHover"
+                                         @onclick="e => TogglePinImage(img, e)">
                                         @if (!string.IsNullOrEmpty(img.ThumbnailDataUrl))
                                         {
                                             <img src="@img.ThumbnailDataUrl" alt="@displayName" class="vram-img-card-thumb" />
