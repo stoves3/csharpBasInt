@@ -653,6 +653,43 @@ namespace stoves3.basInt.web.Services
         public string CreateConsoleAppExportUrl()
         {
             if (CurrentProgram == null || CurrentTranspile == null) return null;
+
+            if (HasSourceZip)
+            {
+                var activeZipBytes = ActiveCatalogEntry.SourceZipBytes;
+                var activeZipName = ActiveCatalogEntry.SourceZipFileName;
+                var pkgEntries = ProgramCatalog
+                    .Where(e =>
+                        e.SourceZipBytes is { Length: > 0 } &&
+                        (ReferenceEquals(e.SourceZipBytes, activeZipBytes) ||
+                         (string.Equals(e.SourceZipFileName, activeZipName, StringComparison.OrdinalIgnoreCase) &&
+                          e.SourceZipBytes.Length == activeZipBytes.Length &&
+                          e.SourceZipBytes.AsSpan().SequenceEqual(activeZipBytes))))
+                    .Select(e =>
+                    {
+                        var prog = ReferenceEquals(e, ActiveCatalogEntry)
+                            ? CurrentProgram
+                            : (e.Program ?? QBasicParser.Parse(e.SourceCode ?? string.Empty, e.FileName, new VfsBasSourceResolver(FileSystem)));
+                        var tr = ReferenceEquals(e, ActiveCatalogEntry)
+                            ? CurrentTranspile
+                            : (e.Transpiled ?? QBasicToCSharpTranspiler.Transpile(prog));
+                        return new ExportedProgramUnit(prog, tr);
+                    })
+                    .ToList();
+
+                byte[] pkgZipBytes = ConsoleAppExporter.ExportPackageAsZip(
+                    activeZipName,
+                    pkgEntries,
+                    primaryProgram: null,
+                    sourceZipBytes: activeZipBytes,
+                    vfs: FileSystem);
+                string pkgClassName = QBasicToCSharpTranspiler.SanitizeClassName(activeZipName);
+                string pkgFileName = $"{pkgClassName}_Net8Console.zip";
+                string pkgId = _exportStore.Store(pkgFileName, pkgZipBytes);
+                LogEvent($"Generated standalone .NET 8 Console App package ({pkgFileName}, {pkgEntries.Count} program(s), {pkgZipBytes.Length:N0} bytes).");
+                return $"/api/export/{pkgId}";
+            }
+
             byte[] zipBytes = ConsoleAppExporter.ExportAsZip(CurrentProgram, CurrentTranspile, FileSystem);
             string fileName = $"{CurrentTranspile.ProgramClassName}_Net8Console.zip";
             string id = _exportStore.Store(fileName, zipBytes);

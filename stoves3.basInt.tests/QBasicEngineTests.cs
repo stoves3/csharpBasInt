@@ -2309,6 +2309,85 @@ DEF SEG
             Assert.Contains("RESULT = INITGAME();", cs);
         }
 
+        [Fact]
+        public void ConsoleAppExporter_ExportPackageAsZip_BundlesAllZipProgramsSourcesAndRuntimeArtifacts()
+        {
+            byte[] zipBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var arch = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    void AddText(string name, string text)
+                    {
+                        var e = arch.CreateEntry(name);
+                        using var sw = new StreamWriter(e.Open());
+                        sw.Write(text);
+                    }
+                    AddText("MYGAME.BAS", "PRINT \"GAME\"\r\nEND\r\n");
+                    AddText("SETUP.BAS", "OPEN \"GAME.CFG\" FOR OUTPUT AS #1\r\nPRINT #1, \"OK\"\r\nCLOSE #1\r\n");
+                    AddText("SHARED.BI", "' shared declarations\r\n");
+                    var resEntry = arch.CreateEntry("ASSET.BIN");
+                    using var rs = resEntry.Open();
+                    rs.Write(new byte[] { 1, 2, 3, 4 });
+                }
+                zipBytes = ms.ToArray();
+            }
+
+            var vfs = new VirtualFileSystem();
+            vfs.WriteTextFile("C:\\QBASIC\\GAME.CFG", "SFX=1\r\n", "Config");
+
+            var pGame = QBasicParser.Parse("PRINT \"GAME\"\r\nEND\r\n", "MYGAME.BAS");
+            var tGame = QBasicToCSharpTranspiler.Transpile(pGame);
+            var pSetup = QBasicParser.Parse("PRINT \"SETUP\"\r\nEND\r\n", "SETUP.BAS");
+            var tSetup = QBasicToCSharpTranspiler.Transpile(pSetup);
+
+            byte[] out1 = ConsoleAppExporter.ExportPackageAsZip(
+                "mygame.zip",
+                new[] { new ExportedProgramUnit(pGame, tGame), new ExportedProgramUnit(pSetup, tSetup) },
+                primaryProgram: null,
+                sourceZipBytes: zipBytes,
+                vfs: vfs);
+
+            // Reversed input order must produce the exact same entry list and Program.cs launcher
+            byte[] out2 = ConsoleAppExporter.ExportPackageAsZip(
+                "mygame.zip",
+                new[] { new ExportedProgramUnit(pSetup, tSetup), new ExportedProgramUnit(pGame, tGame) },
+                primaryProgram: null,
+                sourceZipBytes: zipBytes,
+                vfs: vfs);
+
+            using var z1 = new System.IO.Compression.ZipArchive(new MemoryStream(out1), System.IO.Compression.ZipArchiveMode.Read);
+            using var z2 = new System.IO.Compression.ZipArchive(new MemoryStream(out2), System.IO.Compression.ZipArchiveMode.Read);
+            var names1 = z1.Entries.Select(e => e.FullName).ToList();
+            var names2 = z2.Entries.Select(e => e.FullName).ToList();
+            Assert.Equal(names1, names2);
+
+            Assert.Contains("mygame.csproj", names1);
+            Assert.Contains("Program.cs", names1);
+            Assert.Contains("MYGAME.cs", names1);
+            Assert.Contains("SETUP.cs", names1);
+            Assert.Contains("source/MYGAME.BAS", names1);
+            Assert.Contains("source/SETUP.BAS", names1);
+            Assert.Contains("source/SHARED.BI", names1);
+            Assert.Contains("source/ASSET.BIN", names1);
+            Assert.Contains("drives/C/QBASIC/ASSET.BIN", names1);
+            Assert.Contains("drives/C/QBASIC/GAME.CFG", names1);
+
+            using var pr = new StreamReader(z1.GetEntry("Program.cs")!.Open());
+            string programCs = pr.ReadToEnd();
+            Assert.Contains("[\"MYGAME.BAS\"] = () => new MYGAME(),", programCs);
+            Assert.Contains("[\"SETUP.BAS\"] = () => new SETUP(),", programCs);
+            Assert.Contains("app.ProgramLauncher = RunProgram;", programCs);
+            Assert.Contains("string target = args.Length > 0 ? Path.GetFileName(args[0]) : \"MYGAME\";", programCs);
+
+            using var cr = new StreamReader(z1.GetEntry("mygame.csproj")!.Open());
+            string csproj = cr.ReadToEnd();
+            Assert.Contains("<EmbeddedResource Include=\"source\\MYGAME.BAS\" />", csproj);
+            Assert.Contains("<EmbeddedResource Include=\"source\\SETUP.BAS\" />", csproj);
+            Assert.Contains("<EmbeddedResource Include=\"source\\SHARED.BI\" />", csproj);
+            Assert.Contains("<EmbeddedResource Include=\"source\\ASSET.BIN\" />", csproj);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

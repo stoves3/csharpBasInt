@@ -276,6 +276,11 @@ html, body {
     cursor: not-allowed;
 }
 
+.btn-dl-icon {
+    flex-shrink: 0;
+    display: block;
+}
+
 .btn-primary {
     background: var(--accent-teal);
     color: #081211;

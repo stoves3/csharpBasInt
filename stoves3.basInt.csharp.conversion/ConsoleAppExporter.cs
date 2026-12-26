@@ -1,46 +1,151 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Text;
 using stoves3.basInt.csharp.core;
 
 namespace stoves3.basInt.csharp.conversion
 {
+    public sealed record ExportedProgramUnit(QBasicProgram Program, TranspileResult Transpiled);
+
     /// <summary>
-    /// Exports a transpiled QBasic program + self-contained .NET 8.0 Console Runtime + virtual drive dependencies
-    /// as a standalone, ready-to-compile .NET Console App (.zip archive or directory).
+    /// Exports a transpiled QBasic program (or an entire multi-program ZIP package) + self-contained
+    /// .NET 8.0 Console Runtime + virtual drive dependencies / runtime-generated artifacts as a
+    /// standalone, ready-to-compile .NET Console App (.zip archive or directory).
     /// </summary>
     public static class ConsoleAppExporter
     {
         public static byte[] ExportAsZip(QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null)
         {
+            var unit = new ExportedProgramUnit(program, transpiled);
+            return ExportPackageAsZip(program?.Name, new[] { unit }, primaryProgram: unit, sourceZipBytes: null, vfs: vfs);
+        }
+
+        public static byte[] ExportPackageAsZip(
+            string packageName,
+            IReadOnlyList<ExportedProgramUnit> programs,
+            ExportedProgramUnit primaryProgram = null,
+            byte[] sourceZipBytes = null,
+            VirtualFileSystem vfs = null)
+        {
+            if (programs == null || programs.Count == 0)
+                throw new ArgumentException("At least one program is required for export.", nameof(programs));
+
+            // Sort deterministically by filename so exporting from any .BAS entry in the same ZIP yields identical output
+            var ordered = programs
+                .Where(p => p?.Program != null && p.Transpiled != null)
+                .GroupBy(p => Path.GetFileName(p.Program.Name ?? "PROGRAM.BAS").ToUpperInvariant(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(p => Path.GetFileName(p.Program.Name ?? "PROGRAM.BAS"), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (ordered.Count == 0)
+                throw new ArgumentException("No valid transpiled programs were provided.", nameof(programs));
+
+            // Guarantee unique C# class names across all bundled .BAS files
+            var resolved = new List<(string ClassName, string FileName, QBasicProgram Program, TranspileResult Transpiled)>();
+            var usedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var unit in ordered)
+            {
+                string fileName = string.IsNullOrWhiteSpace(unit.Program.Name) ? "PROGRAM.BAS" : Path.GetFileName(unit.Program.Name).ToUpperInvariant();
+                string baseCls = string.IsNullOrWhiteSpace(unit.Transpiled.ProgramClassName)
+                    ? QBasicToCSharpTranspiler.SanitizeClassName(fileName)
+                    : unit.Transpiled.ProgramClassName;
+                string cls = baseCls;
+                int suffix = 2;
+                while (!usedClasses.Add(cls))
+                    cls = $"{baseCls}_{suffix++}";
+                resolved.Add((cls, fileName, unit.Program, unit.Transpiled));
+            }
+
+            // Pick deterministic package name and primary entry point
+            string rawPkgName = string.IsNullOrWhiteSpace(packageName) ? resolved[0].FileName : packageName;
+            string projName = QBasicToCSharpTranspiler.SanitizeClassName(rawPkgName);
+            var primary = SelectPrimaryUnit(resolved, rawPkgName, primaryProgram);
+
+            // Collect embedded source files (original ZIP entries + any bundled .BAS sources)
+            var sourceFiles = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            if (sourceZipBytes is { Length: > 0 })
+            {
+                try
+                {
+                    using var zms = new MemoryStream(sourceZipBytes, writable: false);
+                    using var srcZip = new ZipArchive(zms, ZipArchiveMode.Read);
+                    var nonDir = srcZip.Entries
+                        .Where(e => !string.IsNullOrEmpty(e.Name) && !ShouldIgnoreZipEntry(e.FullName))
+                        .ToList();
+                    string commonPrefix = FindCommonRootPrefix(nonDir.Select(e => e.FullName).ToList());
+                    foreach (var entry in nonDir)
+                    {
+                        string rel = SanitizeZipRelPath(entry.FullName, commonPrefix);
+                        if (string.IsNullOrEmpty(rel)) continue;
+                        using var es = entry.Open();
+                        using var copy = new MemoryStream();
+                        es.CopyTo(copy);
+                        sourceFiles[rel] = copy.ToArray();
+                    }
+                }
+                catch (InvalidDataException)
+                {
+                    // Fall through and embed individual .BAS sources below
+                }
+            }
+
+            foreach (var r in resolved)
+            {
+                bool alreadyPresent = sourceFiles.Keys.Any(k => Path.GetFileName(k).Equals(r.FileName, StringComparison.OrdinalIgnoreCase));
+                if (!alreadyPresent)
+                    sourceFiles[r.FileName] = Encoding.UTF8.GetBytes(r.Program.SourceText ?? string.Empty);
+            }
+
+            // Build virtual drive file list: start from original ZIP assets, then overlay live VFS files
+            // so runtime-created prerequisite artifacts (e.g. SETUP.BAS config files) are always included and latest.
+            var driveFiles = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in sourceFiles)
+            {
+                string driveRel = $"drives/C/QBASIC/{kv.Key.Replace('\\', '/').TrimStart('/')}";
+                driveFiles[driveRel] = kv.Value;
+            }
+            if (vfs != null)
+            {
+                foreach (var file in vfs.GetAllFiles())
+                {
+                    string relDir = file.Directory.Trim('\\').Replace('\\', '/');
+                    string path = string.IsNullOrEmpty(relDir)
+                        ? $"drives/{file.DriveLetter}/{file.FileName}"
+                        : $"drives/{file.DriveLetter}/{relDir}/{file.FileName}";
+                    driveFiles[path] = file.Content ?? Array.Empty<byte>();
+                }
+            }
+
             using var ms = new MemoryStream();
             using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
             {
-                string cls = transpiled.ProgramClassName;
-
-                AddTextEntry(zip, $"{cls}.csproj", GenerateCsproj(cls, program.Name));
-                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(cls, program.Name));
-                AddTextEntry(zip, $"{cls}.cs", transpiled.CSharpCode);
+                AddTextEntry(zip, $"{projName}.csproj", GenerateCsproj(projName, sourceFiles.Keys.ToList()));
+                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(projName, primary.ClassName, resolved.Select(r => (r.ClassName, r.FileName)).ToList()));
                 AddTextEntry(zip, "QBasicProgramBase.cs", GenerateRuntimeBase());
-                AddTextEntry(zip, "README.md", GenerateReadme(cls, program.Name));
+                AddTextEntry(zip, "README.md", GenerateReadme(projName, rawPkgName, primary.FileName, resolved.Select(r => (r.ClassName, r.FileName)).ToList()));
 
-                // Include original .BAS source as an embedded resource for reference
-                AddTextEntry(zip, $"source/{program.Name}", program.SourceText ?? string.Empty);
-
-                // Include all non-program virtual disk dependencies in their configured drive layout
-                if (vfs != null)
+                foreach (var r in resolved)
                 {
-                    foreach (var file in vfs.GetAllFiles())
+                    string code = r.Transpiled.CSharpCode ?? string.Empty;
+                    if (!string.Equals(r.ClassName, r.Transpiled.ProgramClassName, StringComparison.Ordinal))
                     {
-                        string relDir = file.Directory.Trim('\\').Replace('\\', '/');
-                        string path = string.IsNullOrEmpty(relDir)
-                            ? $"drives/{file.DriveLetter}/{file.FileName}"
-                            : $"drives/{file.DriveLetter}/{relDir}/{file.FileName}";
-                        var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
-                        using var es = entry.Open();
-                        es.Write(file.Content, 0, file.Content.Length);
+                        code = code.Replace($"public class {r.Transpiled.ProgramClassName} : QBasicProgramBase", $"public class {r.ClassName} : QBasicProgramBase");
                     }
+                    AddTextEntry(zip, $"{r.ClassName}.cs", code);
+                }
+
+                foreach (var kv in sourceFiles)
+                {
+                    AddBinaryEntry(zip, $"source/{kv.Key.Replace('\\', '/')}", kv.Value);
+                }
+
+                foreach (var kv in driveFiles)
+                {
+                    AddBinaryEntry(zip, kv.Key, kv.Value);
                 }
             }
             return ms.ToArray();
@@ -55,11 +160,73 @@ namespace stoves3.basInt.csharp.conversion
             zip.ExtractToDirectory(outputDirectory, overwriteFiles: true);
         }
 
+        private static (string ClassName, string FileName, QBasicProgram Program, TranspileResult Transpiled) SelectPrimaryUnit(
+            List<(string ClassName, string FileName, QBasicProgram Program, TranspileResult Transpiled)> resolved,
+            string packageName,
+            ExportedProgramUnit explicitPrimary)
+        {
+            if (explicitPrimary?.Program != null)
+            {
+                string target = Path.GetFileName(explicitPrimary.Program.Name ?? string.Empty);
+                var match = resolved.FirstOrDefault(r => r.FileName.Equals(target, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(match.ClassName)) return match;
+            }
+
+            string pkgBase = Path.GetFileNameWithoutExtension(packageName ?? string.Empty);
+            if (!string.IsNullOrEmpty(pkgBase))
+            {
+                var pkgMatch = resolved.FirstOrDefault(r => Path.GetFileNameWithoutExtension(r.FileName).Equals(pkgBase, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(pkgMatch.ClassName)) return pkgMatch;
+            }
+
+            var mainMatch = resolved.FirstOrDefault(r => r.FileName.Equals("MAIN.BAS", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(mainMatch.ClassName)) return mainMatch;
+
+            var nonSetup = resolved.Where(r => !Path.GetFileNameWithoutExtension(r.FileName).Equals("SETUP", StringComparison.OrdinalIgnoreCase)).ToList();
+            var pool = nonSetup.Count > 0 ? nonSetup : resolved;
+            return pool.OrderByDescending(r => r.Program.SourceLines?.Length ?? 0).ThenBy(r => r.FileName, StringComparer.OrdinalIgnoreCase).First();
+        }
+
+        private static bool ShouldIgnoreZipEntry(string fullName)
+        {
+            string norm = (fullName ?? string.Empty).Replace('\\', '/');
+            return norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase)
+                || norm.EndsWith(".DS_Store", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string FindCommonRootPrefix(List<string> fullNames)
+        {
+            if (fullNames.Count == 0) return string.Empty;
+            var parts = fullNames.Select(n => n.Replace('\\', '/').TrimStart('/').Split('/')).ToList();
+            if (parts.Any(p => p.Length < 2)) return string.Empty;
+            string first = parts[0][0];
+            return parts.All(p => p[0].Equals(first, StringComparison.OrdinalIgnoreCase)) ? first + "/" : string.Empty;
+        }
+
+        private static string SanitizeZipRelPath(string fullName, string commonPrefix)
+        {
+            string norm = (fullName ?? string.Empty).Replace('\\', '/').TrimStart('/');
+            if (!string.IsNullOrEmpty(commonPrefix) && norm.StartsWith(commonPrefix, StringComparison.OrdinalIgnoreCase))
+                norm = norm[commonPrefix.Length..];
+            var clean = norm.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Where(seg => seg != "." && seg != "..")
+                .ToList();
+            return string.Join("/", clean);
+        }
+
         private static void AddTextEntry(ZipArchive zip, string path, string content)
         {
             var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
             using var sw = new StreamWriter(entry.Open(), new UTF8Encoding(false));
             sw.Write(content);
+        }
+
+        private static void AddBinaryEntry(ZipArchive zip, string path, byte[] bytes)
+        {
+            var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
+            using var es = entry.Open();
+            var data = bytes ?? Array.Empty<byte>();
+            es.Write(data, 0, data.Length);
         }
 
         private static string EscapeXml(string s) => (s ?? string.Empty)
@@ -68,80 +235,147 @@ namespace stoves3.basInt.csharp.conversion
             .Replace(">", "&gt;")
             .Replace("\"", "&quot;");
 
-        private static string GenerateCsproj(string className, string basName)
+        private static string GenerateCsproj(string projectName, IReadOnlyList<string> sourceRelPaths)
         {
-            string xmlBas = EscapeXml(string.IsNullOrWhiteSpace(basName) ? "PROGRAM.BAS" : basName);
-            return
-$@"<Project Sdk=""Microsoft.NET.Sdk"">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <AssemblyName>{EscapeXml(className)}</AssemblyName>
-    <RootNamespace>GeneratedQBasicApp</RootNamespace>
-    <Nullable>disable</Nullable>
-  </PropertyGroup>
-  <ItemGroup>
-    <None Remove=""source\{xmlBas}"" />
-    <EmbeddedResource Include=""source\{xmlBas}"" />
-  </ItemGroup>
-  <ItemGroup>
-    <None Update=""drives\**\*"">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-  </ItemGroup>
-</Project>
-";
+            var sb = new StringBuilder();
+            sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
+            sb.AppendLine("  <PropertyGroup>");
+            sb.AppendLine("    <OutputType>Exe</OutputType>");
+            sb.AppendLine("    <TargetFramework>net8.0</TargetFramework>");
+            sb.AppendLine($"    <AssemblyName>{EscapeXml(projectName)}</AssemblyName>");
+            sb.AppendLine("    <RootNamespace>GeneratedQBasicApp</RootNamespace>");
+            sb.AppendLine("    <Nullable>disable</Nullable>");
+            sb.AppendLine("  </PropertyGroup>");
+            if (sourceRelPaths != null && sourceRelPaths.Count > 0)
+            {
+                sb.AppendLine("  <ItemGroup>");
+                foreach (var rel in sourceRelPaths)
+                {
+                    string winRel = EscapeXml(rel.Replace('/', '\\'));
+                    sb.AppendLine($"    <None Remove=\"source\\{winRel}\" />");
+                    sb.AppendLine($"    <EmbeddedResource Include=\"source\\{winRel}\" />");
+                }
+                sb.AppendLine("  </ItemGroup>");
+            }
+            sb.AppendLine("  <ItemGroup>");
+            sb.AppendLine("    <None Update=\"drives\\**\\*\">");
+            sb.AppendLine("      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>");
+            sb.AppendLine("    </None>");
+            sb.AppendLine("  </ItemGroup>");
+            sb.AppendLine("</Project>");
+            return sb.ToString();
         }
 
-        private static string GenerateEntryPoint(string className, string basName) =>
-$@"using System;
+        private static string GenerateEntryPoint(string projectName, string primaryClassName, IReadOnlyList<(string ClassName, string FileName)> programs)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("using System;");
+            sb.AppendLine("using System.Collections.Generic;");
+            sb.AppendLine("using System.IO;");
+            sb.AppendLine();
+            sb.AppendLine("namespace GeneratedQBasicApp");
+            sb.AppendLine("{");
+            sb.AppendLine("    internal static class Program");
+            sb.AppendLine("    {");
+            sb.AppendLine("        private static readonly Dictionary<string, Func<QBasicProgramBase>> BundledPrograms = new(StringComparer.OrdinalIgnoreCase)");
+            sb.AppendLine("        {");
+            foreach (var p in programs)
+            {
+                string bare = Path.GetFileNameWithoutExtension(p.FileName);
+                sb.AppendLine($"            [\"{EscapeXml(p.FileName)}\"] = () => new {p.ClassName}(),");
+                if (!bare.Equals(p.FileName, StringComparison.OrdinalIgnoreCase))
+                    sb.AppendLine($"            [\"{EscapeXml(bare)}\"] = () => new {p.ClassName}(),");
+            }
+            sb.AppendLine("        };");
+            sb.AppendLine();
+            sb.AppendLine("        static void Main(string[] args)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            Console.OutputEncoding = System.Text.Encoding.UTF8;");
+            sb.AppendLine($"            Console.Title = \"{EscapeXml(projectName)} — Transpiled by csharpBasInt\";");
+            sb.AppendLine("            if (args.Length > 0 && (args[0] == \"--list\" || args[0] == \"-l\"))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                Console.WriteLine(\"Bundled QBasic programs:\");");
+            foreach (var p in programs)
+            {
+                string tag = p.ClassName.Equals(primaryClassName, StringComparison.OrdinalIgnoreCase) ? " (default)" : "";
+                sb.AppendLine($"                Console.WriteLine(\"  - {p.FileName}{tag}\");");
+            }
+            sb.AppendLine("                return;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine($"            string target = args.Length > 0 ? Path.GetFileName(args[0]) : \"{primaryClassName}\";");
+            sb.AppendLine("            if (!RunProgram(target))");
+            sb.AppendLine("            {");
+            sb.AppendLine($"                Console.Error.WriteLine($\"Unknown program '{{target}}'. Run with --list to see bundled programs.\");");
+            sb.AppendLine("                Environment.ExitCode = 1;");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static bool RunProgram(string name)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            string key = Path.GetFileName((name ?? string.Empty).Trim());");
+            sb.AppendLine("            if (!BundledPrograms.TryGetValue(key, out var factory))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                string noExt = Path.GetFileNameWithoutExtension(key);");
+            sb.AppendLine("                if (!BundledPrograms.TryGetValue(noExt, out factory)) return false;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            try");
+            sb.AppendLine("            {");
+            sb.AppendLine("                var app = factory();");
+            sb.AppendLine("                app.ProgramLauncher = RunProgram;");
+            sb.AppendLine("                app.Run();");
+            sb.AppendLine("            }");
+            sb.AppendLine("            catch (QBasicProgramEndedException)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                // Normal QBasic END termination");
+            sb.AppendLine("            }");
+            sb.AppendLine("            finally");
+            sb.AppendLine("            {");
+            sb.AppendLine("                Console.ResetColor();");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return true;");
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
 
-namespace GeneratedQBasicApp
-{{
-    internal static class Program
-    {{
-        static void Main(string[] args)
-        {{
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
-            Console.Title = ""{EscapeXml(basName)} — Transpiled by csharpBasInt"";
-            try
-            {{
-                var app = new {className}();
-                app.Run();
-            }}
-            catch (QBasicProgramEndedException)
-            {{
-                // Normal QBasic END termination
-            }}
-            finally
-            {{
-                Console.ResetColor();
-            }}
-        }}
-    }}
-}}
-";
-
-        private static string GenerateReadme(string className, string basName) =>
-$@"# {basName} (.NET Console App)
-
-Generated automatically by **csharpBasInt** from `{basName}`.
-
-## Build & Run
-
-Requires [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
-
-```bash
-dotnet run
-```
-
-## Contents
-- `{className}.cs` — Transpiled C# source code
-- `QBasicProgramBase.cs` — Self-contained QBasic .NET console runtime
-- `Program.cs` — Console entry point
-- `source/{basName}` — Original QBasic source (included as an `EmbeddedResource` in `{className}.csproj`)
-- `drives/` — Exported virtual DOS drive assets (copied to output directory on build)
-";
+        private static string GenerateReadme(string projectName, string packageName, string primaryFileName, IReadOnlyList<(string ClassName, string FileName)> programs)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"# {packageName} (.NET Console App)");
+            sb.AppendLine();
+            sb.AppendLine($"Generated automatically by **csharpBasInt** from `{packageName}`.");
+            sb.AppendLine();
+            sb.AppendLine("## Build & Run");
+            sb.AppendLine();
+            sb.AppendLine("Requires [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).");
+            sb.AppendLine();
+            sb.AppendLine("```bash");
+            sb.AppendLine($"dotnet run              # Launches default entry point ({primaryFileName})");
+            if (programs.Count > 1)
+            {
+                sb.AppendLine("dotnet run -- --list    # Lists all bundled QBasic programs");
+                var setup = programs.FirstOrDefault(p => Path.GetFileNameWithoutExtension(p.FileName).Equals("SETUP", StringComparison.OrdinalIgnoreCase));
+                string alt = !string.IsNullOrEmpty(setup.FileName) ? Path.GetFileNameWithoutExtension(setup.FileName) : Path.GetFileNameWithoutExtension(programs[0].FileName);
+                sb.AppendLine($"dotnet run -- {alt,-9} # Launches {alt}.BAS (e.g. prerequisite setup)");
+            }
+            sb.AppendLine("```");
+            sb.AppendLine();
+            sb.AppendLine("## Bundled Programs");
+            foreach (var p in programs)
+            {
+                string note = p.FileName.Equals(primaryFileName, StringComparison.OrdinalIgnoreCase) ? " *(default entry point)*" : "";
+                sb.AppendLine($"- `{p.ClassName}.cs` — transpiled from `{p.FileName}`{note}");
+            }
+            sb.AppendLine();
+            sb.AppendLine("## Contents");
+            sb.AppendLine("- `QBasicProgramBase.cs` — Self-contained QBasic .NET console runtime");
+            sb.AppendLine("- `Program.cs` — Console launcher supporting default start, `--list`, CLI selection, and `RUN`/`CHAIN` between bundled programs");
+            sb.AppendLine($"- `source/` — Original source & package files (included as `EmbeddedResource` items in `{projectName}.csproj`)");
+            sb.AppendLine("- `drives/` — Exported virtual DOS drive assets and runtime-generated config artifacts (copied to output directory on build)");
+            return sb.ToString();
+        }
 
         private static string GenerateRuntimeBase() =>
 @"using System;
@@ -171,6 +405,7 @@ namespace GeneratedQBasicApp
         private double _lastRnd = 0.5;
         private int _col = 1;
 
+        public Func<string, bool> ProgramLauncher;
         public abstract void Run();
 
         protected void INIT_DATA(object[] items, Dictionary<string, int> labels = null)
@@ -597,7 +832,11 @@ namespace GeneratedQBasicApp
         protected void ABSOLUTE(params object[] args) { }
         protected void BSAVE(string fileName, double offset, double length) { }
         protected void BLOAD(string fileName, double offset = 0) { }
-        protected void RUN_PROGRAM(string fileName) { }
+        protected void RUN_PROGRAM(string fileName)
+        {
+            if (ProgramLauncher != null && !string.IsNullOrWhiteSpace(fileName))
+                ProgramLauncher(fileName);
+        }
         protected void SHELL(string cmd) { }
 
         protected void SET_ARRAY(string name, object val, params double[] idx)

@@ -69,7 +69,7 @@
                     @onclick="OnDownloadBasAsync"
                     disabled="@(Session.ActiveCatalogEntry == null)"
                     title="Download original QBasic source (@(Session.ActiveCatalogEntry?.FileName ?? ".BAS"))">
-                .BAS
+                <svg class="btn-dl-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10"/></svg>.BAS
             </button>
 
             @if (Session.HasSourceZip)
@@ -77,14 +77,14 @@
                 <button type="button" id="btn-download-zip" class="btn btn-secondary"
                         @onclick="OnDownloadZipAsync"
                         title="Download original uploaded ZIP archive (@Session.SourceZipFileName)">
-                    .ZIP
+                    <svg class="btn-dl-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10"/></svg>.ZIP
                 </button>
             }
 
             <button type="button" id="btn-export-console" class="btn btn-accent"
                     @onclick="OnExportConsoleAppAsync"
-                    title="Download standalone transpiled .NET 8 Console App (.zip)">
-                .NET App
+                    title="@(Session.HasSourceZip ? $"Download standalone transpiled .NET 8 Console App for entire {Session.SourceZipFileName} package (.zip)" : "Download standalone transpiled .NET 8 Console App (.zip)")">
+                <svg class="btn-dl-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10"/></svg>.NET App
             </button>
 
             <button type="button" id="btn-toggle-internals"
@@ -482,7 +482,8 @@
         if (!string.IsNullOrEmpty(url))
         {
             await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url);
-            _toastMessage = $"Downloaded standalone .NET 8 Console App package for {Session.CurrentProgram?.Name}. Extract and run 'dotnet run'.";
+            string targetLabel = Session.HasSourceZip ? Session.SourceZipFileName : Session.CurrentProgram?.Name;
+            _toastMessage = $"Downloaded standalone .NET 8 Console App package for {targetLabel}. Extract and run 'dotnet run' (or 'dotnet run -- --list').";
             StateHasChanged();
         }
     }
