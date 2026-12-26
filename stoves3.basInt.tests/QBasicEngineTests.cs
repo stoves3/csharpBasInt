@@ -2388,6 +2388,42 @@ DEF SEG
             Assert.Contains("<EmbeddedResource Include=\"source\\ASSET.BIN\" />", csproj);
         }
 
+        [Fact]
+        public async Task BloadTrackedImages_SupportsMoreThan64SimultaneousSprites()
+        {
+            var host = new ScriptedTestHost();
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("SCREEN 13");
+            sb.AppendLine("DIM buf(200) AS INTEGER");
+            sb.AppendLine("DEF SEG = VARSEG(buf(0))");
+
+            for (int i = 0; i < 180; i++)
+            {
+                string fileName = $"T{i:D3}.SQR";
+                byte[] tile = new byte[7 + 4 + 16 * 16];
+                tile[0] = 0xFD; // BSAVE header
+                tile[5] = (byte)((4 + 256) & 0xFF);
+                tile[6] = (byte)(((4 + 256) >> 8) & 0xFF);
+                tile[7] = 128; tile[8] = 0;   // 16 * 8 = 128 bits wide
+                tile[9] = 16;  tile[10] = 0;  // 16 px high
+                for (int p = 0; p < 256; p++)
+                    tile[11 + p] = (byte)(1 + ((i + p) % 15));
+                host.FileSystem.WriteFile($"C:\\QBASIC\\SQRS\\{fileName}", tile, "Image");
+                sb.AppendLine($"BLOAD \"SQRS\\{fileName}\", 0");
+            }
+            sb.AppendLine("END");
+
+            var prog = QBasicParser.Parse(sb.ToString(), "TYLPICKTEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            var bloadImages = interp.CaptureTrackedImages().Where(i => i.Method == "BLOAD").ToList();
+            Assert.Equal(180, bloadImages.Count);
+            Assert.Contains(bloadImages, i => i.FileName.EndsWith("T000.SQR", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(bloadImages, i => i.FileName.EndsWith("T179.SQR", StringComparison.OrdinalIgnoreCase));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

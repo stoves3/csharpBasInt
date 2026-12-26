@@ -432,6 +432,9 @@ namespace stoves3.basInt.csharp.conversion
             public string CachedDataUrl { get; set; }
         }
 
+        private const int MaxTrackedNonSliceImages = 512;
+        private const int MaxTrackedSliceImages = 256;
+        private const long MaxTrackedRawBytes = 16L * 1024 * 1024;
         private readonly Dictionary<string, TrackedImageEntry> _trackedImages = new Dictionary<string, TrackedImageEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(int Handle, int Page), string> _emsPageSourceLabels = new Dictionary<(int Handle, int Page), string>();
         private readonly Dictionary<(int Seg, int Off), string> _memRangeSources = new Dictionary<(int Seg, int Off), string>();
@@ -4259,8 +4262,7 @@ namespace stoves3.basInt.csharp.conversion
                 string id = $"SLICE:{srcKey}:{xPos},{yPos}:{w}x{h}";
                 if (!_trackedImages.TryGetValue(id, out var entry))
                 {
-                    int sliceCount = _trackedImages.Values.Count(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
-                    if (sliceCount >= 48) return;
+                    if (!CanAddTrackedImageUnsafe(isSlice: true, spriteBytes.Length)) return;
                     entry = new TrackedImageEntry { Id = id };
                     _trackedImages[id] = entry;
                 }
@@ -4294,6 +4296,22 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private bool CanAddTrackedImageUnsafe(bool isSlice, int newByteLength)
+        {
+            int count = 0;
+            long totalBytes = 0;
+            foreach (var existing in _trackedImages.Values)
+            {
+                bool existingIsSlice = string.Equals(existing.Method, "SLICE", StringComparison.OrdinalIgnoreCase);
+                if (existingIsSlice == isSlice) count++;
+                totalBytes += existing.RawBytes?.Length ?? 0;
+            }
+            int limit = isSlice ? MaxTrackedSliceImages : MaxTrackedNonSliceImages;
+            if (count >= limit) return false;
+            int clampedNew = Math.Min(Math.Max(0, newByteLength), 65543);
+            return totalBytes + clampedNew <= MaxTrackedRawBytes;
+        }
+
         private void RecordTrackedImage(string id, string method, string variableName, string fileName, int segment, int offset, byte[] rawBytes, bool hasBsaveHeader, int basLine, int emsHandle = -1, int emsStartPage = -1)
         {
             if (rawBytes == null || rawBytes.Length == 0) return;
@@ -4308,8 +4326,7 @@ namespace stoves3.basInt.csharp.conversion
             if (rawBytes == null || rawBytes.Length == 0) return;
             if (!_trackedImages.TryGetValue(id, out var entry))
             {
-                int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
-                if (nonSliceCount >= 64) return;
+                if (!CanAddTrackedImageUnsafe(isSlice: false, rawBytes.Length)) return;
                 entry = new TrackedImageEntry { Id = id };
                 _trackedImages[id] = entry;
             }
@@ -4348,8 +4365,7 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (!_trackedImages.TryGetValue(id, out var entry))
                 {
-                    int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
-                    if (nonSliceCount >= 64) return;
+                    if (!CanAddTrackedImageUnsafe(isSlice: false, 0)) return;
                     int endPage = startLogicalPage + Math.Max(0, (byteLength - 1) / VirtualEms.PageSize);
                     entry = new TrackedImageEntry
                     {
@@ -4383,8 +4399,7 @@ namespace stoves3.basInt.csharp.conversion
             {
                 if (!_trackedImages.TryGetValue(id, out var entry))
                 {
-                    int nonSliceCount = _trackedImages.Values.Count(e => !string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase));
-                    if (nonSliceCount >= 64) return;
+                    if (!CanAddTrackedImageUnsafe(isSlice: false, 0)) return;
                     entry = new TrackedImageEntry
                     {
                         Id = id,
