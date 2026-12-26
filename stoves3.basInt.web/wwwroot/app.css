@@ -1834,7 +1834,7 @@ html, body {
 
 .palette-grid-16 {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(106px, 1fr));
     gap: 4px;
     padding: 4px;
     background: #0d1117;
@@ -1851,7 +1851,15 @@ html, body {
     background: #141922;
     border: 1px solid var(--border-subtle);
     font-size: 10.5px;
+    line-height: 1.25;
+    min-height: 24px;
     cursor: crosshair;
+}
+
+.palette-swatch-card .palette-swatch-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .palette-swatch-card:hover,
@@ -2174,6 +2182,15 @@ html, body {
 .vars-table-wrap {
     overflow-x: auto;
     max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 5px;
+    background: var(--bg-inset);
+}
+
+.audio-events-table-wrap {
+    overflow-x: auto;
+    max-height: 1650px; /* fits ~50 rows before scrolling */
     overflow-y: auto;
     border: 1px solid var(--border-subtle);
     border-radius: 5px;

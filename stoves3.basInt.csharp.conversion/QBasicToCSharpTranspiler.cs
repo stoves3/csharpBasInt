@@ -36,7 +36,56 @@ namespace stoves3.basInt.csharp.conversion
         private readonly HashSet<string> _explicitStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _emittedConstFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _udtVarTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _arrayUdtTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _currentLocalUdtTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private BasProcedure _currentProc;
         private int _indent;
+
+        private bool IsKnownUdtVar(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return _currentLocalUdtTypes.ContainsKey(name)
+                || _udtVarTypes.ContainsKey(name)
+                || (_currentProc?.ParameterTypes != null
+                    && _currentProc.ParameterTypes.TryGetValue(name, out var pt)
+                    && !string.IsNullOrEmpty(pt)
+                    && _program.UserTypes.ContainsKey(pt));
+        }
+
+        private bool IsUdtFieldRef(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            int dot = name.IndexOf('.');
+            if (dot <= 0) return false;
+            return IsKnownUdtVar(name[..dot]);
+        }
+
+        private string FormatVarRef(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "_tmp";
+            int dot = name.IndexOf('.');
+            if (dot > 0)
+            {
+                string prefix = name[..dot];
+                string rest = name[(dot + 1)..];
+                if (IsKnownUdtVar(prefix))
+                    return $"{SanitizeVar(prefix)}.{SanitizeVar(rest)}";
+            }
+            return SanitizeVar(name);
+        }
+
+        private bool IsStringArrayField(string arrayName, string fieldName)
+        {
+            if (string.IsNullOrEmpty(arrayName) || string.IsNullOrEmpty(fieldName)) return false;
+            if (_arrayUdtTypes.TryGetValue(arrayName, out var udtName) &&
+                _program.UserTypes.TryGetValue(udtName, out var udt))
+            {
+                var f = udt.Fields.FirstOrDefault(x => x.Name.Equals(fieldName, StringComparison.OrdinalIgnoreCase));
+                if (f != null)
+                    return !string.IsNullOrEmpty(f.TypeName) && f.TypeName.StartsWith("STRING", StringComparison.OrdinalIgnoreCase);
+            }
+            return fieldName.EndsWith("$", StringComparison.Ordinal);
+        }
 
         private string ResolveParameterCsType(BasProcedure proc, string paramName)
         {
@@ -87,7 +136,7 @@ namespace stoves3.basInt.csharp.conversion
                     _indent++;
                     foreach (var f in udt.Fields)
                     {
-                        string ft = f.TypeName.Equals("STRING", StringComparison.OrdinalIgnoreCase) ? "string" : "double";
+                        string ft = (!string.IsNullOrEmpty(f.TypeName) && f.TypeName.StartsWith("STRING", StringComparison.OrdinalIgnoreCase)) ? "string" : "double";
                         string fdef = ft == "string" ? "\"\"" : "0";
                         EmitLine($"public {ft} {SanitizeVar(f.Name)} = {fdef};", udt.StartLine);
                     }
@@ -103,11 +152,11 @@ namespace stoves3.basInt.csharp.conversion
                 EmitEmbeddedDataTable();
             }
 
-            // Emit shared/module fields (skip names that collide with SUB/FUNCTION or base-class methods)
+            // Emit shared/module fields (skip names that collide with SUB/FUNCTION or UDT member paths)
             var emittedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var procMethodNames = new HashSet<string>(_program.Procedures.Keys.Select(SanitizeIdentifier), StringComparer.OrdinalIgnoreCase);
             var fieldCandidates = _sharedVarNames
-                .Where(n => !n.Contains('.'))
+                .Where(n => !IsUdtFieldRef(n))
                 .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (fieldCandidates.Count > 0 || _udtVarTypes.Count > 0)
@@ -154,6 +203,8 @@ namespace stoves3.basInt.csharp.conversion
                     ? "INIT_DATA(_dataTable, _dataLabelOffsets);"
                     : "INIT_DATA(_dataTable);", 0);
             }
+            _currentProc = null;
+            _currentLocalUdtTypes.Clear();
             EmitStatementList(_program.MainStatements, isMain: true, localVars: new HashSet<string>(StringComparer.OrdinalIgnoreCase), declaredLabels: CollectLabels(_program.MainStatements));
             EmitLine("_PROGRAM_END: ;", 0);
             _indent--;
@@ -163,6 +214,8 @@ namespace stoves3.basInt.csharp.conversion
             foreach (var proc in _program.Procedures.Values.OrderBy(p => p.StartLine))
             {
                 EmitLine("", 0);
+                _currentProc = proc;
+                _currentLocalUdtTypes.Clear();
                 var localVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var emittedLocalSan = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var procShared = CollectProcedureShared(proc.Body);
@@ -196,25 +249,27 @@ namespace stoves3.basInt.csharp.conversion
 
                 // Declare local variables used inside this SUB/FUNCTION (deduplicated after sanitization)
                 var procLocalStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var s in proc.Body)
-                {
-                    if (s is DimStmt ld && !ld.IsShared)
-                        foreach (var dec in ld.Declarations)
-                            if (dec.Dimensions.Count == 0 && !string.IsNullOrEmpty(dec.ExplicitType) && dec.ExplicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase))
-                                procLocalStringVars.Add(dec.Name);
-                }
+                CollectLocalDimTypes(proc.Body, procLocalStringVars, _currentLocalUdtTypes);
                 var usedLocals = CollectAssignedVars(proc.Body)
-                    .Where(v => !procShared.Contains(v) && !localVars.Contains(v) && !emittedFields.Contains(SanitizeVar(v)) && !_constNames.Contains(v))
+                    .Where(v => !procShared.Contains(v) && !localVars.Contains(v) && !emittedFields.Contains(SanitizeVar(v)) && !_constNames.Contains(v) && !IsUdtFieldRef(v) && !procMethodNames.Contains(SanitizeIdentifier(v)))
                     .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 foreach (var lv in usedLocals)
                 {
                     string san = SanitizeVar(lv);
                     if (!emittedLocalSan.Add(san)) continue;
-                    var t = QBasicValue.InferTypeFromName(lv);
-                    string csType = (procLocalStringVars.Contains(lv) || t == QBasicDataType.String) ? "string" : "double";
-                    string def = csType == "string" ? "\"\"" : "0";
-                    EmitLine($"{csType} {san} = {def};", proc.StartLine);
+                    if (_currentLocalUdtTypes.TryGetValue(lv, out var localUdtType))
+                    {
+                        string udtCs = SanitizeIdentifier(localUdtType);
+                        EmitLine($"{udtCs} {san} = new {udtCs}();", proc.StartLine);
+                    }
+                    else
+                    {
+                        var t = QBasicValue.InferTypeFromName(lv);
+                        string csType = (procLocalStringVars.Contains(lv) || t == QBasicDataType.String) ? "string" : "double";
+                        string def = csType == "string" ? "\"\"" : "0";
+                        EmitLine($"{csType} {san} = {def};", proc.StartLine);
+                    }
                     localVars.Add(lv);
                 }
 
@@ -227,6 +282,8 @@ namespace stoves3.basInt.csharp.conversion
                 _indent--;
                 EmitLine("}", proc.EndLine);
             }
+            _currentProc = null;
+            _currentLocalUdtTypes.Clear();
 
             _indent--;
             EmitLine("}", 0);
@@ -362,10 +419,7 @@ namespace stoves3.basInt.csharp.conversion
                     }
                     else
                     {
-                        string lhs = a.VariableName.Contains('.')
-                            ? string.Join(".", a.VariableName.Split('.', 2).Select(SanitizeVar))
-                            : SanitizeVar(a.VariableName);
-                        EmitLine($"{lhs} = {EmitExpr(a.Value)};", line);
+                        EmitLine($"{FormatVarRef(a.VariableName)} = {EmitExpr(a.Value)};", line);
                     }
                     break;
 
@@ -404,9 +458,33 @@ namespace stoves3.basInt.csharp.conversion
 
                 case MidAssignStmt midA:
                 {
-                    string tName = SanitizeVar(midA.Target.VariableName);
                     string lenArg = midA.LengthExpr != null ? EmitExpr(midA.LengthExpr) : "null";
-                    EmitLine($"{tName} = MID_ASSIGN({tName}, {EmitExpr(midA.StartExpr)}, {lenArg}, {EmitExpr(midA.ValueExpr)});", line);
+                    string startArg = EmitExpr(midA.StartExpr);
+                    string valArg = EmitExpr(midA.ValueExpr);
+                    var mt = midA.Target;
+                    if (mt.ArrayIndices != null && mt.ArrayIndices.Count > 0 && !string.IsNullOrEmpty(mt.MemberField))
+                    {
+                        string arrUpper = mt.VariableName.ToUpperInvariant();
+                        string fldUpper = mt.MemberField.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", mt.ArrayIndices.Select(EmitExpr));
+                        EmitLine($"SET_ARRAY_FIELD(\"{arrUpper}\", \"{fldUpper}\", MID_ASSIGN(GET_ARRAY_FIELD_STR(\"{arrUpper}\", \"{fldUpper}\", {idxArgs}), {startArg}, {lenArg}, {valArg}), {idxArgs});", line);
+                    }
+                    else if (mt.ArrayIndices != null && mt.ArrayIndices.Count > 0)
+                    {
+                        string arrUpper = mt.VariableName.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", mt.ArrayIndices.Select(EmitExpr));
+                        EmitLine($"SET_ARRAY(\"{arrUpper}\", MID_ASSIGN(GET_ARRAY_STR(\"{arrUpper}\", {idxArgs}), {startArg}, {lenArg}, {valArg}), {idxArgs});", line);
+                    }
+                    else if (!string.IsNullOrEmpty(mt.MemberField))
+                    {
+                        string tName = $"{FormatVarRef(mt.VariableName)}.{SanitizeVar(mt.MemberField)}";
+                        EmitLine($"{tName} = MID_ASSIGN({tName}, {startArg}, {lenArg}, {valArg});", line);
+                    }
+                    else
+                    {
+                        string tName = FormatVarRef(mt.VariableName);
+                        EmitLine($"{tName} = MID_ASSIGN({tName}, {startArg}, {lenArg}, {valArg});", line);
+                    }
                     break;
                 }
 
@@ -426,12 +504,87 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case GetFileStmt gf:
-                    EmitLine($"GET_FILE({EmitExpr(gf.FileHandle)}, {(gf.RecordPosition != null ? EmitExpr(gf.RecordPosition) : "null")}, ref {(gf.Target != null ? SanitizeVar(gf.Target.VariableName) : "_tmp")});", line);
+                {
+                    string hArg = EmitExpr(gf.FileHandle);
+                    string pArg = gf.RecordPosition != null ? EmitExpr(gf.RecordPosition) : "null";
+                    var gt = gf.Target;
+                    if (gt == null)
+                    {
+                        EmitLine($"GET_FILE({hArg}, {pArg}, (object)null);", line);
+                    }
+                    else if (gt.ArrayIndices != null && gt.ArrayIndices.Count > 0 && !string.IsNullOrEmpty(gt.MemberField))
+                    {
+                        string arrUpper = gt.VariableName.ToUpperInvariant();
+                        string fldUpper = gt.MemberField.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", gt.ArrayIndices.Select(EmitExpr));
+                        bool isStr = IsStringArrayField(gt.VariableName, gt.MemberField);
+                        string tmp = $"_gf_{line}";
+                        EmitLine($"{{ {(isStr ? "string" : "double")} {tmp} = {(isStr ? "GET_ARRAY_FIELD_STR" : "GET_ARRAY_FIELD")}(\"{arrUpper}\", \"{fldUpper}\", {idxArgs}); GET_FILE({hArg}, {pArg}, ref {tmp}); SET_ARRAY_FIELD(\"{arrUpper}\", \"{fldUpper}\", {tmp}, {idxArgs}); }}", line);
+                    }
+                    else if (gt.ArrayIndices != null && gt.ArrayIndices.Count > 0)
+                    {
+                        string arrUpper = gt.VariableName.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", gt.ArrayIndices.Select(EmitExpr));
+                        if (_arrayUdtTypes.ContainsKey(gt.VariableName))
+                        {
+                            EmitLine($"GET_FILE({hArg}, {pArg}, (object)GET_ARRAY_NUM(\"{arrUpper}\", {idxArgs}));", line);
+                        }
+                        else
+                        {
+                            bool isStr = _stringArrayNames.Contains(gt.VariableName) || gt.VariableName.EndsWith("$", StringComparison.Ordinal);
+                            string tmp = $"_gf_{line}";
+                            EmitLine($"{{ {(isStr ? "string" : "double")} {tmp} = {(isStr ? "GET_ARRAY_STR" : "GET_ARRAY_NUM")}(\"{arrUpper}\", {idxArgs}); GET_FILE({hArg}, {pArg}, ref {tmp}); SET_ARRAY(\"{arrUpper}\", {tmp}, {idxArgs}); }}", line);
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(gt.MemberField))
+                    {
+                        EmitLine($"GET_FILE({hArg}, {pArg}, ref {FormatVarRef(gt.VariableName)}.{SanitizeVar(gt.MemberField)});", line);
+                    }
+                    else if (IsKnownUdtVar(gt.VariableName) || _arrayNames.Contains(gt.VariableName))
+                    {
+                        EmitLine($"GET_FILE({hArg}, {pArg}, (object){FormatVarRef(gt.VariableName)});", line);
+                    }
+                    else
+                    {
+                        EmitLine($"GET_FILE({hArg}, {pArg}, ref {FormatVarRef(gt.VariableName)});", line);
+                    }
                     break;
+                }
 
                 case PutFileStmt pf:
-                    EmitLine($"PUT_FILE({EmitExpr(pf.FileHandle)}, {(pf.RecordPosition != null ? EmitExpr(pf.RecordPosition) : "null")}, {(pf.Target != null ? SanitizeVar(pf.Target.VariableName) : "0")});", line);
+                {
+                    string hArg = EmitExpr(pf.FileHandle);
+                    string pArg = pf.RecordPosition != null ? EmitExpr(pf.RecordPosition) : "null";
+                    var pt = pf.Target;
+                    if (pt == null)
+                    {
+                        EmitLine($"PUT_FILE({hArg}, {pArg}, 0);", line);
+                    }
+                    else if (pt.ArrayIndices != null && pt.ArrayIndices.Count > 0 && !string.IsNullOrEmpty(pt.MemberField))
+                    {
+                        string arrUpper = pt.VariableName.ToUpperInvariant();
+                        string fldUpper = pt.MemberField.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", pt.ArrayIndices.Select(EmitExpr));
+                        bool isStr = IsStringArrayField(pt.VariableName, pt.MemberField);
+                        EmitLine($"PUT_FILE({hArg}, {pArg}, {(isStr ? "GET_ARRAY_FIELD_STR" : "GET_ARRAY_FIELD")}(\"{arrUpper}\", \"{fldUpper}\", {idxArgs}));", line);
+                    }
+                    else if (pt.ArrayIndices != null && pt.ArrayIndices.Count > 0)
+                    {
+                        string arrUpper = pt.VariableName.ToUpperInvariant();
+                        string idxArgs = string.Join(", ", pt.ArrayIndices.Select(EmitExpr));
+                        bool isStr = _stringArrayNames.Contains(pt.VariableName) || pt.VariableName.EndsWith("$", StringComparison.Ordinal);
+                        EmitLine($"PUT_FILE({hArg}, {pArg}, {(isStr ? "GET_ARRAY_STR" : "GET_ARRAY_NUM")}(\"{arrUpper}\", {idxArgs}));", line);
+                    }
+                    else if (!string.IsNullOrEmpty(pt.MemberField))
+                    {
+                        EmitLine($"PUT_FILE({hArg}, {pArg}, {FormatVarRef(pt.VariableName)}.{SanitizeVar(pt.MemberField)});", line);
+                    }
+                    else
+                    {
+                        EmitLine($"PUT_FILE({hArg}, {pArg}, {FormatVarRef(pt.VariableName)});", line);
+                    }
                     break;
+                }
 
                 case PrintStmt p:
                     EmitPrint(p, line);
@@ -595,7 +748,12 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case ExitStmt ex:
-                    EmitLine(ex.TargetKind is "FOR" or "DO" ? "break;" : "return;", line);
+                    if (ex.TargetKind is "FOR" or "DO")
+                        EmitLine("break;", line);
+                    else if (_currentProc != null && _currentProc.IsFunction && (ex.TargetKind == "FUNCTION" || ex.TargetKind != "SUB"))
+                        EmitLine($"return {SanitizeVar(_currentProc.Name)};", line);
+                    else
+                        EmitLine("return;", line);
                     break;
 
                 case EndProgramStmt:
@@ -779,22 +937,35 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     string uv = v.Name.ToUpperInvariant();
                     if (uv.Contains('.'))
-                    {
-                        var dotParts = v.Name.Split('.', 2);
-                        return $"{SanitizeVar(dotParts[0])}.{SanitizeVar(dotParts[1])}";
-                    }
+                        return FormatVarRef(v.Name);
                     if (uv == "ERR") return "ERR()";
                     if (uv == "ERL") return "ERL()";
                     if (uv == "TRUE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "(-1)";
                     if (uv == "FALSE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "0";
                     if (QBasicLibrary.IsBuiltInFunction(uv) && uv is "TIMER" or "CSRLIN" or "INKEY$" or "DATE$" or "TIME$" or "FREEFILE" or "COMMAND$")
                         return $"{SanitizeBuiltIn(uv)}()";
+                    if (_program.Procedures.TryGetValue(v.Name, out var vp) ||
+                        (vp = _program.Procedures.Values.FirstOrDefault(p =>
+                            p.IsFunction &&
+                            p.Parameters.Count == 0 &&
+                            p.Name.TrimEnd('$', '%', '&', '#', '!').Equals(v.Name.TrimEnd('$', '%', '&', '#', '!'), StringComparison.OrdinalIgnoreCase))) != null)
+                    {
+                        if (vp.IsFunction &&
+                            vp.Parameters.Count == 0 &&
+                            (_currentProc == null || !_currentProc.Name.TrimEnd('$', '%', '&', '#', '!').Equals(v.Name.TrimEnd('$', '%', '&', '#', '!'), StringComparison.OrdinalIgnoreCase)))
+                        {
+                            return $"{SanitizeIdentifier(vp.Name)}()";
+                        }
+                    }
                     return SanitizeVar(v.Name);
                 }
                 case MemberAccessExpr ma:
                 {
                     if (ma.Target is CallOrArrayExpr arrCall)
-                        return $"GET_ARRAY_FIELD(\"{arrCall.Name.ToUpperInvariant()}\", \"{ma.FieldName.ToUpperInvariant()}\", {string.Join(", ", arrCall.Arguments.Select(EmitExpr))})";
+                    {
+                        string getter = IsStringArrayField(arrCall.Name, ma.FieldName) ? "GET_ARRAY_FIELD_STR" : "GET_ARRAY_FIELD";
+                        return $"{getter}(\"{arrCall.Name.ToUpperInvariant()}\", \"{ma.FieldName.ToUpperInvariant()}\", {string.Join(", ", arrCall.Arguments.Select(EmitExpr))})";
+                    }
                     return $"{EmitExpr(ma.Target)}.{SanitizeVar(ma.FieldName)}";
                 }
                 case ByValExpr bv:
@@ -980,7 +1151,11 @@ namespace stoves3.basInt.csharp.conversion
                             if (d.Dimensions.Count > 0)
                             {
                                 _arrayNames.Add(d.Name);
-                                if (string.Equals(d.ExplicitType, "STRING", StringComparison.OrdinalIgnoreCase) ||
+                                if (!string.IsNullOrEmpty(d.ExplicitType) && _program.UserTypes.ContainsKey(d.ExplicitType))
+                                {
+                                    _arrayUdtTypes[d.Name] = d.ExplicitType;
+                                }
+                                if ((!string.IsNullOrEmpty(d.ExplicitType) && d.ExplicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase)) ||
                                     d.Name.EndsWith("$", StringComparison.Ordinal))
                                 {
                                     _stringArrayNames.Add(d.Name);
@@ -1003,6 +1178,31 @@ namespace stoves3.basInt.csharp.conversion
                     case DoLoopStmt dl: CollectDeclarationsRecursive(dl.Body, isMain); break;
                     case IfStmt i: foreach (var b in i.Branches) CollectDeclarationsRecursive(b.Statements, isMain); break;
                     case SelectCaseStmt sc: foreach (var cl in sc.Cases) CollectDeclarationsRecursive(cl.Statements, isMain); break;
+                }
+            }
+        }
+
+        private void CollectLocalDimTypes(IEnumerable<BasStatement> stmts, HashSet<string> localStringVars, Dictionary<string, string> localUdtTypes)
+        {
+            foreach (var s in stmts)
+            {
+                switch (s)
+                {
+                    case DimStmt ld when !ld.IsShared:
+                        foreach (var dec in ld.Declarations)
+                        {
+                            if (dec.Dimensions.Count > 0 || string.IsNullOrEmpty(dec.ExplicitType)) continue;
+                            if (dec.ExplicitType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase))
+                                localStringVars.Add(dec.Name);
+                            else if (_program.UserTypes.ContainsKey(dec.ExplicitType))
+                                localUdtTypes[dec.Name] = dec.ExplicitType;
+                        }
+                        break;
+                    case ForStmt f: CollectLocalDimTypes(f.Body, localStringVars, localUdtTypes); break;
+                    case WhileStmt w: CollectLocalDimTypes(w.Body, localStringVars, localUdtTypes); break;
+                    case DoLoopStmt dl: CollectLocalDimTypes(dl.Body, localStringVars, localUdtTypes); break;
+                    case IfStmt i: foreach (var b in i.Branches) CollectLocalDimTypes(b.Statements, localStringVars, localUdtTypes); break;
+                    case SelectCaseStmt sc: foreach (var cl in sc.Cases) CollectLocalDimTypes(cl.Statements, localStringVars, localUdtTypes); break;
                 }
             }
         }

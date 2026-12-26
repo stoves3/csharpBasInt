@@ -2191,6 +2191,124 @@ DEF SEG
             Assert.Contains("SPRITES.BIN", slice.DetailSummary);
         }
 
+        [Fact]
+        public async Task SpriteSlicing_SortsBySourceImage_ThenTopToBottom_ThenLeftToRight()
+        {
+            var host = new ScriptedTestHost();
+            byte[] sheetA = new byte[64000];
+            byte[] sheetB = new byte[64000];
+            void PaintTile(byte[] buf, int x, int y, byte c)
+            {
+                for (int r = 0; r < 16; r++)
+                    for (int col = 0; col < 16; col++)
+                        buf[(y + r) * 320 + (x + col)] = c;
+            }
+            PaintTile(sheetA, 48, 32, 3);
+            PaintTile(sheetA, 16, 16, 4);
+            PaintTile(sheetA, 48, 16, 5);
+            PaintTile(sheetB, 0, 0, 6);
+            host.FileSystem.WriteFile("C:\\QBASIC\\A_SHEET.BIN", sheetA, "Image");
+            host.FileSystem.WriteFile("C:\\QBASIC\\B_SHEET.BIN", sheetB, "Image");
+
+            string bas = """
+            SCREEN 13
+            DIM InRegs AS RegTypeX, OutRegs AS RegTypeX
+            DIM Shape(256) AS INTEGER
+            DIM Stub AS STRING
+            Stub = CHR$(&HCA) + CHR$(&H0C) + CHR$(&H00)
+            InRegs.ax = &H4300: InRegs.bx = 8
+            CALL INTERRUPTX(&H67, InRegs, OutRegs)
+            hdl% = OutRegs.dx
+            FOR p% = 0 TO 3
+              InRegs.ax = &H4400 + p%: InRegs.bx = p%: InRegs.dx = hdl%
+              CALL INTERRUPTX(&H67, InRegs, OutRegs)
+            NEXT p%
+            DEF SEG = &HD000
+            BLOAD "B_SHEET.BIN", 0
+            DEF SEG = VARSEG(Stub)
+            CALL ABSOLUTE(BYVAL 0, BYVAL 0, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            FOR p% = 0 TO 3
+              InRegs.ax = &H4400 + p%: InRegs.bx = p% + 4: InRegs.dx = hdl%
+              CALL INTERRUPTX(&H67, InRegs, OutRegs)
+            NEXT p%
+            DEF SEG = &HD000
+            BLOAD "A_SHEET.BIN", 0
+            DEF SEG = VARSEG(Stub)
+            CALL ABSOLUTE(BYVAL 48, BYVAL 32, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            CALL ABSOLUTE(BYVAL 48, BYVAL 16, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            CALL ABSOLUTE(BYVAL 16, BYVAL 16, BYVAL &HD000, BYVAL 0, BYVAL VARSEG(Shape(0)), BYVAL VARPTR(Shape(0)), SADD(Stub))
+            DEF SEG
+            END
+            """;
+            var prog = QBasicParser.Parse(bas, "SLICESORT.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            var slices = interp.CaptureTrackedImages().Where(i => i.Method == "SLICE").ToList();
+            Assert.Equal(4, slices.Count);
+            Assert.Equal("A_SHEET.BIN", slices[0].SourceImageRef);
+            Assert.Equal("16×16 @ (16, 16)", slices[0].SourceRegion);
+            Assert.Equal("A_SHEET.BIN", slices[1].SourceImageRef);
+            Assert.Equal("16×16 @ (48, 16)", slices[1].SourceRegion);
+            Assert.Equal("A_SHEET.BIN", slices[2].SourceImageRef);
+            Assert.Equal("16×16 @ (48, 32)", slices[2].SourceRegion);
+            Assert.Equal("B_SHEET.BIN", slices[3].SourceImageRef);
+            Assert.Equal("16×16 @ (0, 0)", slices[3].SourceRegion);
+        }
+
+        [Fact]
+        public void Transpiler_EmitsValidCSharpForUdtDottedVarsMidAssignGetFileExitFunc()
+        {
+            string bas = """
+            TYPE PlayerType
+              Bonus AS STRING * 5
+              Score AS INTEGER
+            END TYPE
+            TYPE BmpInfo
+              Pal AS STRING * 16
+            END TYPE
+            DECLARE FUNCTION InitGame% ()
+            COMMON SHARED MIDI.ERROR AS INTEGER
+            DIM SHARED Player(1 TO 2) AS PlayerType
+            DIM SHARED Credit(1 TO 2) AS STRING
+            RESULT = InitGame
+            END
+            FUNCTION InitGame% ()
+              DIM Bmp AS BmpInfo
+              MIDI.ERROR = 1
+              MID$(Bmp.Pal, 1, 1) = "A"
+              MID$(Player(1).Bonus, 1, 1) = "B"
+              MID$(Credit(1), 1, 1) = "C"
+              OPEN "TEST.DAT" FOR BINARY AS #1
+              GET #1, , MIDI.ERROR
+              GET #1, , Player(1).Bonus
+              GET #1, , Credit(1)
+              GET #1, , Bmp
+              CLOSE #1
+              IF Player(1).Bonus = "BONUS" THEN
+                InitGame% = 1
+                EXIT FUNCTION
+              END IF
+              InitGame% = 0
+            END FUNCTION
+            """;
+            var prog = QBasicParser.Parse(bas, "EXPORTSMOKE.BAS");
+            var tr = QBasicToCSharpTranspiler.Transpile(prog);
+            string cs = tr.CSharpCode;
+
+            Assert.Contains("private double MIDI_ERROR = 0;", cs);
+            Assert.DoesNotContain("MIDI.ERROR =", cs);
+            Assert.DoesNotContain("ref MIDI.ERROR", cs);
+            Assert.Contains("BMPINFO BMP = new BMPINFO();", cs);
+            Assert.Contains("BMP.PAL = MID_ASSIGN(BMP.PAL,", cs);
+            Assert.Contains("GET_ARRAY_FIELD_STR(\"PLAYER\", \"BONUS\",", cs);
+            Assert.Contains("SET_ARRAY_FIELD(\"PLAYER\", \"BONUS\", MID_ASSIGN(", cs);
+            Assert.Contains("SET_ARRAY(\"CREDIT\", MID_ASSIGN(GET_ARRAY_STR(\"CREDIT\", 1)", cs);
+            Assert.Contains("GET_FILE(1, null, (object)BMP);", cs);
+            Assert.Contains("return INITGAME_int;", cs);
+            Assert.Contains("RESULT = INITGAME();", cs);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

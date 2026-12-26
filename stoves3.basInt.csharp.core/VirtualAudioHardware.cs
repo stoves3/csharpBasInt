@@ -104,7 +104,7 @@ namespace stoves3.basInt.csharp.core
         private void RecordAudioEventLocked(AudioEventEntry entry)
         {
             RecentAudioEvents.Add(entry);
-            while (RecentAudioEvents.Count > 25) RecentAudioEvents.RemoveAt(0);
+            while (RecentAudioEvents.Count > 100) RecentAudioEvents.RemoveAt(0);
         }
 
         public static bool IsDspPort(int port) => port >= 0x210 && port <= 0x28F && ((port & 0xF) is 0x4 or 0x5 or 0x6 or 0xA or 0xC or 0xE);

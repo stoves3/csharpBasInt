@@ -1,3 +1,4 @@
+@inject Microsoft.JSInterop.IJSRuntime JS
 <section class="internals-panel" aria-label="Behind the Scenes PC Internals">
     <div class="internals-header">
         <div class="internals-tabs" role="tablist">
@@ -271,6 +272,38 @@
                     }
                 </div>
 
+                <div class="int-section">
+                    <h3 class="int-heading">Text Area, Character Grid &amp; Registers</h3>
+                    <div class="kv-grid">
+                        <div class="kv-item"><span>Text Overlay Grid</span><strong class="mono">@(Telemetry.TextColumns)×@(Telemetry.TextRows) chars (@Telemetry.CharCellSize cell)</strong></div>
+                        <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
+                        <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol · @(Telemetry.CursorVisible ? "Visible" : "Hidden")</strong></div>
+                        <div class="kv-item">
+                            <span>Active COLOR Attribute</span>
+                            <strong class="mono">
+                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.ForegroundColor, false)"></span>
+                                FG @Telemetry.ForegroundColor /
+                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.BackgroundColor, true)"></span>
+                                BG @Telemetry.BackgroundColor
+                                @(Telemetry.BlinkEnabled ? " (BLINK +16)" : "")
+                            </strong>
+                        </div>
+                        <div class="kv-item"><span>Populated Text Cells</span><strong class="mono">@Telemetry.NonBlankCells / @(Telemetry.TextColumns * Telemetry.TextRows)</strong></div>
+                        @if (Telemetry.IsGraphicsMode)
+                        {
+                            <div class="kv-item"><span>Graphics Primitives Drawn</span><strong class="mono">@Telemetry.GraphicsPrimitivesCount shapes (LINE/CIRCLE/PSET)</strong></div>
+                        }
+                        else
+                        {
+                            <div class="kv-item"><span>Blinking Cells (COLOR 16–31)</span><strong class="mono">@Telemetry.BlinkingCells cells</strong></div>
+                        }
+                        <div class="kv-item kv-span-2">
+                            <span>Required Hardware</span>
+                            <strong class="mono">@Telemetry.RequiredAdapter · Segment @Telemetry.VideoSegmentAddress</strong>
+                        </div>
+                    </div>
+                </div>
+
                 @{
                     int palCount = Telemetry.IsGraphicsMode && Telemetry.PaletteColors >= 256
                         ? 256
@@ -287,44 +320,23 @@
                         <h3 class="int-heading" style="margin:0;">Active Color Palette (DAC · @palCount colors)</h3>
                         <span class="palette-meta-line mono">SCR @Telemetry.ScreenMode · rev @Session.Screen.PaletteVersion</span>
                     </div>
-                    @if (palCount > 16)
-                    {
-                        <div class="palette-grid-256" id="vram-palette-grid" @onmouseleave="() => _hoveredPalIdx = -1">
-                            @for (int i = 0; i < palCount; i++)
-                            {
-                                int idx = i;
-                                int r = palBytes[i * 3];
-                                int g = palBytes[i * 3 + 1];
-                                int b = palBytes[i * 3 + 2];
-                                string hex = $"#{r:X2}{g:X2}{b:X2}";
-                                string tip = $"Index {i} ({i:X2}h) · {hex} · RGB({r},{g},{b}) · DAC({r / 4},{g / 4},{b / 4})";
-                                <div class="palette-swatch-256 @(_hoveredPalIdx == idx ? "is-selected" : "")"
-                                     style="background:@hex;"
-                                     title="@tip"
-                                     @onmouseenter="() => _hoveredPalIdx = idx"></div>
-                            }
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="palette-grid-16" id="vram-palette-grid" @onmouseleave="() => _hoveredPalIdx = -1">
-                            @for (int i = 0; i < palCount; i++)
-                            {
-                                int idx = i;
-                                int r = palBytes[i * 3];
-                                int g = palBytes[i * 3 + 1];
-                                int b = palBytes[i * 3 + 2];
-                                string hex = $"#{r:X2}{g:X2}{b:X2}";
-                                string tip = $"Index {i} ({i:X2}h) · {hex} · RGB({r},{g},{b}) · DAC({r / 4},{g / 4},{b / 4})";
-                                <div class="palette-swatch-card @(_hoveredPalIdx == idx ? "is-selected" : "")"
-                                     title="@tip"
-                                     @onmouseenter="() => _hoveredPalIdx = idx">
-                                    <span class="palette-swatch-chip" style="background:@hex;"></span>
-                                    <span class="mono">@i <span class="muted">@hex</span></span>
-                                </div>
-                            }
-                        </div>
-                    }
+                    <div class="palette-grid-16" id="vram-palette-grid" @onmouseleave="() => _hoveredPalIdx = -1">
+                        @for (int i = 0; i < palCount; i++)
+                        {
+                            int idx = i;
+                            int r = palBytes[i * 3];
+                            int g = palBytes[i * 3 + 1];
+                            int b = palBytes[i * 3 + 2];
+                            string hex = $"#{r:X2}{g:X2}{b:X2}";
+                            string tip = $"Index {i} ({i:X2}h) · {hex} · RGB({r},{g},{b}) · DAC({r / 4},{g / 4},{b / 4})";
+                            <div class="palette-swatch-card @(_hoveredPalIdx == idx ? "is-selected" : "")"
+                                 title="@tip"
+                                 @onmouseenter="() => _hoveredPalIdx = idx">
+                                <span class="palette-swatch-chip" style="background:@hex;"></span>
+                                <span class="palette-swatch-label mono">@i <span class="muted">@hex</span></span>
+                            </div>
+                        }
+                    </div>
                     <div class="palette-readout mono" id="vram-palette-readout">
                         <span class="palette-readout-swatch" style="background:@aHex;"></span>
                         <span><strong>Idx @activePalIdx</strong> (0x@(activePalIdx.ToString("X2")))</span>
@@ -410,7 +422,9 @@
                             : (popImage.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || popImage.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                             : "m-put";
                         bool popPinned = _pinnedImage != null;
-                        <div class="vram-img-popover is-visible @(popPinned ? "is-pinned" : "")" role="tooltip"
+                        <div @ref="_popoverRef"
+                             class="vram-img-popover is-visible @(popPinned ? "is-pinned" : "")"
+                             role="tooltip"
                              style="left: @(_hoverX)px; top: @(_hoverY)px;">
                             @if (!string.IsNullOrEmpty(popImage.ThumbnailDataUrl))
                             {
@@ -451,38 +465,6 @@
                             </div>
                         </div>
                     }
-                </div>
-
-                <div class="int-section">
-                    <h3 class="int-heading">Text Area, Character Grid &amp; Registers</h3>
-                    <div class="kv-grid">
-                        <div class="kv-item"><span>Text Overlay Grid</span><strong class="mono">@(Telemetry.TextColumns)×@(Telemetry.TextRows) chars (@Telemetry.CharCellSize cell)</strong></div>
-                        <div class="kv-item"><span>Text Viewport (VIEW PRINT)</span><strong class="mono">Rows @Telemetry.ViewPrintTop .. @Telemetry.ViewPrintBottom</strong></div>
-                        <div class="kv-item"><span>Cursor Position (LOCATE)</span><strong class="mono">Row @Telemetry.CursorRow, Col @Telemetry.CursorCol · @(Telemetry.CursorVisible ? "Visible" : "Hidden")</strong></div>
-                        <div class="kv-item">
-                            <span>Active COLOR Attribute</span>
-                            <strong class="mono">
-                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.ForegroundColor, false)"></span>
-                                FG @Telemetry.ForegroundColor /
-                                <span class="color-swatch" style="background:@Session.Config.ResolveColorHex(Telemetry.BackgroundColor, true)"></span>
-                                BG @Telemetry.BackgroundColor
-                                @(Telemetry.BlinkEnabled ? " (BLINK +16)" : "")
-                            </strong>
-                        </div>
-                        <div class="kv-item"><span>Populated Text Cells</span><strong class="mono">@Telemetry.NonBlankCells / @(Telemetry.TextColumns * Telemetry.TextRows)</strong></div>
-                        @if (Telemetry.IsGraphicsMode)
-                        {
-                            <div class="kv-item"><span>Graphics Primitives Drawn</span><strong class="mono">@Telemetry.GraphicsPrimitivesCount shapes (LINE/CIRCLE/PSET)</strong></div>
-                        }
-                        else
-                        {
-                            <div class="kv-item"><span>Blinking Cells (COLOR 16–31)</span><strong class="mono">@Telemetry.BlinkingCells cells</strong></div>
-                        }
-                        <div class="kv-item kv-span-2">
-                            <span>Required Hardware</span>
-                            <strong class="mono">@Telemetry.RequiredAdapter · Segment @Telemetry.VideoSegmentAddress</strong>
-                        </div>
-                    </div>
                 </div>
             </div>
         }
@@ -649,7 +631,7 @@
                         List<VirtualAudioHardware.AudioEventEntry> audioEvents;
                         lock (audio.RecentAudioEvents)
                         {
-                            audioEvents = audio.RecentAudioEvents.AsEnumerable().Reverse().Take(20).ToList();
+                            audioEvents = audio.RecentAudioEvents.AsEnumerable().Reverse().Take(100).ToList();
                         }
                     }
                     <h3 class="int-heading">MIDI / SFX Audio (SBMIDI &amp; Sound Blaster 16)</h3>
@@ -694,7 +676,7 @@
                     }
                     else
                     {
-                        <div class="vars-table-wrap" style="margin-top:8px;">
+                        <div class="audio-events-table-wrap" style="margin-top:8px;">
                             <table class="data-table compact" id="midi-sfx-table">
                                 <thead>
                                     <tr>
@@ -765,8 +747,12 @@
     private string _activeTab = "memory";
     private TrackedImageInfo _hoveredImage;
     private TrackedImageInfo _pinnedImage;
+    private ElementReference _popoverRef;
     private int _hoverX;
     private int _hoverY;
+    private double _cursorClientX;
+    private double _cursorClientY;
+    private bool _needsPopoverPosition;
     private int _hoveredPalIdx = -1;
     private byte[] _cachedPalBytes;
     private long _cachedPalVersion = -1;
@@ -778,6 +764,19 @@
     private string _newDriveLabel = "DATA_VOL";
     private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;
     private string _newDirInput = "\\QBASIC";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_needsPopoverPosition && (_pinnedImage != null || _hoveredImage != null))
+        {
+            _needsPopoverPosition = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.positionImagePopover", _popoverRef, _cursorClientX, _cursorClientY);
+            }
+            catch { }
+        }
+    }
 
     private byte[] GetCachedPaletteRgb(int screenMode)
     {
@@ -795,8 +794,11 @@
 
     private void UpdatePopoverPosition(MouseEventArgs e)
     {
-        _hoverX = (int)Math.Max(12, Math.Min(e.ClientX + 18, 860));
-        _hoverY = (int)Math.Max(12, Math.Min(e.ClientY - 24, 460));
+        _cursorClientX = e.ClientX;
+        _cursorClientY = e.ClientY;
+        _hoverX = (int)Math.Max(10, e.ClientX + 14);
+        _hoverY = (int)Math.Max(10, e.ClientY - 24);
+        _needsPopoverPosition = true;
     }
 
     private void ShowImageHover(TrackedImageInfo img, MouseEventArgs e)

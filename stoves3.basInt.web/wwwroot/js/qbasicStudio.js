@@ -462,5 +462,52 @@ window.qbasicStudio = {
         el.addEventListener('pointerup', endPointer);
         el.addEventListener('pointercancel', endPointer);
         el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    },
+
+    positionImagePopover: function (popoverEl, clientX, clientY) {
+        if (!popoverEl) return;
+        const margin = 10;
+        const gap = 14;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+
+        const panel = popoverEl.closest('.internals-panel');
+        let minX = margin;
+        let maxX = vw - margin;
+        let minY = margin;
+        let maxY = vh - margin;
+
+        if (panel) {
+            const pRect = panel.getBoundingClientRect();
+            // Keep popover within the Internals panel horizontal bounds (so right-side Internals never spills over CRT)
+            if (pRect.width >= 280) {
+                minX = Math.max(margin, pRect.left + margin);
+                maxX = Math.min(vw - margin, pRect.right - margin);
+            }
+            if (pRect.height >= 160) {
+                minY = Math.max(margin, pRect.top + margin);
+                maxY = Math.min(vh - margin, pRect.bottom - margin);
+            }
+        }
+
+        const rect = popoverEl.getBoundingClientRect();
+        const pw = Math.max(rect.width || 280, 220);
+        const ph = Math.max(rect.height || 240, 140);
+
+        // Prefer to the right of cursor; flip left of cursor if it would overflow right bound
+        let left = clientX + gap;
+        if (left + pw > maxX) {
+            left = clientX - pw - gap;
+        }
+        left = Math.max(minX, Math.min(left, maxX - pw));
+
+        let top = clientY - 24;
+        if (top + ph > maxY) {
+            top = maxY - ph;
+        }
+        top = Math.max(minY, top);
+
+        popoverEl.style.left = Math.round(left) + 'px';
+        popoverEl.style.top = Math.round(top) + 'px';
     }
 };

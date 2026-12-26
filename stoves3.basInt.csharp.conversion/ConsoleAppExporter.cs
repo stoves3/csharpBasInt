@@ -646,6 +646,17 @@ namespace GeneratedQBasicApp
             return 0;
         }
 
+        protected string GET_ARRAY_FIELD_STR(string name, string field, params double[] idx)
+        {
+            if (_arrays.TryGetValue(name, out var map))
+            {
+                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+                if (map.TryGetValue(k, out var val))
+                    return val?.ToString() ?? string.Empty;
+            }
+            return string.Empty;
+        }
+
         protected void OPEN(string fileName, string mode, int handle)
         {
             FileMode fm = mode.ToUpperInvariant() switch

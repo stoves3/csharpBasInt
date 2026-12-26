@@ -421,6 +421,8 @@ namespace stoves3.basInt.csharp.conversion
             public string ArrayRefName { get; set; }
             public string SourceImageRef { get; set; }
             public string SourceRegion { get; set; }
+            public int SliceX { get; set; }
+            public int SliceY { get; set; }
             public long LastEncodeTickMs { get; set; }
             public long CachedVersion { get; set; } = -1;
             public long CachedPaletteVersion { get; set; } = -1;
@@ -4285,6 +4287,8 @@ namespace stoves3.basInt.csharp.conversion
                 entry.FourPlaneAtCapture = false;
                 entry.SourceImageRef = srcLabel;
                 entry.SourceRegion = region;
+                entry.SliceX = xPos;
+                entry.SliceY = yPos;
                 entry.HitCount++;
                 entry.Version++;
             }
@@ -4414,9 +4418,11 @@ namespace stoves3.basInt.csharp.conversion
             {
                 foreach (var entry in _trackedImages.Values
                     .OrderBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
-                    .ThenBy(e => e.Method)
-                    .ThenBy(e => e.Segment)
-                    .ThenBy(e => e.EmsHandle)
+                    .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase)
+                        ? (e.SourceImageRef ?? string.Empty).ToUpperInvariant()
+                        : e.Method)
+                    .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? e.SliceY : e.Segment)
+                    .ThenBy(e => string.Equals(e.Method, "SLICE", StringComparison.OrdinalIgnoreCase) ? e.SliceX : e.EmsHandle)
                     .ThenBy(e => e.EmsStartPage)
                     .ThenBy(e => e.Offset))
                 {
