@@ -2622,6 +2622,45 @@ DEF SEG
             Assert.Equal((252, 128, 64), host.Screen.GetPaletteColor(1));
         }
 
+        [Fact]
+        public async Task Screen9_CircleAspectArcsPaint_AndCls2ViewportClear()
+        {
+            const string bas = """
+            SCREEN 9
+            pi# = 4 * ATN(1#)
+            ' Draw pixel above VIEW PRINT 9 TO 24 (row 2)
+            PSET (10, 20), 15
+            ' Draw a yellow sun with aspect ratio + PAINT containment + bottom smile arc
+            CIRCLE (320, 25), 12, 3
+            PAINT (320, 25), 3
+            CIRCLE (320, 25), 8, 0, (210 * pi# / 180), (330 * pi# / 180)
+            ' Draw a wrap-around right-side arc (7*pi/4 -> pi/4) at (100, 180)
+            CIRCLE (100, 180), 9, 1, 7 * pi# / 4, pi# / 4
+            """;
+            var host = new ScriptedTestHost();
+            var program = QBasicParser.Parse(bas, "CIRCTEST.BAS");
+            await new QBasicInterpreter(program, host).RunAsync(CancellationToken.None);
+
+            // Aspect ratio: SCREEN 9 (640x350) -> ry ≈ 12 * 35/48 = 8.75 -> top of sun is at y=16, NOT y=13
+            Assert.Equal(3, host.Screen.GetPixelColor(320, 16));
+            Assert.Equal(0, host.Screen.GetPixelColor(320, 13));
+            // PAINT stayed inside the sun (sky at 300,25 stays 0)
+            Assert.Equal(0, host.Screen.GetPixelColor(300, 25));
+            Assert.Equal(3, host.Screen.GetPixelColor(320, 25));
+            // Smile arc (210..330 deg) drew ONLY below center (y > 25), NOT above (y < 25)
+            Assert.Equal(0, host.Screen.GetPixelColor(320, 31));
+            Assert.Equal(3, host.Screen.GetPixelColor(320, 19));
+            // Wrap-around right arc (7*pi/4..pi/4) drew right side (x=109,y=180), NOT left side (x=91,y=180)
+            Assert.Equal(1, host.Screen.GetPixelColor(109, 180));
+            Assert.Equal(0, host.Screen.GetPixelColor(91, 180));
+
+            // CLS 2 with VIEW PRINT 9 TO 24 clears pixels in rows 9..24 (y=112..335) and keeps row 2 (y=20)
+            host.Screen.SetViewPrint(9, 24);
+            host.Screen.Cls(2);
+            Assert.Equal(15, host.Screen.GetPixelColor(10, 20));
+            Assert.Equal(0, host.Screen.GetPixelColor(109, 180));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

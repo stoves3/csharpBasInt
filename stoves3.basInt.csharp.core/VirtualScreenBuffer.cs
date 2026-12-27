@@ -659,7 +659,24 @@ namespace stoves3.basInt.csharp.core
             bool notify;
             lock (_lock)
             {
-                if (mode == 0 || mode == 2)
+                if (mode == 2)
+                {
+                    ClearPageCellsRangeInternal(ActivePage, ViewPrintTop - 1, ViewPrintBottom - 1);
+                    if (IsGraphicsMode && ActivePixels.Length > 0 && Rows > 0)
+                    {
+                        int yStart = Math.Clamp((ViewPrintTop - 1) * PixelHeight / Rows, 0, PixelHeight);
+                        int yEnd = Math.Clamp(ViewPrintBottom * PixelHeight / Rows, 0, PixelHeight);
+                        if (yEnd > yStart)
+                        {
+                            Array.Clear(ActivePixels, yStart * PixelWidth, (yEnd - yStart) * PixelWidth);
+                            if (ActivePage == VisualPage) PixelVersion++;
+                        }
+                    }
+                    CursorRow = ViewPrintTop;
+                    CursorCol = 1;
+                    _pendingWrap = false;
+                }
+                else if (mode == 0)
                 {
                     ClearPageCellsInternal(ActivePage);
                     CursorRow = ViewPrintTop;
@@ -683,10 +700,15 @@ namespace stoves3.basInt.csharp.core
             if (notify) Changed?.Invoke();
         }
 
-        private void ClearPageCellsInternal(int page)
+        private void ClearPageCellsInternal(int page) =>
+            ClearPageCellsRangeInternal(page, 0, Rows - 1);
+
+        private void ClearPageCellsRangeInternal(int page, int topRowIdx, int bottomRowIdx)
         {
             var cells = _pageCells[page];
-            for (int r = 0; r < Rows; r++)
+            int r0 = Math.Clamp(topRowIdx, 0, Math.Max(0, Rows - 1));
+            int r1 = Math.Clamp(bottomRowIdx, r0, Math.Max(0, Rows - 1));
+            for (int r = r0; r <= r1; r++)
             {
                 for (int c = 0; c < Columns; c++)
                 {
@@ -894,42 +916,118 @@ namespace stoves3.basInt.csharp.core
             if (notify) Changed?.Invoke();
         }
 
-        public void DrawCircle(int cx, int cy, int radius, int colorIndex)
+        /// <summary>
+        /// Authentic QBasic default pixel aspect ratio for CIRCLE (4 * H / (3 * W)):
+        /// SCREEN 9/10 (640x350) = 35/48 (~0.729), SCREEN 1/7/13 (320x200) = 5/6, SCREEN 2/8 (640x200) = 5/12, SCREEN 11/12 = 1.0.
+        /// </summary>
+        private double GetDefaultCircleAspect()
+        {
+            if (PixelWidth <= 0 || PixelHeight <= 0) return 1.0;
+            return (4.0 * PixelHeight) / (3.0 * PixelWidth);
+        }
+
+        private void DrawLineUnsafe(int x1, int y1, int x2, int y2, byte col)
+        {
+            int dx = Math.Abs(x2 - x1);
+            int sx = x1 < x2 ? 1 : -1;
+            int dy = -Math.Abs(y2 - y1);
+            int sy = y1 < y2 ? 1 : -1;
+            int err = dx + dy;
+            int cx = x1, cy = y1;
+            while (true)
+            {
+                SetPixelUnsafe(cx, cy, col);
+                if (cx == x2 && cy == y2) break;
+                int e2 = 2 * err;
+                if (e2 >= dy) { err += dy; cx += sx; }
+                if (e2 <= dx) { err += dx; cy += sy; }
+            }
+        }
+
+        public void DrawCircle(int cx, int cy, int radius, int colorIndex) =>
+            DrawCircle(cx, cy, (double)radius, colorIndex, null, null, null);
+
+        public void DrawCircle(int cx, int cy, double radius, int colorIndex, double? startAngle = null, double? endAngle = null, double? aspect = null)
         {
             byte col = (byte)(colorIndex & 0xFF);
             bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
-                if (radius <= 0)
+                if (radius <= 0.0)
                 {
                     SetPixelUnsafe(cx, cy, col);
                 }
                 else
                 {
-                    int x = radius;
-                    int y = 0;
-                    int err = 1 - x;
-                    while (x >= y)
+                    double a = aspect.HasValue ? Math.Abs(aspect.Value) : GetDefaultCircleAspect();
+                    if (a <= 1e-6) a = GetDefaultCircleAspect();
+
+                    // QBasic CIRCLE scaling: aspect <= 1 scales Y by aspect; aspect > 1 scales X by 1/aspect
+                    double rx = a <= 1.0 ? radius : radius / a;
+                    double ry = a <= 1.0 ? radius * a : radius;
+
+                    bool isArc = startAngle.HasValue || endAngle.HasValue;
+                    if (!isArc)
                     {
-                        SetPixelUnsafe(cx + x, cy + y, col);
-                        SetPixelUnsafe(cx + y, cy + x, col);
-                        SetPixelUnsafe(cx - y, cy + x, col);
-                        SetPixelUnsafe(cx - x, cy + y, col);
-                        SetPixelUnsafe(cx - x, cy - y, col);
-                        SetPixelUnsafe(cx - y, cy - x, col);
-                        SetPixelUnsafe(cx + y, cy - x, col);
-                        SetPixelUnsafe(cx + x, cy - y, col);
-                        y++;
-                        if (err < 0)
+                        // Connected gap-free ellipse rasterization (safe for subsequent PAINT flood fills)
+                        int iRx = (int)Math.Round(rx);
+                        int iRy = (int)Math.Round(ry);
+                        if (iRx <= 0 && iRy <= 0)
                         {
-                            err += 2 * y + 1;
+                            SetPixelUnsafe(cx, cy, col);
                         }
                         else
                         {
-                            x--;
-                            err += 2 * (y - x) + 1;
+                            int steps = Math.Max(24, (int)Math.Ceiling(2.0 * Math.PI * Math.Max(rx, ry) * 2.0));
+                            int prevX = cx + (int)Math.Round(rx);
+                            int prevY = cy;
+                            for (int i = 1; i <= steps; i++)
+                            {
+                                double theta = (2.0 * Math.PI * i) / steps;
+                                int px = cx + (int)Math.Round(rx * Math.Cos(theta));
+                                int py = cy - (int)Math.Round(ry * Math.Sin(theta));
+                                DrawLineUnsafe(prevX, prevY, px, py, col);
+                                prevX = px;
+                                prevY = py;
+                            }
                         }
+                    }
+                    else
+                    {
+                        const double TwoPi = 2.0 * Math.PI;
+                        double rawStart = startAngle ?? 0.0;
+                        double rawEnd = endAngle ?? TwoPi;
+                        bool drawStartRay = rawStart < 0.0;
+                        bool drawEndRay = rawEnd < 0.0;
+
+                        double s = Math.Abs(rawStart) % TwoPi;
+                        double e = Math.Abs(rawEnd) % TwoPi;
+                        if (startAngle == null) s = 0.0;
+                        if (endAngle == null) e = TwoPi;
+                        else if (e <= s) e += TwoPi;
+
+                        double sweep = e - s;
+                        int steps = Math.Max(8, (int)Math.Ceiling(sweep * Math.Max(rx, ry) * 2.0));
+
+                        int startX = cx + (int)Math.Round(rx * Math.Cos(s));
+                        int startY = cy - (int)Math.Round(ry * Math.Sin(s));
+                        int prevX = startX, prevY = startY;
+                        SetPixelUnsafe(startX, startY, col);
+                        for (int i = 1; i <= steps; i++)
+                        {
+                            double theta = s + (sweep * i) / steps;
+                            int px = cx + (int)Math.Round(rx * Math.Cos(theta));
+                            int py = cy - (int)Math.Round(ry * Math.Sin(theta));
+                            if (px != prevX || py != prevY)
+                            {
+                                SetPixelUnsafe(px, py, col);
+                                prevX = px;
+                                prevY = py;
+                            }
+                        }
+                        if (drawStartRay) DrawLineUnsafe(cx, cy, startX, startY, col);
+                        if (drawEndRay) DrawLineUnsafe(cx, cy, prevX, prevY, col);
                     }
                 }
 

@@ -2376,13 +2376,38 @@ namespace stoves3.basInt.csharp.conversion
             MatchKind(QBasicTokenKind.RParen);
             MatchKind(QBasicTokenKind.Comma);
             var r = ParseExpression();
-            BasExpr col = null;
+            BasExpr col = null, startAng = null, endAng = null, aspect = null;
             if (MatchKind(QBasicTokenKind.Comma) && !IsStatementBoundary && !CheckKeyword("ELSE"))
             {
                 if (Current.Kind != QBasicTokenKind.Comma) col = ParseExpression();
+                if (MatchKind(QBasicTokenKind.Comma) && !IsStatementBoundary && !CheckKeyword("ELSE"))
+                {
+                    if (Current.Kind != QBasicTokenKind.Comma) startAng = ParseExpression();
+                    if (MatchKind(QBasicTokenKind.Comma) && !IsStatementBoundary && !CheckKeyword("ELSE"))
+                    {
+                        if (Current.Kind != QBasicTokenKind.Comma) endAng = ParseExpression();
+                        if (MatchKind(QBasicTokenKind.Comma) && !IsStatementBoundary && !CheckKeyword("ELSE"))
+                        {
+                            if (Current.Kind != QBasicTokenKind.Comma) aspect = ParseExpression();
+                        }
+                    }
+                }
             }
             while (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
-            return new GraphicsStmt { Command = "CIRCLE", Step1 = step1, X1 = x, Y1 = y, Radius = r, ColorExpr = col, SourceLine = line, SourcePreview = preview };
+            return new GraphicsStmt
+            {
+                Command = "CIRCLE",
+                Step1 = step1,
+                X1 = x,
+                Y1 = y,
+                Radius = r,
+                ColorExpr = col,
+                StartAngleExpr = startAng,
+                EndAngleExpr = endAng,
+                AspectExpr = aspect,
+                SourceLine = line,
+                SourcePreview = preview
+            };
         }
 
         #region Expressions (QBasic Operator Precedence)

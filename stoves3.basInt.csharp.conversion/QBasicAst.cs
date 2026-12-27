@@ -404,6 +404,9 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr X2 { get; init; }
         public BasExpr Y2 { get; init; }
         public BasExpr Radius { get; init; }
+        public BasExpr StartAngleExpr { get; init; }
+        public BasExpr EndAngleExpr { get; init; }
+        public BasExpr AspectExpr { get; init; }
         public BasExpr ColorExpr { get; init; }
         public BasExpr BorderColorExpr { get; init; }
         public string BoxFlag { get; init; } // null, "B", "BF"

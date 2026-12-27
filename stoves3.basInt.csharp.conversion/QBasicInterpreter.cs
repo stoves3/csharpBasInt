@@ -1820,8 +1820,11 @@ namespace stoves3.basInt.csharp.conversion
 
                 case "CIRCLE":
                 {
-                    int radius = gfx.Radius != null ? EvalExpr(gfx.Radius, frame).AsInt() : 1;
-                    _host.Screen.DrawCircle(x1, y1, radius, color);
+                    double radius = gfx.Radius != null ? EvalExpr(gfx.Radius, frame).AsDouble() : 1.0;
+                    double? startAng = gfx.StartAngleExpr != null ? EvalExpr(gfx.StartAngleExpr, frame).AsDouble() : null;
+                    double? endAng = gfx.EndAngleExpr != null ? EvalExpr(gfx.EndAngleExpr, frame).AsDouble() : null;
+                    double? aspect = gfx.AspectExpr != null ? EvalExpr(gfx.AspectExpr, frame).AsDouble() : null;
+                    _host.Screen.DrawCircle(x1, y1, radius, color, startAng, endAng, aspect);
                     break;
                 }
 
