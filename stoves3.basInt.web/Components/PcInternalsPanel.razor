@@ -371,14 +371,12 @@
                                     : (img.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || img.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                                     : "m-put";
                                 bool isSheet = img.Width >= 160 && img.Height >= 100;
-                                bool isBload = img.Method.StartsWith("BLOAD", StringComparison.OrdinalIgnoreCase);
                                 bool isPinned = _pinnedImage != null && _pinnedImage.Id == img.Id;
                                 string displayName = !string.IsNullOrEmpty(img.FileName) ? img.FileName : img.VariableName;
                                 string subLine = !string.IsNullOrEmpty(img.SourceImageRef)
                                     ? $"← {img.SourceImageRef}"
                                     : img.MemoryAddress;
-                                <div class="vram-img-card @(isSheet ? "is-sheet" : "") @(isBload ? "is-bload-fill" : "") @(isPinned ? "is-pinned" : "")"
-                                     title="@img.DetailSummary">
+                                <div class="vram-img-card @(isSheet ? "is-sheet" : "") @(isPinned ? "is-pinned" : "")">
                                     <div class="vram-img-card-top">
                                         <span class="vram-method-badge vram-img-card-badge @methodCls">@img.Method</span>
                                         <button type="button"
@@ -403,10 +401,10 @@
                                     </div>
                                     <div class="vram-img-card-caption">
                                         <div class="vram-img-card-title">
-                                            <span class="vram-img-card-name mono" title="@displayName">@displayName</span>
+                                            <span class="vram-img-card-name mono">@displayName</span>
                                             <span class="vram-img-card-dims mono">@(img.Width > 0 ? $"{img.Width}×{img.Height}" : "raw")</span>
                                         </div>
-                                        <div class="vram-img-card-sub mono" title="@subLine">@subLine</div>
+                                        <div class="vram-img-card-sub mono">@subLine</div>
                                     </div>
                                 </div>
                             }
@@ -425,8 +423,9 @@
                             : (popImage.Method.StartsWith("EMS", StringComparison.OrdinalIgnoreCase) || popImage.Method.StartsWith("PAGE", StringComparison.OrdinalIgnoreCase)) ? "m-ems"
                             : "m-put";
                         bool popPinned = _pinnedImage != null;
+                        bool popIsSheet = popImage.Width >= 160 && popImage.Height >= 100;
                         <div @ref="_popoverRef"
-                             class="vram-img-popover is-visible @(popPinned ? "is-pinned" : "")"
+                             class="vram-img-popover is-visible @(popIsSheet ? "is-sheet" : "") @(popPinned ? "is-pinned" : "")"
                              role="tooltip"
                              style="left: @(_hoverX)px; top: @(_hoverY)px;">
                             @if (!string.IsNullOrEmpty(popImage.ThumbnailDataUrl))

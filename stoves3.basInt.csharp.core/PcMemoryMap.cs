@@ -637,8 +637,22 @@ namespace stoves3.basInt.csharp.core
                 _ram[phys] = value;
                 if (phys >= 0x00024 && phys <= 0x00027)
                 {
-                    var (s9, _) = GetInterruptVectorUnlocked(0x09);
-                    _hasRawIsr9 = s9 != 0 && s9 != 0xF000 && _customIsr9Segment == 0;
+                    var (s9, o9) = GetInterruptVectorUnlocked(0x09);
+                    bool hasRaw = s9 != 0 && s9 != 0xF000 && _customIsr9Segment == 0;
+                    _hasRawIsr9 = hasRaw;
+                    if (hasRaw)
+                    {
+                        int key = (s9 << 16) | o9;
+                        // Trigger IRQ1 once the segment high byte completes the vector write so PumpIrq
+                        // latches _lastSeenIsr9Vector and delivers any already-held keys.
+                        if (phys == 0x00027 && key != _lastSeenIsr9Vector) _irq1Pending = true;
+                    }
+                    else
+                    {
+                        _lastSeenIsr9Vector = -1;
+                        _irq1Queue.Clear();
+                        _irq1Pending = false;
+                    }
                 }
             }
         }

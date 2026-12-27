@@ -214,9 +214,10 @@ namespace stoves3.basInt.csharp.conversion
             if (!_memory.HasRawIsr9 || !_memory.HasPendingIrq1) return;
             if (!_memory.TryGetCustomIsr9(out int seg, out int off)) return;
             int count = 0;
-            while (count++ < 16 && _memory.TryDequeueIrq1(out _))
+            while (count++ < 16 && _memory.TryDequeueIrq1(out byte sc))
             {
                 var cpu = CreateCpu();
+                cpu.InPort = p => p == 0x60 ? sc : _memory.HandleInPort(p, _host);
                 cpu.MaxInstructions = 50_000;
                 // Stack top at 8D00:FFFE (phys 9CFFE) — safely below CallFar stack and VGA VRAM.
                 cpu.RunInterrupt(seg, off, 0x8D00, 0xFFFE);

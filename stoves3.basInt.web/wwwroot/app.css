@@ -1956,19 +1956,14 @@ html, body {
 }
 
 .vram-img-card-thumb {
+    width: 100%;
+    height: 100%;
     max-width: 100%;
     max-height: 100%;
-    width: auto;
-    height: auto;
     object-fit: contain;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
     display: block;
-}
-
-.vram-img-card.is-bload-fill .vram-img-card-thumb {
-    width: 100%;
-    height: 100%;
 }
 
 .vram-img-card-badge {
@@ -2121,6 +2116,11 @@ html, body {
     color: var(--text-primary);
 }
 
+.vram-img-popover.is-sheet {
+    width: min(520px, calc(100vw - 24px));
+    max-width: 540px;
+}
+
 .vram-img-popover.is-pinned {
     pointer-events: auto;
 }
@@ -2129,8 +2129,7 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 84px;
-    max-height: 220px;
+    height: 152px;
     padding: 6px;
     background: repeating-conic-gradient(#1d232e 0% 25%, #11151b 0% 50%) 50% / 10px 10px;
     border: 1px solid var(--border-subtle);
@@ -2138,14 +2137,19 @@ html, body {
     overflow: hidden;
 }
 
+.vram-img-popover.is-sheet .vram-popover-preview {
+    height: 260px;
+}
+
 .vram-popover-img {
+    width: 100%;
+    height: 100%;
     max-width: 100%;
-    max-height: 204px;
-    min-width: 64px;
-    min-height: 64px;
+    max-height: 100%;
     object-fit: contain;
     image-rendering: pixelated;
     image-rendering: crisp-edges;
+    display: block;
 }
 
 .vram-popover-meta {

@@ -490,6 +490,7 @@ window.qbasicStudio = {
             }
         }
 
+        popoverEl.style.maxWidth = Math.max(220, Math.floor(maxX - minX)) + 'px';
         const rect = popoverEl.getBoundingClientRect();
         const pw = Math.max(rect.width || 280, 220);
         const ph = Math.max(rect.height || 240, 140);

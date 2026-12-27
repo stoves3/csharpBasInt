@@ -2521,6 +2521,74 @@ DEF SEG
             Assert.Contains("app.CloseAllOpenFiles();", programCs);
         }
 
+        [Fact]
+        public async Task Wetspot2_RawIvtKeyboardHandler_UpdatesKbmatrixOnKeyPressAndRelease()
+        {
+            const string bas = """
+            DIM SHARED kbcontrol(128) AS INTEGER, kbmatrix(128) AS INTEGER
+            DIM SHARED readyFlag AS INTEGER, downRight AS INTEGER, upRight AS INTEGER, downEsc AS INTEGER
+            RESTORE KeyboardRoutineData
+            DEF SEG = VARSEG(kbcontrol(0))
+            FOR i = 0 TO 153: READ q: POKE i, q: NEXT i
+            n& = VARSEG(kbmatrix(0))
+            POKE 16, (n& AND 255): POKE 17, ((n& AND &HFF00) \ 256)
+            n& = VARPTR(kbmatrix(0))
+            POKE 18, (n& AND 255): POKE 19, ((n& AND &HFF00) \ 256)
+            DEF SEG
+            DEF SEG = VARSEG(kbcontrol(0))
+            CALL ABSOLUTE(0)
+            DEF SEG
+            readyFlag = 1
+            DO
+              IF kbmatrix(77) THEN downRight = 1
+              IF downRight = 1 AND kbmatrix(77) = 0 THEN upRight = 1
+              IF kbmatrix(1) THEN downEsc = 1: EXIT DO
+            LOOP
+            DEF SEG = VARSEG(kbcontrol(0))
+            CALL ABSOLUTE(3)
+            DEF SEG
+            PRINT "OK:"; downRight; upRight; downEsc
+            KeyboardRoutineData:
+            DATA &HE9,&H1D,&H00,&HE9,&H3C,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00
+            DATA &H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00,&H00
+            DATA &H00,&H00,&H00,&H00,&H1E,&H31,&HC0,&H8E,&HD8,&HBE,&H24,&H00,&H0E,&H07
+            DATA &HBF,&H14,&H00,&HFC,&HA5,&HA5,&H8C,&HC3,&H8E,&HC0,&HBF,&H24,&H00,&HB8
+            DATA &H56,&H00,&HFA,&HAB,&H89,&HD8,&HAB,&HFB,&H1F,&HCB,&H1E,&H31,&HC0,&H8E
+            DATA &HC0,&HBF,&H24,&H00,&HBE,&H14,&H00,&H0E,&H1F,&HFC,&HFA,&HA5,&HA5,&HFB
+            DATA &H1F,&HCB,&HFB,&H9C,&H50,&H53,&H51,&H52,&H1E,&H56,&H06,&H57,&HE4,&H60
+            DATA &HB4,&H01,&HA8,&H80,&H74,&H04,&HB4,&H00,&H24,&H7F,&HD0,&HE0,&H88,&HC3
+            DATA &HB7,&H00,&HB0,&H00,&H2E,&H03,&H1E,&H12,&H00,&H2E,&H8E,&H1E,&H10,&H00
+            DATA &H86,&HE0,&H89,&H07,&HE4,&H61,&H0C,&H82,&HE6,&H61,&H24,&H7F,&HE6,&H61
+            DATA &HB0,&H20,&HE6,&H20,&H5F,&H07,&H5E,&H1F,&H5A,&H59,&H5B,&H58,&H9D,&HCF
+            """;
+
+            var host = new ScriptedTestHost();
+            var program = QBasicParser.Parse(bas, "KBTEST.BAS");
+            var interpreter = new QBasicInterpreter(program, host);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var runTask = interpreter.RunAsync(cts.Token);
+
+            // Wait until the handler is installed and the loop is polling kbmatrix
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+            while (DateTime.UtcNow < deadline && !host.Memory.HasRawIsr9)
+                await Task.Delay(10);
+            Assert.True(host.Memory.HasRawIsr9, "Raw INT 09h handler should be detected after CALL ABSOLUTE(0)");
+            await Task.Delay(30);
+
+            // Press and release Right Arrow (scancode 77), then press Escape (scancode 1) to exit loop
+            host.Memory.SetKeyScanCode(77, true);
+            await Task.Delay(50);
+            host.Memory.SetKeyScanCode(77, false);
+            await Task.Delay(50);
+            host.Memory.SetKeyScanCode(1, true);
+            await Task.Delay(50);
+            host.Memory.SetKeyScanCode(1, false);
+
+            await runTask;
+            Assert.False(host.Memory.HasRawIsr9, "Raw INT 09h handler should be cleared after CALL ABSOLUTE(3)");
+            Assert.Contains("OK: 1  1  1", host.Screen.SnapshotPlainText());
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
