@@ -1721,12 +1721,8 @@ namespace stoves3.basInt.csharp.conversion
                     if (pal.AttributeExpr != null && pal.ColorExpr != null)
                     {
                         int attr = EvalExpr(pal.AttributeExpr, frame).AsInt();
-                        int packed = EvalExpr(pal.ColorExpr, frame).AsInt();
-                        // VGA 18-bit packed: R + G*256 + B*65536 (0..63 each)
-                        byte r = (byte)Math.Min(255, (packed & 0x3F) * 4);
-                        byte g = (byte)Math.Min(255, ((packed >> 8) & 0x3F) * 4);
-                        byte b = (byte)Math.Min(255, ((packed >> 16) & 0x3F) * 4);
-                        _host.Screen.SetPaletteColor(attr, r, g, b);
+                        int colorVal = EvalExpr(pal.ColorExpr, frame).AsInt();
+                        _host.Screen.SetQBasicPaletteEntry(attr, colorVal);
                     }
                     else if (pal.AttributeExpr == null && pal.ColorExpr == null)
                     {

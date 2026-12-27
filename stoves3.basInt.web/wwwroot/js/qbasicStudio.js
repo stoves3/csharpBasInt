@@ -239,17 +239,12 @@ window.qbasicStudio = {
         const dst = imgData.data;
         const len = Math.min(pixels.length, width * height);
         for (let i = 0; i < len; i++) {
-            const idx = pixels[i];
+            const p = pixels[i] * 3;
             const d = i << 2;
-            if (idx === 0) {
-                dst[d] = 0; dst[d + 1] = 0; dst[d + 2] = 0; dst[d + 3] = 0;
-            } else {
-                const p = idx * 3;
-                dst[d] = palette[p];
-                dst[d + 1] = palette[p + 1];
-                dst[d + 2] = palette[p + 2];
-                dst[d + 3] = 255;
-            }
+            dst[d] = palette[p];
+            dst[d + 1] = palette[p + 1];
+            dst[d + 2] = palette[p + 2];
+            dst[d + 3] = 255;
         }
         ctx.putImageData(imgData, 0, 0);
     },

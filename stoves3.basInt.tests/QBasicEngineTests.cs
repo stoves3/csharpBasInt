@@ -2589,6 +2589,39 @@ DEF SEG
             Assert.Contains("OK: 1  1  1", host.Screen.SnapshotPlainText());
         }
 
+        [Fact]
+        public async Task Screen9_Palette_DecodesEga64ColorsAndScreen13UsesPackedVgaRgb()
+        {
+            const string bas = """
+            SCREEN 9
+            PALETTE 0, 1
+            PALETTE 1, 46
+            PALETTE 2, 44
+            PALETTE 3, 54
+            PALETTE 5, 7
+            PALETTE 6, 4
+            PALETTE 7, 3
+            PALETTE 9, 63
+            """;
+            var host = new ScriptedTestHost();
+            var program = QBasicParser.Parse(bas, "GORPAL.BAS");
+            await new QBasicInterpreter(program, host).RunAsync(CancellationToken.None);
+
+            Assert.Equal((0, 0, 170), host.Screen.GetPaletteColor(0));     // Blue sky
+            Assert.Equal((255, 170, 85), host.Screen.GetPaletteColor(1));  // Gorillas
+            Assert.Equal((255, 0, 85), host.Screen.GetPaletteColor(2));    // Explosion / wind arrow (0b101100)
+            Assert.Equal((255, 255, 0), host.Screen.GetPaletteColor(3));   // Sun (0b110110)
+            Assert.Equal((170, 170, 170), host.Screen.GetPaletteColor(5)); // Gray building
+            Assert.Equal((170, 0, 0), host.Screen.GetPaletteColor(6));     // Red building
+            Assert.Equal((0, 170, 170), host.Screen.GetPaletteColor(7));   // Cyan building
+            Assert.Equal((255, 255, 255), host.Screen.GetPaletteColor(9)); // White
+
+            // Verify SCREEN 13 still decodes 18-bit packed VGA RGB (R + G*256 + B*65536)
+            host.Screen.SetScreenMode(13);
+            host.Screen.SetQBasicPaletteEntry(1, 63 + (32 * 256) + (16 * 65536));
+            Assert.Equal((252, 128, 64), host.Screen.GetPaletteColor(1));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

@@ -681,6 +681,65 @@ html, body {
     width: min(100%, 960px, calc((100vh - 185px) * 4 / 3));
 }
 
+/* Full scale: fill available panel while preserving 4:3 aspect ratio */
+.crt-screen.crt-scale-full {
+    width: min(100%, calc((100vh - 185px) * 4 / 3));
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 3;
+}
+
+.left-column:has(.crt-stage-scale-full):not(:has(.internals-panel)),
+.workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-full) {
+    overflow: hidden;
+}
+
+.crt-and-config-pane:has(.crt-stage-scale-full) {
+    flex-shrink: 0;
+}
+
+.workspace-main.is-internals-hidden .crt-and-config-pane:has(.crt-stage-scale-full),
+.workspace-main.is-code-hidden .crt-and-config-pane:has(.crt-stage-scale-full) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    max-width: none;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.workspace-main.is-internals-hidden .crt-stage-scale-full,
+.workspace-main.is-code-hidden .crt-stage-scale-full {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.workspace-main.is-internals-hidden .crt-stage-scale-full .crt-bezel,
+.workspace-main.is-code-hidden .crt-stage-scale-full .crt-bezel {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.workspace-main.is-internals-hidden .crt-tube-scale-full,
+.workspace-main.is-code-hidden .crt-tube-scale-full {
+    flex: 1 1 auto;
+    min-height: 160px;
+    container-type: size;
+}
+
+.workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
+.workspace-main.is-code-hidden .crt-screen.crt-scale-full {
+    width: min(100cqw, calc(100cqh * 4 / 3));
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+    aspect-ratio: 4 / 3;
+}
+
 .crt-screen.is-graphics-mode {
     touch-action: none;
     cursor: crosshair;
@@ -2317,12 +2376,14 @@ html, body {
     vertical-align: middle;
 }
 
-/* When Code Studio is hidden and CRT is 3x, give CRT extra width while keeping PC Internals full height and resizable */
-.workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3) {
+/* When Code Studio is hidden and CRT is 3x or Full, give CRT extra width while keeping PC Internals full height and resizable */
+.workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3),
+.workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-full) {
     grid-template-columns: minmax(340px, var(--crt-pane-pct, 58%)) 8px minmax(300px, 1fr);
 }
 
-.workspace-main.is-code-hidden.is-internals-hidden .left-column:has(.crt-stage-scale-3) {
+.workspace-main.is-code-hidden.is-internals-hidden .left-column:has(.crt-stage-scale-3),
+.workspace-main.is-code-hidden.is-internals-hidden .left-column:has(.crt-stage-scale-full) {
     grid-template-columns: 1fr;
 }
 
@@ -2342,7 +2403,8 @@ html, body {
     }
     .workspace-main,
     .workspace-main.is-code-hidden .left-column,
-    .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3) {
+    .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3),
+    .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-full) {
         grid-template-columns: 1fr;
         gap: 14px;
         overflow: visible;
@@ -2440,7 +2502,8 @@ html, body {
         min-width: 0;
     }
     .crt-screen.crt-scale-2,
-    .crt-screen.crt-scale-3 {
+    .crt-screen.crt-scale-3,
+    .crt-screen.crt-scale-full {
         width: 100%;
         min-width: 0;
         max-width: 100%;

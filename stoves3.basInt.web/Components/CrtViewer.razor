@@ -1,7 +1,7 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
-<section class="crt-stage crt-stage-scale-@_crtScale" aria-label="QBasic Program Display">
+<section class="crt-stage crt-stage-scale-@ScaleClass" aria-label="QBasic Program Display">
     <div class="crt-bezel @GetMonitorClass()">
         <div class="crt-bezel-header">
             <div class="bezel-brand">
@@ -28,6 +28,7 @@
                     <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => _crtScale = 1" title="1x compact CRT scale">1x</button>
                     <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => _crtScale = 2" title="2x standard CRT scale">2x</button>
                     <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => _crtScale = 3" title="3x large CRT scale (fits available view)">3x</button>
+                    <button type="button" id="btn-crt-scale-full" class="crt-scale-btn @(_crtScale == 0 ? "active" : "")" @onclick="() => _crtScale = 0" title="Fill available panel while keeping 4:3 aspect ratio">Full</button>
                 </div>
             </div>
         </div>
@@ -41,9 +42,9 @@
                               || Session.IsWaitingForLineInput;
         }
 
-        <div class="crt-tube-frame crt-tube-scale-@_crtScale">
+        <div class="crt-tube-frame crt-tube-scale-@ScaleClass">
             <div id="qbasic-crt-screen"
-                 class="crt-screen crt-scale-@_crtScale @(Session.Screen.IsGraphicsMode ? "is-graphics-mode" : "is-text-mode") @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
+                 class="crt-screen crt-scale-@ScaleClass @(Session.Screen.IsGraphicsMode ? "is-graphics-mode" : "is-text-mode") @(Session.Config.CrtScanlines ? "has-scanlines" : "") @(Status == ExecutionStatus.Paused ? "is-paused" : "")"
                  style="background-color: @Session.Config.ActiveMonitor.BackgroundHex;"
                  tabindex="0"
                  @onclick="FocusScreenAsync"
@@ -149,6 +150,7 @@
 
     private string _lineInputBox = string.Empty;
     private int _crtScale = 2;
+    private string ScaleClass => _crtScale == 0 ? "full" : _crtScale.ToString();
     private long _lastRenderedPixelVersion = -1;
     private long _lastRenderedPaletteVersion = -1;
     private int _lastRenderedScreenMode = -1;

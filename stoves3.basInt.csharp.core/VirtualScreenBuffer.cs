@@ -314,6 +314,65 @@ namespace stoves3.basInt.csharp.core
             return $"#{r:X2}{g:X2}{b:X2}";
         }
 
+        /// <summary>
+        /// Decodes an IBM EGA 6-bit palette color number (0..63, bit layout r'g'b'RGB) to 8-bit RGB.
+        /// Primary bits (R=4, G=2, B=1) contribute 170; secondary bits (r'=32, g'=16, b'=8) contribute 85.
+        /// </summary>
+        public static (byte R, byte G, byte B) DecodeEga64Color(int colorIndex)
+        {
+            int c = colorIndex & 0x3F;
+            byte r = (byte)(((c & 0x04) != 0 ? 170 : 0) + ((c & 0x20) != 0 ? 85 : 0));
+            byte g = (byte)(((c & 0x02) != 0 ? 170 : 0) + ((c & 0x10) != 0 ? 85 : 0));
+            byte b = (byte)(((c & 0x01) != 0 ? 170 : 0) + ((c & 0x08) != 0 ? 85 : 0));
+            return (r, g, b);
+        }
+
+        /// <summary>
+        /// Applies a QBasic <c>PALETTE attribute, color</c> statement using the encoding appropriate
+        /// for the current screen mode: 6-bit EGA color (0..63) in SCREEN 0/9, 4-bit IRGB index (0..15)
+        /// in SCREEN 1/2/7/8, and 18-bit packed VGA RGB (R + G*256 + B*65536) in SCREEN 11/12/13.
+        /// </summary>
+        public void SetQBasicPaletteEntry(int attribute, int colorValue)
+        {
+            byte r, g, b;
+            switch (ScreenModeNumber)
+            {
+                case 0:
+                case 9:
+                    (r, g, b) = DecodeEga64Color(colorValue);
+                    break;
+                case 1:
+                case 2:
+                case 7:
+                case 8:
+                {
+                    int idx = colorValue & 0x0F;
+                    var c = idx < _vga256.ColorValues.Count ? _vga256.ColorValues[idx] : System.Drawing.Color.Black;
+                    r = c.R; g = c.G; b = c.B;
+                    break;
+                }
+                case 10:
+                {
+                    byte lum = (colorValue & 0x0F) switch
+                    {
+                        0 => 0,
+                        4 => 255,
+                        8 => 255,
+                        _ => 170
+                    };
+                    r = lum; g = lum; b = lum;
+                    break;
+                }
+                default:
+                    // VGA 18-bit packed: R + G*256 + B*65536 (0..63 each)
+                    r = (byte)Math.Min(255, (colorValue & 0x3F) * 4);
+                    g = (byte)Math.Min(255, ((colorValue >> 8) & 0x3F) * 4);
+                    b = (byte)Math.Min(255, ((colorValue >> 16) & 0x3F) * 4);
+                    break;
+            }
+            SetPaletteColor(attribute, r, g, b);
+        }
+
         public void SetPaletteColor(int index, byte r, byte g, byte b)
         {
             int idx = ((index % 256) + 256) % 256;
@@ -1325,6 +1384,7 @@ namespace stoves3.basInt.csharp.core
                     int o = i * 3;
                     byte r = _paletteRgb[o], g = _paletteRgb[o + 1], b = _paletteRgb[o + 2];
                     int lum = (r * 30 + g * 59 + b * 11) / 100;
+                    if (lum == 0) continue;
                     if (isGreen)
                     {
                         pal[o] = (byte)(lum / 4);
@@ -1361,29 +1421,30 @@ namespace stoves3.basInt.csharp.core
                 {
                     byte idx = pixels[i];
                     int dst = i * 4;
-                    if (idx == 0)
-                    {
-                        rgba[dst] = 0; rgba[dst + 1] = 0; rgba[dst + 2] = 0; rgba[dst + 3] = 0;
-                        continue;
-                    }
-
                     byte r = _paletteRgb[idx * 3];
                     byte g = _paletteRgb[idx * 3 + 1];
                     byte b = _paletteRgb[idx * 3 + 2];
 
-                    if (isGreen)
+                    if (isGreen || isAmber)
                     {
                         int lum = (r * 30 + g * 59 + b * 11) / 100;
-                        rgba[dst] = (byte)(lum / 4);
-                        rgba[dst + 1] = (byte)Math.Min(255, Math.Max(80, lum));
-                        rgba[dst + 2] = (byte)(lum / 3);
-                    }
-                    else if (isAmber)
-                    {
-                        int lum = (r * 30 + g * 59 + b * 11) / 100;
-                        rgba[dst] = (byte)Math.Min(255, Math.Max(90, lum));
-                        rgba[dst + 1] = (byte)(lum * 0.68);
-                        rgba[dst + 2] = (byte)(lum * 0.08);
+                        if (lum == 0)
+                        {
+                            rgba[dst] = 0; rgba[dst + 1] = 0; rgba[dst + 2] = 0; rgba[dst + 3] = 255;
+                            continue;
+                        }
+                        if (isGreen)
+                        {
+                            rgba[dst] = (byte)(lum / 4);
+                            rgba[dst + 1] = (byte)Math.Min(255, Math.Max(80, lum));
+                            rgba[dst + 2] = (byte)(lum / 3);
+                        }
+                        else
+                        {
+                            rgba[dst] = (byte)Math.Min(255, Math.Max(90, lum));
+                            rgba[dst + 1] = (byte)(lum * 0.68);
+                            rgba[dst + 2] = (byte)(lum * 0.08);
+                        }
                     }
                     else
                     {
