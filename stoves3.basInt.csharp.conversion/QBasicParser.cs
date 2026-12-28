@@ -50,6 +50,7 @@ namespace stoves3.basInt.csharp.conversion
             parser._program.Modules.AddRange(modules);
             parser.ParseProgram();
             parser.FinalizeModules();
+            parser._program.BuildLabelReferenceIndex();
             return parser._program;
         }
 

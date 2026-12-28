@@ -97,6 +97,7 @@ namespace stoves3.basInt.csharp.conversion
 
             // Stage 1: Expand .zip packages and loose files
             var expanded = new List<ExpandedItem>();
+            var explicitZipDirs = new List<string>();
             for (int uIdx = 0; uIdx < uploads.Count; uIdx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -112,18 +113,24 @@ namespace stoves3.basInt.csharp.conversion
                     {
                         using var ms = new MemoryStream(upload.Bytes, writable: false);
                         using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
+
+                        // Preserve explicit directory entries (including empty folders and archives with no root files)
+                        foreach (var dirEntry in archive.Entries)
+                        {
+                            if (!IsZipDirectoryEntry(dirEntry.FullName) || ShouldIgnoreZipDirectory(dirEntry.FullName)) continue;
+                            string relDir = SanitizeZipRelativePath(dirEntry.FullName);
+                            if (!string.IsNullOrEmpty(relDir)) explicitZipDirs.Add(relDir);
+                        }
+
                         var fileEntries = archive.Entries
                             .Where(e => !string.IsNullOrEmpty(e.Name) && !ShouldIgnoreZipEntry(e.FullName))
                             .ToList();
-
-                        // If all entries share a single top-level folder inside the zip, strip that redundant wrapper folder
-                        string commonPrefix = FindCommonRootFolder(fileEntries.Select(e => e.FullName).ToList());
 
                         for (int eIdx = 0; eIdx < fileEntries.Count; eIdx++)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             var entry = fileEntries[eIdx];
-                            string rel = SanitizeZipRelativePath(entry.FullName, commonPrefix);
+                            string rel = SanitizeZipRelativePath(entry.FullName);
                             if (string.IsNullOrEmpty(rel)) continue;
 
                             using var es = entry.Open();
@@ -164,15 +171,24 @@ namespace stoves3.basInt.csharp.conversion
                 }
             }
 
-            if (expanded.Count == 0)
+            if (expanded.Count == 0 && explicitZipDirs.Count == 0)
             {
                 await ReportAsync(100, "Complete", "No usable files were found in the upload.", 0, 0, complete: true);
                 return result;
             }
 
-            // Stage 2: Mount all files (code + data/image/library assets) to VirtualFileSystem
+            // Stage 2: Mount explicit directories and all files (preserving exact ZIP folder hierarchy)
             string baseDir = vfs.CurrentDirectory.TrimEnd('\\');
             char targetDrive = vfs.CurrentDrive;
+            foreach (var relDir in explicitZipDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                string relDosDir = relDir.Replace('/', '\\').TrimStart('\\');
+                string dosDirPath = string.IsNullOrEmpty(baseDir)
+                    ? $"{targetDrive}:\\{relDosDir}"
+                    : $"{targetDrive}:{baseDir}\\{relDosDir}";
+                vfs.CreateDirectory(dosDirPath);
+            }
+
             var mountedPathsByItem = new Dictionary<ExpandedItem, string>();
 
             for (int i = 0; i < expanded.Count; i++)
@@ -276,6 +292,17 @@ namespace stoves3.basInt.csharp.conversion
                 .First();
         }
 
+        private static bool IsZipDirectoryEntry(string fullName) =>
+            !string.IsNullOrWhiteSpace(fullName) && (fullName.EndsWith("/") || fullName.EndsWith("\\"));
+
+        private static bool ShouldIgnoreZipDirectory(string fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName)) return true;
+            string norm = fullName.Replace('\\', '/');
+            return norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase) ||
+                   norm.Equals("__MACOSX", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool ShouldIgnoreZipEntry(string fullName)
         {
             if (string.IsNullOrWhiteSpace(fullName)) return true;
@@ -287,26 +314,9 @@ namespace stoves3.basInt.csharp.conversion
             return false;
         }
 
-        private static string FindCommonRootFolder(List<string> fullNames)
-        {
-            if (fullNames.Count == 0) return string.Empty;
-            string first = fullNames[0].Replace('\\', '/');
-            int slash = first.IndexOf('/');
-            if (slash <= 0) return string.Empty;
-
-            string candidate = first.Substring(0, slash + 1);
-            return fullNames.All(n => n.Replace('\\', '/').StartsWith(candidate, StringComparison.OrdinalIgnoreCase))
-                ? candidate
-                : string.Empty;
-        }
-
-        private static string SanitizeZipRelativePath(string fullName, string commonPrefix)
+        private static string SanitizeZipRelativePath(string fullName)
         {
             string norm = fullName.Replace('\\', '/');
-            if (!string.IsNullOrEmpty(commonPrefix) && norm.StartsWith(commonPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                norm = norm.Substring(commonPrefix.Length);
-            }
             var safeParts = norm.Split('/', StringSplitOptions.RemoveEmptyEntries)
                 .Where(p => p != "." && p != "..")
                 .ToArray();

@@ -2704,6 +2704,157 @@ DEF SEG
             Assert.Contains("49  7", host.Screen.SnapshotPlainText());
         }
 
+        [Fact]
+        public void VirtualDosShell_MsDos5Commands_Redirection_AndSimulatedQbasic()
+        {
+            var fs = new VirtualFileSystem();
+            var screen = new VirtualScreenBuffer();
+            var logs = new List<string>();
+            var shell = new VirtualDosShell();
+
+            fs.SetWorkingLocation('C', "\\QBASIC");
+            fs.WriteTextFile("C:\\QBASIC\\ALPHA.BAS", "PRINT 1");
+            fs.WriteTextFile("C:\\QBASIC\\BETA.BAS", "PRINT 2");
+            fs.WriteTextFile("C:\\QBASIC\\TEMP1.TMP", "x");
+            fs.WriteTextFile("C:\\QBASIC\\TEMP2.TMP", "y");
+
+            // ECHO, >, >>, and >NUL
+            shell.Execute("echo off", fs, screen, logs.Add);
+            Assert.False(shell.EchoEnabled);
+            shell.Execute("echo Line 1 > log.txt", fs, screen, logs.Add);
+            shell.Execute("echo Line 2 >> log.txt", fs, screen, logs.Add);
+            shell.Execute("echo Should vanish >NUL", fs, screen, logs.Add);
+            Assert.False(fs.TryGetFile("C:\\QBASIC\\NUL", out _));
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\LOG.TXT", out var logFile));
+            Assert.Equal("Line 1\r\nLine 2\r\n", System.Text.Encoding.UTF8.GetString(logFile.Content));
+
+            // MKDIR, CD, CD ..
+            shell.Execute("mkdir SUBDIR", fs, screen, logs.Add);
+            Assert.True(fs.DirectoryExists("C:\\QBASIC\\SUBDIR"));
+            shell.Execute("cd SUBDIR", fs, screen, logs.Add);
+            Assert.Equal("\\QBASIC\\SUBDIR", fs.CurrentDirectory);
+            shell.Execute("cd ..", fs, screen, logs.Add);
+            Assert.Equal("\\QBASIC", fs.CurrentDirectory);
+
+            // COPY with wildcard into subdir
+            shell.Execute("copy *.bas SUBDIR\\", fs, screen, logs.Add);
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\SUBDIR\\ALPHA.BAS", out _));
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\SUBDIR\\BETA.BAS", out _));
+
+            // ERASE / DEL with wildcard
+            shell.Execute("erase *.tmp", fs, screen, logs.Add);
+            Assert.False(fs.TryGetFile("C:\\QBASIC\\TEMP1.TMP", out _));
+            Assert.False(fs.TryGetFile("C:\\QBASIC\\TEMP2.TMP", out _));
+
+            // All requested MS-DOS 5 DIR flag combinations
+            string RunDir(string cmd)
+            {
+                shell.Execute(cmd + " > dirout.txt", fs, screen, logs.Add);
+                Assert.True(fs.TryGetFile("C:\\QBASIC\\DIROUT.TXT", out var outFile));
+                return System.Text.Encoding.UTF8.GetString(outFile.Content);
+            }
+
+            string dirsOnly = RunDir("dir/b/a:d");
+            Assert.Equal("SUBDIR\r\n", dirsOnly);
+
+            string filesOnly = RunDir("dir /a-d/on/b");
+            Assert.Contains("ALPHA.BAS", filesOnly);
+            Assert.Contains("BETA.BAS", filesOnly);
+            Assert.DoesNotContain("SUBDIR", filesOnly);
+
+            string allBare = RunDir("dir/a/on/b");
+            Assert.Contains("ALPHA.BAS", allBare);
+            Assert.Contains("SUBDIR", allBare);
+
+            string allBareWide = RunDir("dir/a/on/w/b");
+            Assert.Contains("ALPHA.BAS", allBareWide);
+            Assert.Contains("SUBDIR", allBareWide);
+
+            string plainBare = RunDir("dir/b");
+            Assert.Contains("ALPHA.BAS", plainBare);
+
+            string barePaged = RunDir("dir /b/on/p");
+            Assert.Contains("BETA.BAS", barePaged);
+
+            // Simulated QBASIC / QB /RUN invocation
+            shell.Execute("qbasic /run *.bas > qb.log", fs, screen, logs.Add);
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\QB.LOG", out var qbLog));
+            string qbText = System.Text.Encoding.UTF8.GetString(qbLog.Content);
+            Assert.Contains("ALPHA.BAS", qbText);
+            Assert.Contains("BETA.BAS", qbText);
+            Assert.Contains("/RUN", qbText);
+
+            shell.Execute("qb /run alpha.bas >NUL", fs, screen, logs.Add);
+            Assert.Contains(logs, l => l.Contains("[Simulated QB]") && l.Contains("ALPHA.BAS"));
+        }
+
+        [Fact]
+        public void LabelHelp_ReferenceCounts_ZeroOneAndMoreThanFive()
+        {
+            const string bas = """
+            GOTO ONCE
+            GOTO MANY
+            GOTO MANY
+            GOTO MANY
+            GOTO MANY
+            GOTO MANY
+            GOTO MANY
+            GOTO MANY
+            UNUSED:
+            ONCE:
+            MANY:
+            END
+            """;
+
+            var program = QBasicParser.Parse(bas, "LBLREFS.BAS");
+
+            var unusedHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("UNUSED:", 9).First(t => t.UpperText == "UNUSED"),
+                program);
+            Assert.Contains("Referenced 0 times.", unusedHelp.Summary);
+
+            var onceHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("ONCE:", 10).First(t => t.UpperText == "ONCE"),
+                program);
+            Assert.DoesNotContain("Referenced", onceHelp.Summary);
+
+            var manyHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("MANY:", 11).First(t => t.UpperText == "MANY"),
+                program);
+            Assert.Contains("Referenced 7 times: line 2, line 3, line 4, line 5, line 6 (+2 more).", manyHelp.Summary);
+        }
+
+        [Fact]
+        public async Task ZipImport_PreservesFolderStructureWithoutRootFiles()
+        {
+            using var zipStream = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(zipStream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                // Intentionally NO files at the root of the zip
+                zip.CreateEntry("MYGAME/EMPTY/");
+                var mainEntry = zip.CreateEntry("MYGAME/SRC/MAIN.BAS");
+                using (var w = new StreamWriter(mainEntry.Open()))
+                    w.Write("PRINT \"HI\"\r\n");
+                var dataEntry = zip.CreateEntry("MYGAME/DATA/MAP.DAT");
+                using (var w = new BinaryWriter(dataEntry.Open()))
+                    w.Write(new byte[] { 1, 2, 3, 4 });
+            }
+
+            var fs = new VirtualFileSystem();
+            fs.SetWorkingLocation('C', "\\QBASIC");
+
+            var result = await BasPackageImporter.ImportAsync(
+                new[] { new RawUploadedFile { FileName = "mygame.zip", Bytes = zipStream.ToArray() } },
+                fs);
+
+            Assert.Single(result.ImportedPrograms);
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\MYGAME\\SRC\\MAIN.BAS", out _));
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\MYGAME\\DATA\\MAP.DAT", out _));
+            Assert.True(fs.DirectoryExists("C:\\QBASIC\\MYGAME\\EMPTY"));
+            Assert.Contains("C:\\QBASIC\\MYGAME\\SRC\\MAIN.BAS", result.MountedAssetPaths);
+            Assert.Contains("C:\\QBASIC\\MYGAME\\DATA\\MAP.DAT", result.MountedAssetPaths);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

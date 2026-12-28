@@ -356,6 +356,7 @@ namespace stoves3.basInt.csharp.conversion
         private readonly VirtualMouseState _mouse;
         private readonly QBasicLibrary _lib = new QBasicLibrary();
         private readonly QBasicFileManager _fileManager;
+        private readonly VirtualDosShell _dosShell = new VirtualDosShell();
         private IReadOnlyDictionary<int, List<int>> _basToCSharpLineMap;
 
         private readonly Dictionary<string, QBasicValue> _globalVars = new Dictionary<string, QBasicValue>(StringComparer.OrdinalIgnoreCase);
@@ -689,6 +690,7 @@ namespace stoves3.basInt.csharp.conversion
                 _inErrorHandler = false;
                 _moduleDataPointers.Clear();
                 ResetMachineState();
+                _dosShell.Reset();
                 _instructionsExecuted = 0;
                 _currentBasLine = 0;
                 _currentStatementPreview = string.Empty;
@@ -1497,14 +1499,21 @@ namespace stoves3.basInt.csharp.conversion
                 case ChDirStmt chdir:
                 {
                     string path = EvalExpr(chdir.Path, frame).AsString();
-                    var (drv, dir, _) = _host.FileSystem.ParseDosPath(path + "\\DUMMY");
-                    _host.FileSystem.SetWorkingLocation(drv, dir);
+                    var (drv, dir) = _host.FileSystem.ResolveDirectoryPath(path);
+                    if (_host.FileSystem.DirectoryExists($"{drv}:{dir}"))
+                        _host.FileSystem.SetWorkingLocation(drv, dir);
+                    else
+                        _host.LogEvent($"Virtual DOS CHDIR: invalid directory '{path}'.");
                     return FlowSignal.None;
                 }
 
                 case MkDirStmt mk:
-                    _host.LogEvent($"Virtual DOS MKDIR: {EvalExpr(mk.Path, frame).AsString()}");
+                {
+                    string path = EvalExpr(mk.Path, frame).AsString();
+                    string created = _host.FileSystem.CreateDirectory(path);
+                    _host.LogEvent($"Virtual DOS MKDIR: {created}");
                     return FlowSignal.None;
+                }
 
                 case FilesListStmt:
                 {
@@ -1968,74 +1977,12 @@ namespace stoves3.basInt.csharp.conversion
         }
 
         /// <summary>
-        /// Emulates common MS-DOS SHELL commands used by QBasic programs (PXPNTPLS, MAPGEN, WORLDGEN, CHARGEN, TLMERGE):
-        /// DIR /B [pattern] > outfile, ERASE/DEL file, MD/MKDIR dir, COPY src dst.
+        /// Emulates MS-DOS 5.0 SHELL commands (CD, ECHO, ERASE/DEL, MD/MKDIR, COPY, DIR flags, &gt;/&gt;&gt;/&gt;NUL redirection,
+        /// wildcard matching, and simulated QBASIC/QB /RUN invocations) safely in-memory against VirtualFileSystem.
         /// </summary>
         private void ExecuteVirtualDosShell(string command)
         {
-            if (string.IsNullOrWhiteSpace(command)) return;
-            string cmd = command.Trim();
-            _host.LogEvent($"Virtual DOS SHELL: {cmd}");
-
-            // Handle redirection ">"
-            string redirectOut = null;
-            int gtIdx = cmd.IndexOf('>');
-            if (gtIdx >= 0)
-            {
-                redirectOut = cmd.Substring(gtIdx + 1).Trim().Trim('"');
-                cmd = cmd.Substring(0, gtIdx).Trim();
-            }
-
-            string upper = cmd.ToUpperInvariant();
-
-            if (upper.StartsWith("DIR"))
-            {
-                // Extract optional wildcard pattern after DIR and any /B /W /P flags
-                string rest = cmd.Substring(3).Trim();
-                var parts = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                    .Where(p => !p.StartsWith("/"))
-                    .ToList();
-                string pattern = parts.Count > 0 ? parts[0] : "*.*";
-                string filePattern = Path.GetFileName(pattern.Replace('\\', '/'));
-                if (string.IsNullOrEmpty(filePattern)) filePattern = "*.*";
-
-                string regexPattern = "^" + Regex.Escape(filePattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-                var rx = new Regex(regexPattern, RegexOptions.IgnoreCase);
-
-                var matching = _host.FileSystem.GetAllFiles()
-                    .Where(f => rx.IsMatch(f.FileName))
-                    .Select(f => f.FileName)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(n => n)
-                    .ToList();
-
-                string outputText = matching.Count > 0 ? string.Join("\r\n", matching) + "\r\n" : string.Empty;
-                if (!string.IsNullOrEmpty(redirectOut))
-                {
-                    _host.FileSystem.WriteTextFile(redirectOut, outputText, "Data");
-                }
-                else
-                {
-                    foreach (var name in matching) _host.Screen.WriteText(name, true);
-                }
-                return;
-            }
-
-            if (upper.StartsWith("ERASE ") || upper.StartsWith("DEL "))
-            {
-                string target = cmd.Substring(cmd.IndexOf(' ') + 1).Trim().Trim('"');
-                _host.FileSystem.DeleteFile(target);
-                return;
-            }
-
-            if (upper.StartsWith("COPY "))
-            {
-                var parts = cmd.Substring(5).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2 && _host.FileSystem.TryGetFile(parts[0], out var src))
-                {
-                    _host.FileSystem.WriteFile(parts[1], src.Content.ToArray(), src.Category);
-                }
-            }
+            _dosShell.Execute(command, _host.FileSystem, _host.Screen, msg => _host.LogEvent(msg));
         }
 
         private void ExecutePrint(PrintStmt print, ExecutionFrame frame)

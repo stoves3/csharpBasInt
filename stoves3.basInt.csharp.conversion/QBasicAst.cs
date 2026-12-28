@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using stoves3.basInt.csharp.basFuncs;
 
 namespace stoves3.basInt.csharp.conversion
@@ -31,6 +32,7 @@ namespace stoves3.basInt.csharp.conversion
         public List<object> DataItems { get; } = new List<object>();
         public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, List<int>> LabelLines { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<int>> LabelReferences { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
         public void RecordLabelLine(string labelName, int line)
         {
@@ -41,6 +43,76 @@ namespace stoves3.basInt.csharp.conversion
                 LabelLines[labelName] = list;
             }
             if (!list.Contains(line)) list.Add(line);
+        }
+
+        public void BuildLabelReferenceIndex()
+        {
+            LabelReferences.Clear();
+
+            void RecordRef(string lbl, int lineNo)
+            {
+                if (string.IsNullOrWhiteSpace(lbl) || lineNo <= 0 || lbl == "0" || lbl == "__RESUME_NEXT__") return;
+                if (!LabelReferences.TryGetValue(lbl, out var list))
+                {
+                    list = new List<int>();
+                    LabelReferences[lbl] = list;
+                }
+                list.Add(lineNo);
+            }
+
+            void Walk(IEnumerable<BasStatement> stmts)
+            {
+                if (stmts == null) return;
+                foreach (var st in stmts)
+                {
+                    switch (st)
+                    {
+                        case GotoStmt g: RecordRef(g.TargetLabel, g.SourceLine); break;
+                        case GosubStmt gs: RecordRef(gs.TargetLabel, gs.SourceLine); break;
+                        case ReturnStmt rt: RecordRef(rt.TargetLabel, rt.SourceLine); break;
+                        case RestoreStmt rs: RecordRef(rs.TargetLabel, rs.SourceLine); break;
+                        case OnErrorStmt oe: RecordRef(oe.TargetLabel, oe.SourceLine); break;
+                        case ResumeStmt rm: RecordRef(rm.TargetLabel, rm.SourceLine); break;
+                        case IfStmt iff:
+                            foreach (var b in iff.Branches) Walk(b.Statements);
+                            break;
+                        case SelectCaseStmt sc:
+                            foreach (var c in sc.Cases) Walk(c.Statements);
+                            break;
+                        case ForStmt f: Walk(f.Body); break;
+                        case WhileStmt w: Walk(w.Body); break;
+                        case DoLoopStmt d: Walk(d.Body); break;
+                    }
+                }
+            }
+
+            Walk(MainStatements);
+            foreach (var proc in Procedures.Values) Walk(proc.Body);
+        }
+
+        /// <summary>
+        /// Returns all source line numbers referencing <paramref name="labelName"/>. When the same label name
+        /// exists in multiple scopes (e.g. inside two SUBs), filters to the scope containing <paramref name="defLine"/>.
+        /// </summary>
+        public List<int> GetLabelReferences(string labelName, int defLine)
+        {
+            if (string.IsNullOrEmpty(labelName) || !LabelReferences.TryGetValue(labelName, out var all) || all.Count == 0)
+                return new List<int>();
+
+            if (!LabelLines.TryGetValue(labelName, out var defs) || defs.Count <= 1 || defLine <= 0)
+                return all.OrderBy(l => l).ToList();
+
+            BasProcedure ContainingProc(int lineNo)
+            {
+                foreach (var p in Procedures.Values)
+                {
+                    if (lineNo >= p.StartLine && lineNo <= p.EndLine) return p;
+                }
+                return null;
+            }
+
+            var targetProc = ContainingProc(defLine);
+            return all.Where(l => ReferenceEquals(ContainingProc(l), targetProc)).OrderBy(l => l).ToList();
         }
 
         public int FindLabelLine(string labelName, int fromLine, out string scopeDescription)

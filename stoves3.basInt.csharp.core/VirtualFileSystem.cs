@@ -62,6 +62,7 @@ namespace stoves3.basInt.csharp.core
         private readonly object _lock = new object();
         private readonly Dictionary<char, VirtualDrive> _drives = new Dictionary<char, VirtualDrive>();
         private readonly Dictionary<string, VirtualFileEntry> _files = new Dictionary<string, VirtualFileEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, OpenFileHandleInfo> _openHandles = new Dictionary<int, OpenFileHandleInfo>();
 
         public char CurrentDrive { get; private set; } = 'C';
@@ -74,6 +75,7 @@ namespace stoves3.basInt.csharp.core
             MountDrive('A', "GAME_DISK", VirtualDriveType.Floppy35, 1474560, false, "3.5\" Floppy Drive (1.44 MB)");
             MountDrive('C', "MSDOS_HDD", VirtualDriveType.HardDisk, 41943040, false, "Primary IDE Hard Drive (40 MB)");
             MountDrive('D', "ASSETS_CD", VirtualDriveType.RamDisk, 16777216, false, "Virtual Asset & Data Volume (16 MB)");
+            RegisterDirChainLocked('C', "\\QBASIC");
         }
 
         public void MountDrive(char letter, string label, VirtualDriveType type, long capacityBytes, bool readOnly = false, string description = null)
@@ -92,6 +94,7 @@ namespace stoves3.basInt.csharp.core
                     ReadOnly = readOnly,
                     MountDescription = description ?? $"{type} ({capacityBytes / 1024:N0} KB)"
                 };
+                RegisterDirChainLocked(upper, "\\");
             }
             Changed?.Invoke();
         }
@@ -105,6 +108,8 @@ namespace stoves3.basInt.csharp.core
                 if (!_drives.Remove(upper)) return false;
                 var toRemove = _files.Values.Where(f => f.DriveLetter == upper).Select(f => f.FullDosPath).ToList();
                 foreach (var k in toRemove) _files.Remove(k);
+                string prefix = $"{upper}:";
+                _directories.RemoveWhere(d => d.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                 if (CurrentDrive == upper)
                 {
                     CurrentDrive = 'C';
@@ -123,8 +128,134 @@ namespace stoves3.basInt.csharp.core
                 if (!_drives.ContainsKey(upper)) return;
                 CurrentDrive = upper;
                 CurrentDirectory = NormalizeDir(directory);
+                RegisterDirChainLocked(upper, CurrentDirectory);
             }
             Changed?.Invoke();
+        }
+
+        public string CreateDirectory(string dosPath)
+        {
+            var (drive, dir) = ResolveDirectoryPath(dosPath);
+            lock (_lock)
+            {
+                if (!_drives.ContainsKey(drive))
+                {
+                    MountDrive(drive, $"DISK_{drive}", VirtualDriveType.RamDisk, 16777216);
+                }
+                RegisterDirChainLocked(drive, dir);
+            }
+            Changed?.Invoke();
+            return FormatDirKey(drive, dir);
+        }
+
+        public bool DirectoryExists(string dosPath)
+        {
+            var (drive, dir) = ResolveDirectoryPath(dosPath);
+            string normDir = NormalizeDir(dir);
+            if (normDir == "\\")
+            {
+                lock (_lock) return _drives.ContainsKey(drive);
+            }
+            string key = FormatDirKey(drive, normDir);
+            string prefix = normDir + "\\";
+            lock (_lock)
+            {
+                if (_directories.Contains(key)) return true;
+                return _files.Values.Any(f =>
+                {
+                    if (f.DriveLetter != drive) return false;
+                    string fd = NormalizeDir(f.Directory);
+                    return fd.Equals(normDir, StringComparison.OrdinalIgnoreCase) ||
+                           fd.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+                });
+            }
+        }
+
+        public (char Drive, string Directory) ResolveDirectoryPath(string rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath))
+                return (CurrentDrive, CurrentDirectory);
+
+            string p = rawPath.Trim().Replace('/', '\\');
+            char drive = CurrentDrive;
+            if (p.Length >= 2 && p[1] == ':')
+            {
+                drive = char.ToUpperInvariant(p[0]);
+                p = p.Substring(2);
+                if (string.IsNullOrEmpty(p))
+                    return (drive, drive == CurrentDrive ? CurrentDirectory : "\\");
+            }
+
+            if (p.StartsWith("\\"))
+                return (drive, NormalizeDir(p));
+
+            string baseDir = drive == CurrentDrive ? CurrentDirectory : "\\";
+            return (drive, NormalizeDir(baseDir.TrimEnd('\\') + "\\" + p));
+        }
+
+        public List<string> GetAllDirectories()
+        {
+            lock (_lock)
+            {
+                return _directories.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+        }
+
+        public List<string> GetSubdirectories(char drive, string directory)
+        {
+            char upper = char.ToUpperInvariant(drive);
+            string normDir = NormalizeDir(directory);
+            string dirPrefix = normDir == "\\" ? $"{upper}:\\" : $"{upper}:{normDir}\\";
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            lock (_lock)
+            {
+                foreach (var d in _directories)
+                {
+                    if (!d.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) || d.Length <= dirPrefix.Length) continue;
+                    string rem = d.Substring(dirPrefix.Length);
+                    int slash = rem.IndexOf('\\');
+                    string child = slash >= 0 ? rem.Substring(0, slash) : rem;
+                    if (!string.IsNullOrEmpty(child)) result.Add(child.ToUpperInvariant());
+                }
+
+                string fileDirPrefix = normDir == "\\" ? "\\" : normDir + "\\";
+                foreach (var f in _files.Values)
+                {
+                    if (f.DriveLetter != upper) continue;
+                    string fd = NormalizeDir(f.Directory);
+                    if (fd.StartsWith(fileDirPrefix, StringComparison.OrdinalIgnoreCase) && fd.Length > fileDirPrefix.Length)
+                    {
+                        string rem = fd.Substring(fileDirPrefix.Length);
+                        int slash = rem.IndexOf('\\');
+                        string child = slash >= 0 ? rem.Substring(0, slash) : rem;
+                        if (!string.IsNullOrEmpty(child)) result.Add(child.ToUpperInvariant());
+                    }
+                }
+            }
+            return result.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private void RegisterDirChainLocked(char drive, string directory)
+        {
+            char upper = char.ToUpperInvariant(drive);
+            string norm = NormalizeDir(directory);
+            _directories.Add(FormatDirKey(upper, "\\"));
+            if (norm == "\\") return;
+
+            var parts = norm.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            string cur = "";
+            foreach (var part in parts)
+            {
+                cur += "\\" + part;
+                _directories.Add(FormatDirKey(upper, cur));
+            }
+        }
+
+        private static string FormatDirKey(char drive, string normDir)
+        {
+            string d = NormalizeDir(normDir);
+            return $"{char.ToUpperInvariant(drive)}:{d}".ToUpperInvariant();
         }
 
         public VirtualFileEntry WriteFile(string dosPath, byte[] bytes, string category = null)
@@ -136,6 +267,8 @@ namespace stoves3.basInt.csharp.core
                 {
                     MountDrive(drive, $"DISK_{drive}", VirtualDriveType.RamDisk, 16777216);
                 }
+
+                RegisterDirChainLocked(drive, dir);
 
                 var entry = new VirtualFileEntry
                 {
@@ -185,6 +318,39 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        public int DeleteMatchingFiles(string maskPath)
+        {
+            if (string.IsNullOrWhiteSpace(maskPath)) return 0;
+            var (drive, dir, pattern) = ParseDosPath(maskPath);
+            if (pattern == "*.*") pattern = "*";
+            string normDir = NormalizeDir(dir);
+            var rx = BuildWildcardRegex(pattern);
+
+            int count = 0;
+            lock (_lock)
+            {
+                var keys = _files.Values
+                    .Where(f => f.DriveLetter == drive && NormalizeDir(f.Directory).Equals(normDir, StringComparison.OrdinalIgnoreCase) && rx.IsMatch(f.FileName))
+                    .Select(f => f.FullDosPath)
+                    .ToList();
+                foreach (var k in keys)
+                {
+                    if (_files.Remove(k)) count++;
+                }
+            }
+            if (count > 0) Changed?.Invoke();
+            return count;
+        }
+
+        public static System.Text.RegularExpressions.Regex BuildWildcardRegex(string pattern)
+        {
+            string p = string.IsNullOrWhiteSpace(pattern) || pattern == "*.*" ? "*" : pattern;
+            string rxPattern = "^" + System.Text.RegularExpressions.Regex.Escape(p)
+                .Replace("\\*", ".*")
+                .Replace("\\?", ".") + "$";
+            return new System.Text.RegularExpressions.Regex(rxPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
         public bool MoveFile(string existingFullPath, char targetDrive, string targetDirectory)
         {
             lock (_lock)
@@ -197,6 +363,7 @@ namespace stoves3.basInt.csharp.core
                 existing.DriveLetter = upper;
                 existing.Directory = NormalizeDir(targetDirectory);
                 existing.ModifiedUtc = DateTime.UtcNow;
+                RegisterDirChainLocked(upper, existing.Directory);
                 _files[existing.FullDosPath] = existing;
             }
             Changed?.Invoke();
@@ -316,10 +483,20 @@ namespace stoves3.basInt.csharp.core
 
             lock (_lock)
             {
-                // Collect unique immediate child directories under normDir on this drive
+                // Collect unique immediate child directories under normDir on this drive (both explicit and implied by files)
                 if (includeDirs)
                 {
                     var childDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    string keyPrefix = normDir == "\\" ? $"{drive}:\\" : $"{drive}:{normDir}\\";
+                    foreach (var d in _directories)
+                    {
+                        if (!d.StartsWith(keyPrefix, StringComparison.OrdinalIgnoreCase) || d.Length <= keyPrefix.Length) continue;
+                        string remainder = d.Substring(keyPrefix.Length);
+                        int slashIdx = remainder.IndexOf('\\');
+                        string immediate = slashIdx >= 0 ? remainder.Substring(0, slashIdx) : remainder;
+                        if (!string.IsNullOrEmpty(immediate) && rx.IsMatch(immediate))
+                            childDirs.Add(immediate.ToUpperInvariant());
+                    }
                     foreach (var f in _files.Values)
                     {
                         if (f.DriveLetter != drive) continue;
@@ -405,10 +582,19 @@ namespace stoves3.basInt.csharp.core
         {
             if (string.IsNullOrWhiteSpace(dir) || dir == "\\" || dir == "/") return "\\";
             string d = dir.Trim().Replace('/', '\\').ToUpperInvariant();
-            if (!d.StartsWith("\\")) d = "\\" + d;
-            while (d.Contains("\\\\")) d = d.Replace("\\\\", "\\");
-            if (d.Length > 1 && d.EndsWith("\\")) d = d.TrimEnd('\\');
-            return d;
+            var segments = d.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            var stack = new List<string>(segments.Length);
+            foreach (var seg in segments)
+            {
+                if (seg == ".") continue;
+                if (seg == "..")
+                {
+                    if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+                    continue;
+                }
+                stack.Add(seg);
+            }
+            return stack.Count == 0 ? "\\" : "\\" + string.Join("\\", stack);
         }
 
         private static string BuildFullPath(char drive, string dir, string name)

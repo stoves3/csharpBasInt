@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using stoves3.basInt.csharp.basFuncs;
 using stoves3.basInt.csharp.core;
 
@@ -579,6 +580,19 @@ namespace stoves3.basInt.csharp.conversion
                 int labelLine = program.FindLabelLine(token.UpperText, token.Line, out string scopeDesc);
                 if (labelLine > 0)
                 {
+                    var refs = program.GetLabelReferences(token.UpperText, labelLine);
+                    string refNote = string.Empty;
+                    if (refs.Count == 0)
+                    {
+                        refNote = " Referenced 0 times.";
+                    }
+                    else if (refs.Count > 1)
+                    {
+                        var shownLines = refs.Take(5).Select(l => $"line {l}").ToList();
+                        string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
+                        refNote = $" Referenced {refs.Count} times: {string.Join(", ", shownLines)}{extra}.";
+                    }
+
                     string liveVarHint = null;
                     if (telemetry != null)
                     {
@@ -597,7 +611,7 @@ namespace stoves3.basInt.csharp.conversion
                         Term = $"Label: {token.Text}",
                         Category = "Program Label (GOTO / GOSUB / RESTORE Target)",
                         Syntax = $"{token.Text}:",
-                        Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.",
+                        Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.{refNote}",
                         DotNetMapping = $"Maps to C# label LBL_{token.UpperText}: (goto target).",
                         Example = $"GOTO {token.Text}",
                         RuntimeHint = liveVarHint ?? $"Jump to line {labelLine}"
