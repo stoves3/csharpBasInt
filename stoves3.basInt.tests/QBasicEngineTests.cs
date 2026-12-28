@@ -3054,6 +3054,169 @@ DEF SEG
             Assert.Contains("GLOBAL:ZZ", s5);
         }
 
+        [Fact]
+        public async Task PerProcedureDefInt_BeforeLaterDefSng_DecodesGifHeaderAndClosesHandle1()
+        {
+            // Minimal valid 2x2 2-color GIF87a (color 0 = black, color 1 = bright red 252,0,0)
+            byte[] gif =
+            {
+                (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'7', (byte)'a',
+                0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0xFC, 0x00, 0x00,
+                0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+                0x02, 0x03, 0x0C, 0x10, 0x05, 0x00, 0x3B
+            };
+
+            const string bas = """
+            SCREEN 13
+            drawGif "TINY.GIF"
+            savePalette "OUT"
+            LOCATE 10, 1
+            PRINT "OK"
+            END
+
+            SUB drawGif (gif$)
+            DEFINT A-Z
+            DIM Prefix(4095), Suffix(4095), OutStack(4095), shiftout%(8)
+            DIM Ybase AS LONG, powersof2(11) AS LONG, WorkCode AS LONG
+            FOR a% = 0 TO 7: shiftout%(8 - a%) = 2 ^ a%: NEXT a%
+            FOR a% = 0 TO 11: powersof2(a%) = 2 ^ a%: NEXT a%
+            a$ = gif$
+            OPEN a$ FOR BINARY AS #1
+            a$ = "      ": GET #1, , a$
+            GET #1, , TotalX: GET #1, , TotalY: GOSUB GetByte
+            NumColors = 2 ^ ((a% AND 7) + 1): NoPalette = (a% AND 128) = 0
+            GOSUB GetByte: Background = a%
+            GOSUB GetByte: IF a% <> 0 THEN PRINT "Bad screen descriptor.": GOTO subEnd
+            IF NoPalette = 0 THEN p$ = SPACE$(NumColors * 3): GET #1, , p$
+            DO
+                GOSUB GetByte
+                IF a% = 44 THEN
+                    EXIT DO
+                ELSEIF a% <> 33 THEN
+                    PRINT "Unknown extension type.": GOTO subEnd
+                END IF
+                GOSUB GetByte
+                DO: GOSUB GetByte: a$ = SPACE$(a%): GET #1, , a$: LOOP UNTIL a% = 0
+            LOOP
+            GET #1, , XStart: GET #1, , YStart: GET #1, , XLength: GET #1, , YLength
+            XEnd = XStart + XLength: YEnd = YStart + YLength: GOSUB GetByte
+            Interlaced = a% AND 64: PassNumber = 0: PassStep = 8
+            GOSUB GetByte
+            ClearCode = 2 ^ a%
+            EOSCode = ClearCode + 1
+            FirstCode = ClearCode + 2: NextCode = FirstCode
+            StartCodeSize = a% + 1: CodeSize = StartCodeSize
+            StartMaxCode = 2 ^ (a% + 1) - 1: MaxCode = StartMaxCode
+            BitsIn = 0: BlockSize = 0: BlockPointer = 1
+            x% = XStart: y% = YStart: Ybase = y% * 320&
+            DEF SEG = &HA000
+            IF NoPalette = 0 THEN
+                OUT &H3C7, 0: OUT &H3C8, 0
+                FOR a% = 1 TO NumColors * 3: OUT &H3C9, ASC(MID$(p$, a%, 1)) \ 4: NEXT a%
+            END IF
+            LINE (0, 0)-(319, 199), Background, BF
+            DO
+                GOSUB GetCode
+                IF Code <> EOSCode THEN
+                    IF Code = ClearCode THEN
+                        NextCode = FirstCode
+                        CodeSize = StartCodeSize
+                        MaxCode = StartMaxCode
+                        GOSUB GetCode
+                        CurCode = Code: LastCode = Code: LastPixel = Code
+                        IF x% < 320 THEN POKE x% + Ybase, LastPixel
+                        x% = x% + 1: IF x% = XEnd THEN GOSUB NextScanLine
+                    ELSE
+                        CurCode = Code: StackPointer = 0
+                        IF Code > NextCode THEN EXIT DO
+                        IF Code = NextCode THEN
+                            CurCode = LastCode
+                            OutStack(StackPointer) = LastPixel
+                            StackPointer = StackPointer + 1
+                        END IF
+                        DO WHILE CurCode >= FirstCode
+                            OutStack(StackPointer) = Suffix(CurCode)
+                            StackPointer = StackPointer + 1
+                            CurCode = Prefix(CurCode)
+                        LOOP
+                        LastPixel = CurCode
+                        IF x% < 320 THEN POKE x% + Ybase, LastPixel
+                        x% = x% + 1: IF x% = XEnd THEN GOSUB NextScanLine
+                        FOR a% = StackPointer - 1 TO 0 STEP -1
+                            IF x% < 320 THEN POKE x% + Ybase, OutStack(a%)
+                            x% = x% + 1: IF x% = XEnd THEN GOSUB NextScanLine
+                        NEXT a%
+                        IF NextCode < 4096 THEN
+                            Prefix(NextCode) = LastCode
+                            Suffix(NextCode) = LastPixel
+                            NextCode = NextCode + 1
+                            IF NextCode > MaxCode AND CodeSize < 12 THEN
+                                CodeSize = CodeSize + 1
+                                MaxCode = MaxCode * 2 + 1
+                            END IF
+                        END IF
+                        LastCode = Code
+                    END IF
+                END IF
+            LOOP UNTIL DoneFlag OR Code = EOSCode
+            CLOSE #1
+            EXIT SUB
+            GetByte: a$ = " ": GET #1, , a$: a% = ASC(a$): RETURN
+            NextScanLine:
+                y% = y% + 1
+                x% = XStart: Ybase = y% * 320&: DoneFlag = y% > 199
+            RETURN
+            GetCode:
+                IF BitsIn = 0 THEN GOSUB ReadBufferedByte: LastChar = a%: BitsIn = 8
+                WorkCode = LastChar \ shiftout%(BitsIn)
+                DO WHILE CodeSize > BitsIn
+                    GOSUB ReadBufferedByte: LastChar = a%
+                    WorkCode = WorkCode OR LastChar * powersof2(BitsIn)
+                    BitsIn = BitsIn + 8
+                LOOP
+                BitsIn = BitsIn - CodeSize
+                Code = WorkCode AND MaxCode
+            RETURN
+            ReadBufferedByte:
+                IF BlockPointer > BlockSize THEN
+                    GOSUB GetByte: BlockSize = a%
+                    a$ = SPACE$(BlockSize): GET #1, , a$
+                    BlockPointer = 1
+                END IF
+                a% = ASC(MID$(a$, BlockPointer, 1)): BlockPointer = BlockPointer + 1
+            RETURN
+            subEnd:
+            END SUB
+
+            DEFSNG A-Z
+            SUB savePalette (file$)
+            OPEN file$ + ".pal" FOR OUTPUT AS #1
+            PRINT #1, "DONE"
+            CLOSE #1
+            END SUB
+            """;
+
+            var host = new ScriptedTestHost();
+            host.FileSystem.WriteFile("C:\\QBASIC\\TINY.GIF", gif, "Data");
+            var prog = QBasicParser.Parse(bas, "GIFTEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.DoesNotContain("Unknown extension type", screen);
+            Assert.DoesNotContain("Bad screen descriptor", screen);
+            Assert.Contains("OK", screen);
+            Assert.Equal(1, host.Screen.GetPixelColor(0, 0));
+            Assert.Equal(0, host.Screen.GetPixelColor(1, 0));
+            Assert.Equal(0, host.Screen.GetPixelColor(0, 1));
+            Assert.Equal(1, host.Screen.GetPixelColor(1, 1));
+            Assert.Equal((byte)252, host.Screen.GetPaletteColor(1).R);
+            Assert.True(host.FileSystem.TryGetFile("C:\\QBASIC\\OUT.PAL", out _));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

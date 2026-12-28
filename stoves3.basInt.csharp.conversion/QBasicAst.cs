@@ -363,13 +363,17 @@ namespace stoves3.basInt.csharp.conversion
         public List<string> ParseWarnings { get; } = new List<string>();
 
         public QBasicDataType ResolveDefaultType(string varName)
+            => ResolveDefaultType(varName, DefaultLetterTypes);
+
+        public QBasicDataType ResolveDefaultType(string varName, IReadOnlyDictionary<char, QBasicDataType> scopeDefaults)
         {
             if (string.IsNullOrEmpty(varName)) return QBasicDataType.Single;
             char last = varName[^1];
             if (last == '$' || last == '%' || last == '&' || last == '#' || last == '!')
                 return QBasicValue.InferTypeFromName(varName);
             char first = char.ToUpperInvariant(varName[0]);
-            if (DefaultLetterTypes.TryGetValue(first, out var defType))
+            var map = scopeDefaults ?? DefaultLetterTypes;
+            if (map.TryGetValue(first, out var defType))
                 return defType;
             return QBasicDataType.Single;
         }
@@ -406,6 +410,7 @@ namespace stoves3.basInt.csharp.conversion
         public bool IsStatic { get; set; }
         public List<string> Parameters { get; } = new List<string>();
         public Dictionary<string, string> ParameterTypes { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
         public List<BasStatement> Body { get; } = new List<BasStatement>();
         public int StartLine { get; init; }
         public int EndLine { get; set; }

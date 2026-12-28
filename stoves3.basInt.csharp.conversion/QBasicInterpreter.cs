@@ -339,6 +339,7 @@ namespace stoves3.basInt.csharp.conversion
             public bool IsMain { get; init; }
             public List<BasStatement> ProcedureStatements { get; set; }
             public Dictionary<string, int> ProcedureLabelIndex { get; set; }
+            public IReadOnlyDictionary<char, QBasicDataType> DefaultLetterTypes { get; init; }
         }
 
         private class DgroupStringBinding
@@ -1003,7 +1004,7 @@ namespace stoves3.basInt.csharp.conversion
                                 lowers[i] = i < decl.LowerBounds.Count ? EvalExpr(decl.LowerBounds[i], frame).AsInt() : _program.OptionBase;
                                 uppers[i] = Math.Max(lowers[i], EvalExpr(decl.Dimensions[i], frame).AsInt());
                             }
-                            var type = ParseExplicitType(decl.ExplicitType, decl.Name);
+                            var type = ParseExplicitType(decl.ExplicitType, decl.Name, isGlobalScope ? null : frame);
                             AllocateArray(decl.Name, lowers, uppers, type, isUdt ? decl.ExplicitType : null, decl.FixedStringLength);
                         }
                         else if (isUdt)
@@ -1036,7 +1037,7 @@ namespace stoves3.basInt.csharp.conversion
                         }
                         else
                         {
-                            var type = ParseExplicitType(decl.ExplicitType, decl.Name);
+                            var type = ParseExplicitType(decl.ExplicitType, decl.Name, isGlobalScope ? null : frame);
                             lock (_stateLock)
                             {
                                 if (isGlobalScope)
@@ -1346,7 +1347,7 @@ namespace stoves3.basInt.csharp.conversion
                     double start = EvalExpr(forStmt.StartExpr, frame).AsDouble();
                     double end = EvalExpr(forStmt.EndExpr, frame).AsDouble();
                     double step = forStmt.StepExpr != null ? EvalExpr(forStmt.StepExpr, frame).AsDouble() : 1.0;
-                    var varType = _program.ResolveDefaultType(forStmt.LoopVar);
+                    var varType = _program.ResolveDefaultType(forStmt.LoopVar, frame?.DefaultLetterTypes);
                     SetVariable(forStmt.LoopVar, QBasicValue.FromNumber(start, varType), frame);
 
                     while (true)
@@ -2271,7 +2272,7 @@ namespace stoves3.basInt.csharp.conversion
                     !kv.Value.Equals("ANY", StringComparison.OrdinalIgnoreCase) &&
                     !_program.UserTypes.ContainsKey(kv.Value))
                 {
-                    subFrame.LocalVarTypes[CanonicalVarKey(kv.Key)] = ParseExplicitType(kv.Value, kv.Key);
+                    subFrame.LocalVarTypes[CanonicalVarKey(kv.Key)] = ParseExplicitType(kv.Value, kv.Key, subFrame);
                 }
             }
         }
@@ -2300,7 +2301,8 @@ namespace stoves3.basInt.csharp.conversion
                 CurrentBasLine = proc.StartLine,
                 ReturnBasLine = callLine,
                 IsStaticProcedure = proc.IsStatic,
-                IsMain = false
+                IsMain = false,
+                DefaultLetterTypes = proc.DefaultLetterTypes
             };
             PopulateFrameParameterTypes(proc, subFrame);
 
@@ -2344,7 +2346,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     var defType = subFrame.LocalVarTypes.TryGetValue(paramName, out var pDt)
                         ? pDt
-                        : _program.ResolveDefaultType(rawParamName);
+                        : _program.ResolveDefaultType(rawParamName, proc.DefaultLetterTypes);
                     subFrame.Locals[paramName] = defType == QBasicDataType.String
                         ? QBasicValue.FromString("")
                         : QBasicValue.FromNumber(0, defType);
@@ -2386,7 +2388,8 @@ namespace stoves3.basInt.csharp.conversion
                 Kind = "FUNCTION",
                 CurrentBasLine = fn.StartLine,
                 IsStaticProcedure = fn.IsStatic,
-                IsMain = false
+                IsMain = false,
+                DefaultLetterTypes = fn.DefaultLetterTypes
             };
             PopulateFrameParameterTypes(fn, fnFrame);
 
@@ -2417,7 +2420,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     var defType = fnFrame.LocalVarTypes.TryGetValue(paramKey, out var pDt)
                         ? pDt
-                        : _program.ResolveDefaultType(rawParam);
+                        : _program.ResolveDefaultType(rawParam, fn.DefaultLetterTypes);
                     fnFrame.Locals[paramKey] = defType == QBasicDataType.String
                         ? QBasicValue.FromString("")
                         : QBasicValue.FromNumber(0, defType);
@@ -2961,7 +2964,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     frame.LocalFixedStringLens.TryGetValue(key, out fixedStringLen);
                     if (frame.LocalVarTypes.TryGetValue(key, out var lt)) return lt;
-                    return _program.ResolveDefaultType(name);
+                    return _program.ResolveDefaultType(name, frame.DefaultLetterTypes);
                 }
                 _globalFixedStringLens.TryGetValue(key, out fixedStringLen);
                 if (_globalVarTypes.TryGetValue(key, out var gt)) return gt;
@@ -3067,7 +3070,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
                 if (frame.Locals.TryGetValue(key, out var l)) return l;
                 frame.LocalFixedStringLens.TryGetValue(key, out int lFixed);
-                var lType = frame.LocalVarTypes.TryGetValue(key, out var lt) ? lt : _program.ResolveDefaultType(name);
+                var lType = frame.LocalVarTypes.TryGetValue(key, out var lt) ? lt : _program.ResolveDefaultType(name, frame.DefaultLetterTypes);
                 var localDef = lType == QBasicDataType.String
                     ? QBasicValue.FromString(lFixed > 0 ? new string(' ', lFixed) : "")
                     : QBasicValue.FromNumber(0, lType);
@@ -3101,7 +3104,7 @@ namespace stoves3.basInt.csharp.conversion
                     frame.LocalFixedStringLens.TryGetValue(key, out fixedLen);
                     if (!frame.LocalVarTypes.TryGetValue(key, out targetType))
                     {
-                        targetType = _program.ResolveDefaultType(name);
+                        targetType = _program.ResolveDefaultType(name, frame.DefaultLetterTypes);
                     }
                 }
                 else
@@ -3820,9 +3823,9 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
-        private QBasicDataType ParseExplicitType(string explicitType, string varName)
+        private QBasicDataType ParseExplicitType(string explicitType, string varName, ExecutionFrame frame = null)
         {
-            if (string.IsNullOrWhiteSpace(explicitType)) return _program.ResolveDefaultType(varName);
+            if (string.IsNullOrWhiteSpace(explicitType)) return _program.ResolveDefaultType(varName, frame?.DefaultLetterTypes);
             return explicitType.ToUpperInvariant() switch
             {
                 "STRING" => QBasicDataType.String,
@@ -3830,7 +3833,7 @@ namespace stoves3.basInt.csharp.conversion
                 "LONG" => QBasicDataType.Long,
                 "DOUBLE" => QBasicDataType.Double,
                 "SINGLE" => QBasicDataType.Single,
-                _ => _program.ResolveDefaultType(varName)
+                _ => _program.ResolveDefaultType(varName, frame?.DefaultLetterTypes)
             };
         }
 

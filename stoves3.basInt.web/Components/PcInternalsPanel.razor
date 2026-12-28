@@ -521,6 +521,17 @@
                         <input class="mini-input" placeholder="\DATA" @bind="_newDirInput" />
                         <button type="button" class="btn btn-ghost btn-xs" @onclick="ApplyWorkingDir">Set Dir</button>
                     </div>
+
+                    @{
+                        var vfsDirs = Session.FileSystem.GetAllDirectories();
+                    }
+                    <div class="open-handles-box" id="vfs-directories-list">
+                        <strong>Directories (@vfsDirs.Count):</strong>
+                        @foreach (var dirPath in vfsDirs)
+                        {
+                            <span class="handle-pill mono">@dirPath</span>
+                        }
+                    </div>
                 </div>
 
                 <div class="files-column">
@@ -536,7 +547,7 @@
                         </label>
                     </div>
 
-                    <table class="data-table compact">
+                    <table class="data-table compact vfs-tree-table">
                         <thead>
                             <tr>
                                 <th>DOS Path</th>
@@ -546,40 +557,53 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var f in Session.FileSystem.GetAllFiles())
+                            @foreach (var row in BuildVfsDisplayRows())
                             {
-                                <tr>
-                                    <td class="mono strong">@f.FullDosPath</td>
-                                    <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
-                                    <td class="mono">@f.Content.Length.ToString("N0") B</td>
-                                    <td class="file-actions">
-                                        <select class="hw-select xs" value="@f.DriveLetter" @onchange="e => MoveFileToDrive(f.FullDosPath, e.Value?.ToString())">
-                                            @foreach (var d in Session.FileSystem.GetDrives())
+                                if (row.IsFolder)
+                                {
+                                    bool isExpanded = _expandedFolders.Contains(row.FullPath);
+                                    <tr class="vfs-folder-row @(isExpanded ? "is-expanded" : "")">
+                                        <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;">
+                                            <button type="button"
+                                                    class="vfs-folder-toggle"
+                                                    aria-expanded="@(isExpanded ? "true" : "false")"
+                                                    data-folder-path="@row.FullPath"
+                                                    title="@(isExpanded ? $"Collapse {row.FullPath}" : $"Expand {row.FullPath}")"
+                                                    @onclick="() => ToggleFolder(row.FullPath)">
+                                                <span class="vfs-caret" aria-hidden="true">@(isExpanded ? "▾" : "▸")</span>
+                                                <span class="vfs-folder-label">@row.Label</span>
+                                            </button>
+                                        </td>
+                                        <td><span class="cat-badge cat-dir">Folder</span></td>
+                                        <td class="mono muted">@(row.DescendantCount == 0 ? "Empty" : row.DescendantCount == 1 ? "1 item" : $"{row.DescendantCount} items")</td>
+                                        <td class="file-actions muted">—</td>
+                                    </tr>
+                                }
+                                else
+                                {
+                                    var f = row.File;
+                                    <tr class="vfs-file-row">
+                                        <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;" title="@f.FullDosPath">@row.Label</td>
+                                        <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
+                                        <td class="mono">@f.Content.Length.ToString("N0") B</td>
+                                        <td class="file-actions">
+                                            <select class="hw-select xs" value="@f.DriveLetter" @onchange="e => MoveFileToDrive(f.FullDosPath, e.Value?.ToString())">
+                                                @foreach (var d in Session.FileSystem.GetDrives())
+                                                {
+                                                    <option value="@d.Letter">@(d.Letter):</option>
+                                                }
+                                            </select>
+                                            @if (f.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
                                             {
-                                                <option value="@d.Letter">@(d.Letter):</option>
+                                                <button type="button" class="btn btn-primary btn-xs" @onclick="() => LoadBasFromVfs(f)">Load</button>
                                             }
-                                        </select>
-                                        @if (f.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            <button type="button" class="btn btn-primary btn-xs" @onclick="() => LoadBasFromVfs(f)">Load</button>
-                                        }
-                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="() => DeleteVfsFile(f.FullDosPath)">Delete</button>
-                                    </td>
-                                </tr>
+                                            <button type="button" class="btn btn-ghost btn-xs" @onclick="() => DeleteVfsFile(f.FullDosPath)">Delete</button>
+                                        </td>
+                                    </tr>
+                                }
                             }
                         </tbody>
                     </table>
-
-                    @{
-                        var vfsDirs = Session.FileSystem.GetAllDirectories();
-                    }
-                    <div class="open-handles-box" id="vfs-directories-list">
-                        <strong>Directories (@vfsDirs.Count):</strong>
-                        @foreach (var dirPath in vfsDirs)
-                        {
-                            <span class="handle-pill mono">@dirPath</span>
-                        }
-                    </div>
 
                     @if (Telemetry?.OpenFileHandles.Count > 0)
                     {
@@ -944,5 +968,170 @@
         });
 
         await ProgramLoaded.InvokeAsync();
+    }
+
+    private readonly HashSet<string> _expandedFolders = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class VfsDisplayRow
+    {
+        public bool IsFolder { get; init; }
+        public string FullPath { get; init; } = string.Empty;
+        public string Label { get; init; } = string.Empty;
+        public int Depth { get; init; }
+        public int DescendantCount { get; init; }
+        public VirtualFileEntry File { get; init; }
+    }
+
+    private void ToggleFolder(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return;
+        if (!_expandedFolders.Remove(fullPath))
+            _expandedFolders.Add(fullPath);
+    }
+
+    private List<VfsDisplayRow> BuildVfsDisplayRows()
+    {
+        var allFiles = Session.FileSystem.GetAllFiles();
+        var allDirs = Session.FileSystem.GetAllDirectories();
+
+        // Collect every non-root folder path (plus implied parent folders for files/nested directories)
+        var folderSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void RegisterDirAndParents(string rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+            string norm = rawPath.Replace('/', '\\').TrimEnd('\\');
+            // Skip drive roots like "C:"
+            if (norm.Length <= 2 || norm[1] != ':') return;
+            while (norm.Length > 2)
+            {
+                folderSet.Add(norm);
+                int slash = norm.LastIndexOf('\\');
+                if (slash <= 2) break;
+                norm = norm.Substring(0, slash);
+            }
+        }
+
+        foreach (var d in allDirs) RegisterDirAndParents(d);
+        foreach (var f in allFiles)
+        {
+            string dirPart = $"{f.DriveLetter}:{f.Directory}";
+            RegisterDirAndParents(dirPart);
+        }
+
+        static string ParentKey(string fullFolder)
+        {
+            int slash = fullFolder.LastIndexOf('\\');
+            return slash <= 2 ? fullFolder.Substring(0, 2) + "\\" : fullFolder.Substring(0, slash);
+        }
+
+        var subDirsByParent = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var topFolders = new List<string>();
+        foreach (var folder in folderSet.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            string parent = ParentKey(folder);
+            if (parent.Length == 3 && parent.EndsWith("\\"))
+            {
+                topFolders.Add(folder);
+            }
+            else
+            {
+                if (!subDirsByParent.TryGetValue(parent, out var list))
+                {
+                    list = new List<string>();
+                    subDirsByParent[parent] = list;
+                }
+                list.Add(folder);
+            }
+        }
+
+        var filesByDir = new Dictionary<string, List<VirtualFileEntry>>(StringComparer.OrdinalIgnoreCase);
+        var rootFiles = new List<VirtualFileEntry>();
+        foreach (var f in allFiles.OrderBy(x => x.FullDosPath, StringComparer.OrdinalIgnoreCase))
+        {
+            string normDir = (f.Directory ?? "\\").Replace('/', '\\').TrimEnd('\\');
+            if (string.IsNullOrEmpty(normDir))
+            {
+                rootFiles.Add(f);
+            }
+            else
+            {
+                string key = $"{f.DriveLetter}:{normDir}";
+                if (!filesByDir.TryGetValue(key, out var list))
+                {
+                    list = new List<VirtualFileEntry>();
+                    filesByDir[key] = list;
+                }
+                list.Add(f);
+            }
+        }
+
+        var countMemo = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int CountDescendants(string folderPath)
+        {
+            if (countMemo.TryGetValue(folderPath, out int cached)) return cached;
+            int total = 0;
+            if (filesByDir.TryGetValue(folderPath, out var fl)) total += fl.Count;
+            if (subDirsByParent.TryGetValue(folderPath, out var dl))
+            {
+                total += dl.Count;
+                foreach (var child in dl) total += CountDescendants(child);
+            }
+            countMemo[folderPath] = total;
+            return total;
+        }
+
+        var rows = new List<VfsDisplayRow>();
+        void EmitFolder(string folderPath, int depth)
+        {
+            int slash = folderPath.LastIndexOf('\\');
+            string label = depth == 0 ? folderPath : folderPath.Substring(slash + 1);
+            rows.Add(new VfsDisplayRow
+            {
+                IsFolder = true,
+                FullPath = folderPath,
+                Label = label,
+                Depth = depth,
+                DescendantCount = CountDescendants(folderPath)
+            });
+
+            if (!_expandedFolders.Contains(folderPath)) return;
+
+            if (subDirsByParent.TryGetValue(folderPath, out var children))
+            {
+                foreach (var child in children)
+                    EmitFolder(child, depth + 1);
+            }
+            if (filesByDir.TryGetValue(folderPath, out var files))
+            {
+                foreach (var file in files)
+                {
+                    rows.Add(new VfsDisplayRow
+                    {
+                        IsFolder = false,
+                        FullPath = file.FullDosPath,
+                        Label = file.FileName,
+                        Depth = depth + 1,
+                        File = file
+                    });
+                }
+            }
+        }
+
+        foreach (var tf in topFolders)
+            EmitFolder(tf, 0);
+
+        foreach (var rf in rootFiles)
+        {
+            rows.Add(new VfsDisplayRow
+            {
+                IsFolder = false,
+                FullPath = rf.FullDosPath,
+                Label = rf.FullDosPath,
+                Depth = 0,
+                File = rf
+            });
+        }
+
+        return rows;
     }
 }

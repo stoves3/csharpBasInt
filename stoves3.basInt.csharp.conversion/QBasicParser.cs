@@ -19,6 +19,9 @@ namespace stoves3.basInt.csharp.conversion
         private readonly QBasicProgram _program;
         private int _pos;
         private int _pendingNextCount;
+        private readonly Dictionary<char, QBasicDataType> _currentDefaultLetterTypes = new();
+        private BasProcedure _activeProcedure;
+        private bool _seenFirstProcedure;
 
         private QBasicParser(string sourceText, string programName)
         {
@@ -429,12 +432,15 @@ namespace stoves3.basInt.csharp.conversion
 
             string name = Advance().UpperText;
             RegisterDeclaredProcedure(name);
+            _seenFirstProcedure = true;
             var proc = new BasProcedure
             {
                 Name = name,
                 IsFunction = isFunc,
                 StartLine = startLine
             };
+            foreach (var kv in _currentDefaultLetterTypes)
+                proc.DefaultLetterTypes[kv.Key] = kv.Value;
 
             if (MatchKind(QBasicTokenKind.LParen))
             {
@@ -469,35 +475,44 @@ namespace stoves3.basInt.csharp.conversion
             proc.IsStatic = MatchKeyword("STATIC");
             SkipToEndOfLine();
 
-            while (!IsAtEnd)
+            var prevActiveProc = _activeProcedure;
+            _activeProcedure = proc;
+            try
             {
-                SkipEmptyLinesAndColons();
-                if (IsAtEnd) break;
-
-                int beforePos = _pos;
-                if (CheckKeyword("END") && (Peek().UpperText == "SUB" || Peek().UpperText == "FUNCTION"))
+                while (!IsAtEnd)
                 {
-                    proc.EndLine = Current.Line;
-                    Advance(); // END
-                    Advance(); // SUB/FUNCTION
-                    SkipToEndOfLine();
-                    break;
-                }
+                    SkipEmptyLinesAndColons();
+                    if (IsAtEnd) break;
 
-                // Guard: if a new SUB/FUNCTION starts without END SUB on the previous one, terminate cleanly!
-                if (IsProcedureStart())
-                {
-                    proc.EndLine = Current.Line;
-                    break;
-                }
+                    int beforePos = _pos;
+                    if (CheckKeyword("END") && (Peek().UpperText == "SUB" || Peek().UpperText == "FUNCTION"))
+                    {
+                        proc.EndLine = Current.Line;
+                        Advance(); // END
+                        Advance(); // SUB/FUNCTION
+                        SkipToEndOfLine();
+                        break;
+                    }
 
-                ParseLineStatements(proc.Body);
+                    // Guard: if a new SUB/FUNCTION starts without END SUB on the previous one, terminate cleanly!
+                    if (IsProcedureStart())
+                    {
+                        proc.EndLine = Current.Line;
+                        break;
+                    }
 
-                if (_pos == beforePos && !IsAtEnd)
-                {
-                    var stuck = Advance();
-                    _program.ParseWarnings.Add($"Line {stuck.Line}: skipped unexpected token '{stuck.Text}' in {proc.Name}.");
+                    ParseLineStatements(proc.Body);
+
+                    if (_pos == beforePos && !IsAtEnd)
+                    {
+                        var stuck = Advance();
+                        _program.ParseWarnings.Add($"Line {stuck.Line}: skipped unexpected token '{stuck.Text}' in {proc.Name}.");
+                    }
                 }
+            }
+            finally
+            {
+                _activeProcedure = prevActiveProc;
             }
 
             if (proc.EndLine == 0) proc.EndLine = Current.Line;
@@ -1100,7 +1115,17 @@ namespace stoves3.basInt.csharp.conversion
                             end = char.ToUpperInvariant(Advance().Text[0]);
                     }
                     for (char c = start; c <= end && c <= 'Z'; c++)
-                        _program.DefaultLetterTypes[c] = dt;
+                    {
+                        _currentDefaultLetterTypes[c] = dt;
+                        if (_activeProcedure != null)
+                        {
+                            _activeProcedure.DefaultLetterTypes[c] = dt;
+                        }
+                        else if (!_seenFirstProcedure)
+                        {
+                            _program.DefaultLetterTypes[c] = dt;
+                        }
+                    }
                 }
                 else
                 {
