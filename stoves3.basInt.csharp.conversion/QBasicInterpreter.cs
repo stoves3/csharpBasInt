@@ -1180,14 +1180,10 @@ namespace stoves3.basInt.csharp.conversion
                     int cs = scr.ColorSwitch != null ? EvalExpr(scr.ColorSwitch, frame).AsInt() : 0;
                     int ap = scr.ActivePage != null ? EvalExpr(scr.ActivePage, frame).AsInt() : _host.Screen.ActivePage;
                     int vp = scr.VisualPage != null ? EvalExpr(scr.VisualPage, frame).AsInt() : _host.Screen.VisualPage;
-                    int prevMode = _host.Screen.ScreenModeNumber;
                     _host.Screen.SetScreenMode(mode, cs, ap, vp);
-                    if (mode != prevMode)
-                    {
-                        _drawScale = 4;
-                        _drawAngleDeg = 0;
-                        _drawColor = -1;
-                    }
+                    _drawScale = 4;
+                    _drawAngleDeg = 0;
+                    _drawColor = -1;
                     return FlowSignal.None;
                 }
 
@@ -2071,7 +2067,9 @@ namespace stoves3.basInt.csharp.conversion
                     _host.Screen.SetLastGfxCursor(targetX, targetY);
                 return;
             }
-            int col = _drawColor >= 0 ? _drawColor : _host.Screen.CurrentForeground;
+            int col = _drawColor >= 0
+                ? _drawColor
+                : (_host.Screen.LastGfxColor >= 0 ? _host.Screen.LastGfxColor : _host.Screen.CurrentForeground);
             _host.Screen.DrawLine(startX, startY, targetX, targetY, col, isBox: false, filled: false);
             if (returnToStart)
                 _host.Screen.SetLastGfxCursor(startX, startY);

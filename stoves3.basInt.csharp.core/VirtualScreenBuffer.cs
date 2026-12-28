@@ -219,6 +219,7 @@ namespace stoves3.basInt.csharp.core
         /// <summary>Last graphics cursor X/Y (for relative STEP coordinates).</summary>
         public int LastGfxX { get; private set; }
         public int LastGfxY { get; private set; }
+        public int LastGfxColor { get; private set; } = -1;
 
         public void SetLastGfxCursor(int x, int y)
         {
@@ -518,6 +519,7 @@ namespace stoves3.basInt.csharp.core
                     _lastPcopySummary = "None yet";
                     LastGfxX = PixelWidth / 2;
                     LastGfxY = PixelHeight / 2;
+                    LastGfxColor = -1;
                     InitDefaultPalette();
                     GraphicsCommands.Clear();
                     AllocateAllPagesInternal(spec.IsGraphics);
@@ -695,6 +697,8 @@ namespace stoves3.basInt.csharp.core
                 if ((mode == 0 || mode == 1) && ActivePixels.Length > 0)
                 {
                     Array.Clear(ActivePixels, 0, ActivePixels.Length);
+                    LastGfxX = PixelWidth / 2;
+                    LastGfxY = PixelHeight / 2;
                     if (ActivePage == VisualPage)
                     {
                         _graphicsOpsCount = 0;
@@ -1059,6 +1063,9 @@ namespace stoves3.basInt.csharp.core
             {
                 EnsurePixelBuffer();
                 var pixels = ActivePixels;
+                LastGfxX = startX;
+                LastGfxY = startY;
+                LastGfxColor = fill;
                 if ((uint)startX >= (uint)PixelWidth || (uint)startY >= (uint)PixelHeight) return;
 
                 byte targetColor = pixels[startY * PixelWidth + startX];
@@ -1071,7 +1078,7 @@ namespace stoves3.basInt.csharp.core
                 else
                 {
                     if (targetColor == fill) return;
-                    ScanlineFloodFill(pixels, startX, startY, fill, p => p == targetColor);
+                    ScanlineFloodFill(pixels, startX, startY, fill, p => p != fill);
                 }
 
                 _pageDirty[ActivePage] = true;
@@ -1275,6 +1282,8 @@ namespace stoves3.basInt.csharp.core
                 var pixels = ActivePixels;
                 dstX += _gfxOriginX;
                 dstY += _gfxOriginY;
+                LastGfxX = dstX;
+                LastGfxY = dstY;
                 int rawW = spriteBytes[0] | (spriteBytes[1] << 8);
                 int h = spriteBytes[2] | (spriteBytes[3] << 8);
                 if (rawW <= 0 || h <= 0) return;

@@ -3345,6 +3345,129 @@ DEF SEG
             Assert.Equal(15, host.Screen.GetPixelColor(5, 5));
         }
 
+        [Fact]
+        public async Task BlueNova_DrawPaintCursorAndScreenReset_MatchesReference()
+        {
+            const string bas = """
+            DECLARE SUB CENTER1 (L!, C$)
+            DECLARE SUB MAINMENU ()
+            DECLARE SUB BACKGROUND ()
+            SCREEN 7, , , 1
+            CLS
+            PAINT (1, 1), 11
+            BLUENT$ = "A3C0G10D15F5NU25D20L10NE10R13D3R2U3NL2R2D3NL2U3R2U20NG3E2H2NH3U22H4BD20P1,0BL9P1,0BD27P1,0C0BR8BD5P1,0BR2P1,0"
+            DRAW "BD20BR70": DRAW "X" + VARPTR$(BLUENT$)
+            DIM BLUENT2%(1 TO 1000)
+            DIM CLEARSH%(1 TO 1000)
+            GET (6, 9)-(71, 26), BLUENT2%
+            GET (75, 9)-(140, 26), CLEARSH%
+            CLS
+            SCREEN 7, , , 0
+            BACKGROUND
+            PUT (125, 50), BLUENT2%, PSET
+            DIM TITLEPIC%(1 TO 2000)
+            GET (115, 45)-(200, 120), TITLEPIC%
+            END
+
+            SUB BACKGROUND
+            PAINT (1, 1), 11
+            CIRCLE (150, 100), 30, 14
+            PAINT (150, 100), 14
+            LINE (0, 100)-(400, 100), 10
+            PAINT (1, 150), 10
+            DRAW "U50L1"
+            DRAW "C8E20F20E20F20E20F20E20F20E20F20E20F20E20F20E20F20"
+            LINE (0, 100)-(400, 100), 8
+            X = 4: PAINT (X, 99), 8
+            FOR B = 1 TO 8
+            X = X + 43
+            PAINT (X, 99), 8
+            NEXT
+            END SUB
+
+            SUB CENTER1 (L!, C$)
+                LOCATE L!, 20 - LEN(C$) / 2: PRINT C$
+            END SUB
+
+            SUB MAINMENU
+            CENTER1 15, "BEGIN MISSION"
+            CENTER1 17, "INSTRUCTIONS"
+            CENTER1 19, " HIGH SCORES"
+            CENTER1 21, "EXIT"
+            CENTER1 23, "(PRESS 'S' TO MAKE SELECTION.)"
+            END SUB
+            """;
+
+            var host = new ScriptedTestHost();
+            var prog = QBasicParser.Parse(bas, "BLUENOVA.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+
+            // Sky at top MUST be cyan (11), NOT flooded grey (8)
+            Assert.Equal(11, host.Screen.GetPixelColor(10, 10));
+            Assert.Equal(11, host.Screen.GetPixelColor(160, 20));
+            Assert.Equal(11, host.Screen.GetPixelColor(300, 20));
+            // Ground MUST be green (10)
+            Assert.Equal(10, host.Screen.GetPixelColor(10, 150));
+            Assert.Equal(10, host.Screen.GetPixelColor(200, 180));
+            // Mountains MUST be filled grey (8) inside their peaks
+            Assert.Equal(8, host.Screen.GetPixelColor(20, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(60, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(100, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(140, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(180, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(220, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(260, 90));
+            Assert.Equal(8, host.Screen.GetPixelColor(300, 90));
+            // Yellow sun MUST appear above the mountains around (150, 75)
+            Assert.Equal(14, host.Screen.GetPixelColor(150, 75));
+            // Blue ship MUST be visible in the sky around (125..190, 50..67)
+            int blueShipPx = 0;
+            for (int y = 50; y <= 67; y++)
+                for (int x = 125; x <= 190; x++)
+                    if (host.Screen.GetPixelColor(x, y) == 1) blueShipPx++;
+            Assert.True(blueShipPx > 100, $"Expected >100 blue (1) ship pixels in PUT(125,50), got {blueShipPx}");
+
+            // Now run TITLESCREEN sequence and verify red ship cursor lands next to BEGIN MISSION (~x=60..82, y=104..132), NOT at x=300!
+            string titleBas = bas.Replace("END\n\nSUB BACKGROUND", """
+            CLS
+            COLOR 0, 0
+            PUT (110, 20), TITLEPIC%, PSET
+            COLOR 1
+            CENTER1 1, "THE HUNT FOR BLUE NOVA"
+            MAINMENU
+            TITLESEL$ = "A2C4NE8F8U4NL4U2R2U2NL2U2L2ND6U2NL4U3BL2BD8NL3U2L3D2BL3"
+            DRAW "BD94BL30"
+            DRAW "X" + VARPTR$(TITLESEL$)
+            END
+
+            SUB BACKGROUND
+            """);
+            var host2 = new ScriptedTestHost();
+            var interp2 = new QBasicInterpreter(QBasicParser.Parse(titleBas, "BLUENOVA_TITLE.BAS"), host2);
+            await interp2.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, interp2.Status);
+
+            int redInMenuSlot = 0;
+            int redOnFarRight = 0;
+            for (int y = 0; y < 200; y++)
+            {
+                for (int x = 0; x < 320; x++)
+                {
+                    if (host2.Screen.GetPixelColor(x, y) == 4)
+                    {
+                        if (x >= 55 && x <= 90 && y >= 100 && y <= 135) redInMenuSlot++;
+                        if (x >= 240) redOnFarRight++;
+                    }
+                }
+            }
+            Assert.True(redInMenuSlot > 15, $"Expected red cursor ship pixels near BEGIN MISSION (x=55..90, y=100..135), got {redInMenuSlot}");
+            Assert.Equal(0, redOnFarRight);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
