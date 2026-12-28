@@ -64,11 +64,19 @@ namespace stoves3.basInt.csharp.core
         private readonly Dictionary<string, VirtualFileEntry> _files = new Dictionary<string, VirtualFileEntry>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<int, OpenFileHandleInfo> _openHandles = new Dictionary<int, OpenFileHandleInfo>();
+        private long _version;
 
         public char CurrentDrive { get; private set; } = 'C';
         public string CurrentDirectory { get; private set; } = "\\QBASIC";
+        public long Version => System.Threading.Interlocked.Read(ref _version);
 
         public event Action Changed;
+
+        private void NotifyChanged()
+        {
+            System.Threading.Interlocked.Increment(ref _version);
+            Changed?.Invoke();
+        }
 
         public VirtualFileSystem()
         {
@@ -96,7 +104,7 @@ namespace stoves3.basInt.csharp.core
                 };
                 RegisterDirChainLocked(upper, "\\");
             }
-            Changed?.Invoke();
+            NotifyChanged();
         }
 
         public bool RemoveDrive(char letter)
@@ -116,7 +124,7 @@ namespace stoves3.basInt.csharp.core
                     CurrentDirectory = "\\QBASIC";
                 }
             }
-            Changed?.Invoke();
+            NotifyChanged();
             return true;
         }
 
@@ -130,7 +138,7 @@ namespace stoves3.basInt.csharp.core
                 CurrentDirectory = NormalizeDir(directory);
                 RegisterDirChainLocked(upper, CurrentDirectory);
             }
-            Changed?.Invoke();
+            NotifyChanged();
         }
 
         public string CreateDirectory(string dosPath)
@@ -144,7 +152,7 @@ namespace stoves3.basInt.csharp.core
                 }
                 RegisterDirChainLocked(drive, dir);
             }
-            Changed?.Invoke();
+            NotifyChanged();
             return FormatDirKey(drive, dir);
         }
 
@@ -280,7 +288,7 @@ namespace stoves3.basInt.csharp.core
                     ModifiedUtc = DateTime.UtcNow
                 };
                 _files[entry.FullDosPath] = entry;
-                Changed?.Invoke();
+                NotifyChanged();
                 return entry;
             }
         }
@@ -313,7 +321,7 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 bool removed = _files.Remove(full);
-                if (removed) Changed?.Invoke();
+                if (removed) NotifyChanged();
                 return removed;
             }
         }
@@ -338,7 +346,7 @@ namespace stoves3.basInt.csharp.core
                     if (_files.Remove(k)) count++;
                 }
             }
-            if (count > 0) Changed?.Invoke();
+            if (count > 0) NotifyChanged();
             return count;
         }
 
@@ -366,7 +374,7 @@ namespace stoves3.basInt.csharp.core
                 RegisterDirChainLocked(upper, existing.Directory);
                 _files[existing.FullDosPath] = existing;
             }
-            Changed?.Invoke();
+            NotifyChanged();
             return true;
         }
 
@@ -382,7 +390,7 @@ namespace stoves3.basInt.csharp.core
                     PositionBytes = 0
                 };
             }
-            Changed?.Invoke();
+            NotifyChanged();
         }
 
         public void UpdateHandlePosition(int handleNum, long pos)
@@ -402,7 +410,7 @@ namespace stoves3.basInt.csharp.core
             {
                 _openHandles.Remove(handleNum);
             }
-            Changed?.Invoke();
+            NotifyChanged();
         }
 
         public void ClearAllOpenHandles()
@@ -411,7 +419,7 @@ namespace stoves3.basInt.csharp.core
             {
                 _openHandles.Clear();
             }
-            Changed?.Invoke();
+            NotifyChanged();
         }
 
         public List<VirtualDrive> GetDrives()

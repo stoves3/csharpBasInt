@@ -532,6 +532,17 @@
                             <span class="handle-pill mono">@dirPath</span>
                         }
                     </div>
+
+                    @if (Telemetry?.OpenFileHandles.Count > 0)
+                    {
+                        <div class="open-handles-box" id="vfs-open-handles-list">
+                            <strong>Open File Handles:</strong>
+                            @foreach (var h in Telemetry.OpenFileHandles)
+                            {
+                                <span class="handle-pill">#@h.HandleNumber @h.DosPath (@h.Mode)</span>
+                            }
+                        </div>
+                    }
                 </div>
 
                 <div class="files-column">
@@ -562,20 +573,21 @@
                                 if (row.IsFolder)
                                 {
                                     bool isExpanded = _expandedFolders.Contains(row.FullPath);
+                                    string countText = row.DescendantCount == 0 ? "Empty" : row.DescendantCount == 1 ? "1 item" : $"{row.DescendantCount} items";
                                     <tr class="vfs-folder-row @(isExpanded ? "is-expanded" : "")">
                                         <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;">
                                             <button type="button"
                                                     class="vfs-folder-toggle"
                                                     aria-expanded="@(isExpanded ? "true" : "false")"
                                                     data-folder-path="@row.FullPath"
-                                                    title="@(isExpanded ? $"Collapse {row.FullPath}" : $"Expand {row.FullPath}")"
+                                                    title="@(isExpanded ? $"Collapse {row.FullPath}" : $"Expand {row.FullPath} ({countText}, {FormatBytes(row.TotalBytes)})")"
                                                     @onclick="() => ToggleFolder(row.FullPath)">
                                                 <span class="vfs-caret" aria-hidden="true">@(isExpanded ? "▾" : "▸")</span>
                                                 <span class="vfs-folder-label">@row.Label</span>
                                             </button>
                                         </td>
                                         <td><span class="cat-badge cat-dir">Folder</span></td>
-                                        <td class="mono muted">@(row.DescendantCount == 0 ? "Empty" : row.DescendantCount == 1 ? "1 item" : $"{row.DescendantCount} items")</td>
+                                        <td class="mono muted col-nowrap">@(isExpanded ? countText : $"{countText} · {FormatBytes(row.TotalBytes)}")</td>
                                         <td class="file-actions muted">—</td>
                                     </tr>
                                 }
@@ -585,7 +597,7 @@
                                     <tr class="vfs-file-row">
                                         <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;" title="@f.FullDosPath">@row.Label</td>
                                         <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
-                                        <td class="mono">@f.Content.Length.ToString("N0") B</td>
+                                        <td class="mono col-nowrap">@f.Content.Length.ToString("N0") B</td>
                                         <td class="file-actions">
                                             <select class="hw-select xs" value="@f.DriveLetter" @onchange="e => MoveFileToDrive(f.FullDosPath, e.Value?.ToString())">
                                                 @foreach (var d in Session.FileSystem.GetDrives())
@@ -604,17 +616,6 @@
                             }
                         </tbody>
                     </table>
-
-                    @if (Telemetry?.OpenFileHandles.Count > 0)
-                    {
-                        <div class="open-handles-box">
-                            <strong>Open File Handles:</strong>
-                            @foreach (var h in Telemetry.OpenFileHandles)
-                            {
-                                <span class="handle-pill">#@h.HandleNumber @h.DosPath (@h.Mode)</span>
-                            }
-                        </div>
-                    }
                 </div>
             </div>
         }
@@ -971,6 +972,11 @@
     }
 
     private readonly HashSet<string> _expandedFolders = new(StringComparer.OrdinalIgnoreCase);
+    private List<VfsDisplayRow> _cachedVfsRows = new();
+    private long _cachedVfsVersion = -1;
+    private bool _expandedDirty = true;
+    private string _lastAutoExpandedCwd;
+    private QBasicProgram _lastAutoExpandedProgram;
 
     private sealed class VfsDisplayRow
     {
@@ -979,6 +985,7 @@
         public string Label { get; init; } = string.Empty;
         public int Depth { get; init; }
         public int DescendantCount { get; init; }
+        public long TotalBytes { get; init; }
         public VirtualFileEntry File { get; init; }
     }
 
@@ -987,10 +994,52 @@
         if (string.IsNullOrEmpty(fullPath)) return;
         if (!_expandedFolders.Remove(fullPath))
             _expandedFolders.Add(fullPath);
+        _expandedDirty = true;
+    }
+
+    private void EnsureActiveDosPathExpanded()
+    {
+        string currentCwd = $"{Session.FileSystem.CurrentDrive}:{(Session.FileSystem.CurrentDirectory ?? "\\").Replace('/', '\\').TrimEnd('\\')}";
+        var currentProg = Session.CurrentProgram;
+        if (ReferenceEquals(currentProg, _lastAutoExpandedProgram) &&
+            string.Equals(currentCwd, _lastAutoExpandedCwd, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _lastAutoExpandedProgram = currentProg;
+        _lastAutoExpandedCwd = currentCwd;
+
+        // Expand Active DOS Path and all of its ancestor folders (e.g. C:\QBASIC or C:\GAME\SRC)
+        if (currentCwd.Length > 2 && currentCwd[1] == ':')
+        {
+            string norm = currentCwd;
+            while (norm.Length > 2)
+            {
+                if (_expandedFolders.Add(norm))
+                    _expandedDirty = true;
+                int slash = norm.LastIndexOf('\\');
+                if (slash <= 2) break;
+                norm = norm.Substring(0, slash);
+            }
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes:N0} B";
+        if (bytes < 1024L * 1024L) return $"{bytes / 1024.0:0.#} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.#} MB";
     }
 
     private List<VfsDisplayRow> BuildVfsDisplayRows()
     {
+        EnsureActiveDosPathExpanded();
+
+        long vfsVersion = Session.FileSystem.Version;
+        if (!_expandedDirty && _cachedVfsVersion == vfsVersion)
+            return _cachedVfsRows;
+
         var allFiles = Session.FileSystem.GetAllFiles();
         var allDirs = Session.FileSystem.GetAllDirectories();
 
@@ -1065,19 +1114,31 @@
             }
         }
 
-        var countMemo = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        int CountDescendants(string folderPath)
+        var statsMemo = new Dictionary<string, (int Count, long TotalBytes)>(StringComparer.OrdinalIgnoreCase);
+        (int Count, long TotalBytes) ComputeStats(string folderPath)
         {
-            if (countMemo.TryGetValue(folderPath, out int cached)) return cached;
-            int total = 0;
-            if (filesByDir.TryGetValue(folderPath, out var fl)) total += fl.Count;
+            if (statsMemo.TryGetValue(folderPath, out var cached)) return cached;
+            int totalCount = 0;
+            long totalBytes = 0;
+            if (filesByDir.TryGetValue(folderPath, out var fl))
+            {
+                totalCount += fl.Count;
+                for (int i = 0; i < fl.Count; i++)
+                    totalBytes += fl[i].Content?.Length ?? 0;
+            }
             if (subDirsByParent.TryGetValue(folderPath, out var dl))
             {
-                total += dl.Count;
-                foreach (var child in dl) total += CountDescendants(child);
+                totalCount += dl.Count;
+                for (int i = 0; i < dl.Count; i++)
+                {
+                    var childStats = ComputeStats(dl[i]);
+                    totalCount += childStats.Count;
+                    totalBytes += childStats.TotalBytes;
+                }
             }
-            countMemo[folderPath] = total;
-            return total;
+            var result = (totalCount, totalBytes);
+            statsMemo[folderPath] = result;
+            return result;
         }
 
         var rows = new List<VfsDisplayRow>();
@@ -1085,13 +1146,15 @@
         {
             int slash = folderPath.LastIndexOf('\\');
             string label = depth == 0 ? folderPath : folderPath.Substring(slash + 1);
+            var (count, totalBytes) = ComputeStats(folderPath);
             rows.Add(new VfsDisplayRow
             {
                 IsFolder = true,
                 FullPath = folderPath,
                 Label = label,
                 Depth = depth,
-                DescendantCount = CountDescendants(folderPath)
+                DescendantCount = count,
+                TotalBytes = totalBytes
             });
 
             if (!_expandedFolders.Contains(folderPath)) return;
@@ -1111,6 +1174,7 @@
                         FullPath = file.FullDosPath,
                         Label = file.FileName,
                         Depth = depth + 1,
+                        TotalBytes = file.Content?.Length ?? 0,
                         File = file
                     });
                 }
@@ -1128,10 +1192,14 @@
                 FullPath = rf.FullDosPath,
                 Label = rf.FullDosPath,
                 Depth = 0,
+                TotalBytes = rf.Content?.Length ?? 0,
                 File = rf
             });
         }
 
+        _cachedVfsRows = rows;
+        _cachedVfsVersion = vfsVersion;
+        _expandedDirty = false;
         return rows;
     }
 }

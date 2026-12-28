@@ -3217,6 +3217,72 @@ DEF SEG
             Assert.True(host.FileSystem.TryGetFile("C:\\QBASIC\\OUT.PAL", out _));
         }
 
+        [Fact]
+        public async Task Mode13Bsave63999_ProducesBloadAndBsaveThumbnails()
+        {
+            const string bas = """
+            SCREEN 13
+            LINE (0, 0)-(31, 31), 14, BF
+            DEF SEG = &HA000
+            BSAVE "FRAME.SSH", 0, 63999
+            BLOAD "FRAME.SSH", 0
+            DEF SEG
+            END
+            """;
+            var host = new ScriptedTestHost();
+            var prog = QBasicParser.Parse(bas, "QBVSSH.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            var images = interp.CaptureTrackedImages();
+            var bsave = Assert.Single(images, i => i.Method == "BSAVE" && i.FileName == "FRAME.SSH");
+            var bload = Assert.Single(images, i => i.Method == "BLOAD" && i.FileName == "FRAME.SSH");
+            Assert.Equal(320, bsave.Width);
+            Assert.Equal(200, bsave.Height);
+            Assert.StartsWith("data:image/bmp;base64,", bsave.ThumbnailDataUrl);
+            Assert.Equal(320, bload.Width);
+            Assert.Equal(200, bload.Height);
+            Assert.StartsWith("data:image/bmp;base64,", bload.ThumbnailDataUrl);
+
+            // Raw headerless 63,999-byte payload also decodes as 320x200
+            var raw63999 = new byte[63999];
+            raw63999[0] = 12;
+            raw63999[63998] = 9;
+            Assert.True(QBasicImageEncoder.TryDecodeSprite(raw63999, 13, 8, false, out int w, out int h, out _, out byte[] px));
+            Assert.Equal(320, w);
+            Assert.Equal(200, h);
+            Assert.Equal((byte)12, px[0]);
+            Assert.Equal((byte)9, px[63998]);
+            Assert.Equal((byte)0, px[63999]);
+        }
+
+        [Fact]
+        public void VirtualFileSystem_VersionIncrementsOnMutations()
+        {
+            var fs = new VirtualFileSystem();
+            long v0 = fs.Version;
+            fs.CreateDirectory("C:\\QBASIC\\THQ");
+            long v1 = fs.Version;
+            Assert.True(v1 > v0);
+
+            fs.WriteFile("C:\\QBASIC\\THQ\\A.DAT", new byte[100], "Data");
+            long v2 = fs.Version;
+            Assert.True(v2 > v1);
+
+            fs.WriteFile("C:\\QBASIC\\THQ\\A.DAT", new byte[2500], "Data");
+            long v3 = fs.Version;
+            Assert.True(v3 > v2);
+
+            fs.MoveFile("C:\\QBASIC\\THQ\\A.DAT", 'D', "\\MOVED");
+            long v4 = fs.Version;
+            Assert.True(v4 > v3);
+
+            fs.DeleteFile("D:\\MOVED\\A.DAT");
+            long v5 = fs.Version;
+            Assert.True(v5 > v4);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

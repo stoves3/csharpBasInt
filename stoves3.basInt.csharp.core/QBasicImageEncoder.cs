@@ -26,17 +26,19 @@ namespace stoves3.basInt.csharp.core
 
             if (data == null || data.Length < 4) return false;
 
-            // Raw 320x200 Mode 13h screen capture or full 64 KB sprite sheet (BLOAD/BSAVE to &HA000 or EMS page, with optional 7-byte BSAVE header)
-            if (data.Length >= 64000 && data.Length <= 65543)
+            // Raw 320x200 Mode 13h screen capture or full 64 KB sprite sheet (BLOAD/BSAVE to &HA000 or EMS page, with optional 7-byte BSAVE header).
+            // Also accepts 63,999-byte payloads produced by the common QBasic off-by-one idiom: BSAVE file$, 0, 319 + (199 * 320).
+            if (data.Length >= 63999 && data.Length <= 65543)
             {
                 int off = (data.Length >= 7 && data[0] == 0xFD) ? 7 : 0;
-                if (data.Length - off >= 64000)
+                int availPageBytes = data.Length - off;
+                if (availPageBytes >= 63999)
                 {
                     width = 320;
                     height = 200;
-                    formatLabel = "320×200 8bpp VGA Page";
+                    formatLabel = availPageBytes == 63999 ? "320×200 8bpp VGA Page (63,999 B)" : "320×200 8bpp VGA Page";
                     indexedPixels = new byte[64000];
-                    System.Buffer.BlockCopy(data, off, indexedPixels, 0, 64000);
+                    System.Buffer.BlockCopy(data, off, indexedPixels, 0, Math.Min(64000, availPageBytes));
                     return true;
                 }
             }
