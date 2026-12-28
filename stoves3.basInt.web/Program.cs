@@ -114,7 +114,7 @@ app.MapPost("/api/github-issue", async (
     };
 
     var result = await issueService.SubmitAsync(userInput, snapshot, ctx.SourceZipBytes, userFiles, ct);
-    if (!result.SubmittedOnline)
+    if (!result.SubmittedOnline && !result.IsNotConfigured)
     {
         ctx.LogErrorCallback?.Invoke($"GitHub issue direct submission unavailable: {result.Message}");
     }

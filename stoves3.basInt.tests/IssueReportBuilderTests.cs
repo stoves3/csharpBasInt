@@ -135,5 +135,80 @@ namespace stoves3.basInt.tests
             string urlNoLabel = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl("Plain", "Body");
             Assert.DoesNotContain("&labels=", urlNoLabel);
         }
+
+        [Fact]
+        public void BuildPrefilledGitHubNewIssueUrl_PreservesBasSourceWhenLogsOverflowUrl()
+        {
+            string basSource = "SCREEN 13\nWINDOW SCREEN (-320, -200)-(320, 200)\nLINE (-20, -20)-(20, 20), 15\nEND";
+            var snap = new IssueDiagnosticsSnapshot
+            {
+                OriginalBasFileName = "3DBOX.BAS",
+                OriginalBasSource = basSource,
+                Sections = new List<IssueSectionItem>
+                {
+                    new() { Priority = 1, Label = "Browser", Heading = "Browser Environment", MarkdownContent = "- **Browser:** Chrome" },
+                    new() { Priority = 2, Label = "Program", Heading = "Active BAS Program", MarkdownContent = "- **Program:** `3DBOX.BAS`" },
+                    new() { Priority = 7, Label = "Log", Heading = "Virtual PC Runtime Log", MarkdownContent = "```text\n" + string.Join("\n", Enumerable.Repeat("[22:39:55] [WARN] BLOAD notice: missing file on disk", 150)) + "\n```" },
+                    new() { Priority = 10, Label = "BAS", Heading = "Original BAS Source (`3DBOX.BAS`)", MarkdownContent = "```basic\n" + basSource + "\n```" }
+                }
+            };
+
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput { IssueType = "Bug Report", Title = "WINDOW SCREEN missing", Description = "Cube draws at top-left." },
+                snap);
+
+            string url = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(
+                report.Title, report.MarkdownBody, report.Labels, report.UserMarkdownBlock, snap);
+
+            Assert.True(url.Length <= 7250, $"Expected compact URL <= 7250 chars, got {url.Length}");
+            Assert.Contains("&labels=bug", url);
+            string bodyParam = Uri.UnescapeDataString(url.Substring(url.IndexOf("&body=", StringComparison.Ordinal) + 6));
+            Assert.Contains("Cube draws at top-left.", bodyParam);
+            Assert.Contains("WINDOW SCREEN (-320, -200)-(320, 200)", bodyParam);
+            Assert.Contains("```basic", bodyParam);
+            // Every ``` fence opened must be closed
+            int fenceCount = 0, idx = 0;
+            while ((idx = bodyParam.IndexOf("```", idx, StringComparison.Ordinal)) >= 0) { fenceCount++; idx += 3; }
+            Assert.Equal(0, fenceCount % 2);
+        }
+
+        [Fact]
+        public void BuildPrefilledGitHubNewIssueUrl_TruncatesHugeBasCleanlyWithClosedFence()
+        {
+            string hugeBas = string.Join("\n", Enumerable.Range(1, 400).Select(i => $"PRINT \"LINE {i:D3} OF HUGE BASIC PROGRAM\""));
+            var snap = new IssueDiagnosticsSnapshot
+            {
+                OriginalBasFileName = "HUGE.BAS",
+                OriginalBasSource = hugeBas,
+                Sections = new List<IssueSectionItem>
+                {
+                    new() { Priority = 2, Label = "Program", Heading = "Active BAS Program", MarkdownContent = "- **Program:** `HUGE.BAS`" },
+                    new() { Priority = 10, Label = "BAS", Heading = "Original BAS Source (`HUGE.BAS`)", MarkdownContent = "```basic\n" + hugeBas + "\n```" }
+                }
+            };
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput { IssueType = "Bug Report", Title = "Huge BAS", Description = "Check truncation." },
+                snap);
+
+            string url = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(
+                report.Title, report.MarkdownBody, report.Labels, report.UserMarkdownBlock, snap);
+
+            Assert.True(url.Length <= 7250);
+            string bodyParam = Uri.UnescapeDataString(url.Substring(url.IndexOf("&body=", StringComparison.Ordinal) + 6));
+            Assert.Contains("#### Original BAS Source (`HUGE.BAS`)", bodyParam);
+            Assert.Contains("PRINT \"LINE 001", bodyParam);
+            Assert.Contains("truncated for URL limit", bodyParam);
+            int fenceCount = 0, idx = 0;
+            while ((idx = bodyParam.IndexOf("```", idx, StringComparison.Ordinal)) >= 0) { fenceCount++; idx += 3; }
+            Assert.Equal(0, fenceCount % 2);
+
+            byte[] zipBytes = IssueReportBuilder.BuildAttachmentsBundleZip(
+                null, null, null, null, null, "HUGE.BAS", hugeBas, report.MarkdownBody);
+            Assert.NotNull(zipBytes);
+            using var ms = new MemoryStream(zipBytes);
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+            Assert.NotNull(zip.GetEntry("HUGE.BAS"));
+            Assert.NotNull(zip.GetEntry("issue-report-full.md"));
+        }
     }
 }

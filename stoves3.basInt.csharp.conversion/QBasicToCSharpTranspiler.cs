@@ -653,6 +653,13 @@ namespace stoves3.basInt.csharp.conversion
                         EmitLine($"VIEW_SCREEN({EmitExpr(vg.X1)}, {EmitExpr(vg.Y1)}, {EmitExpr(vg.X2)}, {EmitExpr(vg.Y2)}, {(vg.IsScreenCoords ? "true" : "false")});", line);
                     break;
 
+                case WindowStmt win:
+                    if (win.IsReset)
+                        EmitLine("WINDOW_RESET();", line);
+                    else
+                        EmitLine($"WINDOW_SCREEN({EmitExpr(win.X1)}, {EmitExpr(win.Y1)}, {EmitExpr(win.X2)}, {EmitExpr(win.Y2)}, {(win.IsScreenCoords ? "true" : "false")});", line);
+                    break;
+
                 case DrawStmt dr:
                     EmitLine($"DRAW({EmitExpr(dr.CommandExpr)});", line);
                     break;

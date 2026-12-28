@@ -831,6 +831,8 @@ namespace GeneratedQBasicApp
         protected string MKD_STR(double v) { var b = BitConverter.GetBytes(v); var c = new char[8]; for (int i = 0; i < 8; i++) c[i] = (char)b[i]; return new string(c); }
         protected void VIEW_SCREEN(double x1, double y1, double x2, double y2, bool screenCoords = true) { }
         protected void VIEW_SCREEN_RESET() { }
+        protected void WINDOW_SCREEN(double x1, double y1, double x2, double y2, bool screenCoords = false) { }
+        protected void WINDOW_RESET() { }
         protected void SEEK(double handle, double pos) { }
         protected void GET_FILE(double handle, double? pos, ref double target) { }
         protected void GET_FILE(double handle, double? pos, ref string target) { }

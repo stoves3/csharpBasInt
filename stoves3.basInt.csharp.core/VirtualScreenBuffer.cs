@@ -250,6 +250,22 @@ namespace stoves3.basInt.csharp.core
         private int _gfxOriginX;
         private int _gfxOriginY;
 
+        // Logical coordinate window (WINDOW [SCREEN] (x1, y1)-(x2, y2))
+        private bool _windowActive;
+        private bool _windowIsScreen;
+        private double _windowMinX;
+        private double _windowMaxX;
+        private double _windowMinY;
+        private double _windowMaxY;
+        private double _lastLogicalX;
+        private double _lastLogicalY;
+        private bool _hasLastLogical;
+
+        public bool HasLogicalWindow
+        {
+            get { lock (_lock) return _windowActive; }
+        }
+
         public long Version { get; private set; }
         public long PixelVersion { get; private set; }
         public long PaletteVersion { get; private set; }
@@ -513,6 +529,9 @@ namespace stoves3.basInt.csharp.core
                     _gfxClipActive = false;
                     _gfxOriginX = 0;
                     _gfxOriginY = 0;
+                    _windowActive = false;
+                    _windowIsScreen = false;
+                    _hasLastLogical = false;
                     _graphicsOpsCount = 0;
                     _pageCopyCount = 0;
                     _pageSwitchCount = 0;
@@ -789,6 +808,130 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        /// <summary>
+        /// Authentic QBasic WINDOW [SCREEN] (x1, y1)-(x2, y2).
+        /// When screenCoords is false (Cartesian), Y increases upward; when true, Y increases downward.
+        /// Coordinates map cleanly into the active VIEW viewport (or full pixel screen).
+        /// </summary>
+        public void SetLogicalWindow(double x1, double y1, double x2, double y2, bool screenCoords)
+        {
+            double minX = Math.Min(x1, x2);
+            double maxX = Math.Max(x1, x2);
+            double minY = Math.Min(y1, y2);
+            double maxY = Math.Max(y1, y2);
+            if (Math.Abs(maxX - minX) < 1e-12 || Math.Abs(maxY - minY) < 1e-12) return;
+
+            lock (_lock)
+            {
+                _windowActive = true;
+                _windowIsScreen = screenCoords;
+                _windowMinX = minX;
+                _windowMaxX = maxX;
+                _windowMinY = minY;
+                _windowMaxY = maxY;
+                _lastLogicalX = (minX + maxX) * 0.5;
+                _lastLogicalY = (minY + maxY) * 0.5;
+                _hasLastLogical = true;
+                var (cx, cy) = MapLogicalPointInternal(_lastLogicalX, _lastLogicalY);
+                LastGfxX = cx;
+                LastGfxY = cy;
+            }
+        }
+
+        public void ResetLogicalWindow()
+        {
+            lock (_lock)
+            {
+                _windowActive = false;
+                _windowIsScreen = false;
+                _hasLastLogical = false;
+            }
+        }
+
+        public (int X, int Y) MapLogicalPoint(double wx, double wy)
+        {
+            lock (_lock)
+            {
+                if (!_windowActive) return ((int)Math.Round(wx), (int)Math.Round(wy));
+                return MapLogicalPointInternal(wx, wy);
+            }
+        }
+
+        private (int X, int Y) MapLogicalPointInternal(double wx, double wy)
+        {
+            int vpMinX = _gfxClipActive ? _gfxClipMinX : 0;
+            int vpMaxX = _gfxClipActive ? _gfxClipMaxX : Math.Max(0, PixelWidth - 1);
+            int vpMinY = _gfxClipActive ? _gfxClipMinY : 0;
+            int vpMaxY = _gfxClipActive ? _gfxClipMaxY : Math.Max(0, PixelHeight - 1);
+
+            double px = vpMinX + (wx - _windowMinX) * (vpMaxX - vpMinX) / (_windowMaxX - _windowMinX);
+            double py = _windowIsScreen
+                ? vpMinY + (wy - _windowMinY) * (vpMaxY - vpMinY) / (_windowMaxY - _windowMinY)
+                : vpMaxY - (wy - _windowMinY) * (vpMaxY - vpMinY) / (_windowMaxY - _windowMinY);
+
+            return ((int)Math.Round(px) - _gfxOriginX, (int)Math.Round(py) - _gfxOriginY);
+        }
+
+        public bool GetLastLogicalPoint(out double wx, out double wy)
+        {
+            lock (_lock)
+            {
+                if (_windowActive && _hasLastLogical)
+                {
+                    wx = _lastLogicalX;
+                    wy = _lastLogicalY;
+                    return true;
+                }
+                wx = LastGfxX;
+                wy = LastGfxY;
+                return false;
+            }
+        }
+
+        public void SetLastLogicalPoint(double wx, double wy)
+        {
+            lock (_lock)
+            {
+                _lastLogicalX = wx;
+                _lastLogicalY = wy;
+                _hasLastLogical = true;
+            }
+        }
+
+        public void MapLogicalCircleRadii(double radius, double? aspect, out double rxPx, out double ryPx)
+        {
+            lock (_lock)
+            {
+                double r = Math.Abs(radius);
+                double a = aspect.HasValue ? Math.Abs(aspect.Value) : GetDefaultCircleAspect();
+                if (a <= 1e-6) a = GetDefaultCircleAspect();
+
+                if (!_windowActive)
+                {
+                    rxPx = a <= 1.0 ? r : r / a;
+                    ryPx = a <= 1.0 ? r * a : r;
+                    return;
+                }
+
+                int vpSpanX = Math.Max(1, (_gfxClipActive ? _gfxClipMaxX : PixelWidth - 1) - (_gfxClipActive ? _gfxClipMinX : 0));
+                int vpSpanY = Math.Max(1, (_gfxClipActive ? _gfxClipMaxY : PixelHeight - 1) - (_gfxClipActive ? _gfxClipMinY : 0));
+                double scaleX = vpSpanX / (_windowMaxX - _windowMinX);
+                double scaleY = vpSpanY / (_windowMaxY - _windowMinY);
+
+                if (aspect.HasValue)
+                {
+                    rxPx = (a <= 1.0 ? r : r / a) * scaleX;
+                    ryPx = (a <= 1.0 ? r * a : r) * scaleY;
+                }
+                else
+                {
+                    double defAspect = GetDefaultCircleAspect();
+                    rxPx = r * scaleX;
+                    ryPx = r * scaleX * defAspect;
+                }
+            }
+        }
+
         private bool IsInsideClip(int px, int py)
         {
             if ((uint)px >= (uint)PixelWidth || (uint)py >= (uint)PixelHeight) return false;
@@ -962,24 +1105,26 @@ namespace stoves3.basInt.csharp.core
 
         public void DrawCircle(int cx, int cy, double radius, int colorIndex, double? startAngle = null, double? endAngle = null, double? aspect = null)
         {
+            double a = aspect.HasValue ? Math.Abs(aspect.Value) : GetDefaultCircleAspect();
+            if (a <= 1e-6) a = GetDefaultCircleAspect();
+            double rx = a <= 1.0 ? radius : radius / a;
+            double ry = a <= 1.0 ? radius * a : radius;
+            DrawCirclePixels(cx, cy, rx, ry, colorIndex, startAngle, endAngle);
+        }
+
+        public void DrawCirclePixels(int cx, int cy, double rx, double ry, int colorIndex, double? startAngle = null, double? endAngle = null)
+        {
             byte col = (byte)(colorIndex & 0xFF);
             bool notify;
             lock (_lock)
             {
                 EnsurePixelBuffer();
-                if (radius <= 0.0)
+                if (rx <= 0.0 && ry <= 0.0)
                 {
                     SetPixelUnsafe(cx, cy, col);
                 }
                 else
                 {
-                    double a = aspect.HasValue ? Math.Abs(aspect.Value) : GetDefaultCircleAspect();
-                    if (a <= 1e-6) a = GetDefaultCircleAspect();
-
-                    // QBasic CIRCLE scaling: aspect <= 1 scales Y by aspect; aspect > 1 scales X by 1/aspect
-                    double rx = a <= 1.0 ? radius : radius / a;
-                    double ry = a <= 1.0 ? radius * a : radius;
-
                     bool isArc = startAngle.HasValue || endAngle.HasValue;
                     if (!isArc)
                     {

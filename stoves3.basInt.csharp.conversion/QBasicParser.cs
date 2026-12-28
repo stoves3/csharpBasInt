@@ -980,8 +980,10 @@ namespace stoves3.basInt.csharp.conversion
                         return new DrawStmt { CommandExpr = cmdExpr, SourceLine = line, SourcePreview = preview };
                     }
 
-                    case "CLEAR":
                     case "WINDOW":
+                        return ParseWindowStmt(line, preview);
+
+                    case "CLEAR":
                     case "NAME":
                     case "RMDIR":
                     {
@@ -1451,6 +1453,45 @@ namespace stoves3.basInt.csharp.conversion
 
             while (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
             return new NoOpStmt { Note = "VIEW", SourceLine = line, SourcePreview = preview };
+        }
+
+        private BasStatement ParseWindowStmt(int line, string preview)
+        {
+            Advance(); // WINDOW
+            bool isScreen = MatchKeyword("SCREEN");
+            if (IsStatementBoundary || CheckKeyword("ELSE"))
+            {
+                return new WindowStmt { IsReset = true, IsScreenCoords = isScreen, SourceLine = line, SourcePreview = preview };
+            }
+
+            if (MatchKind(QBasicTokenKind.LParen))
+            {
+                var x1 = ParseExpression();
+                MatchKind(QBasicTokenKind.Comma);
+                var y1 = ParseExpression();
+                MatchKind(QBasicTokenKind.RParen);
+                if (Current.Text == "-") Advance();
+                MatchKind(QBasicTokenKind.LParen);
+                var x2 = ParseExpression();
+                MatchKind(QBasicTokenKind.Comma);
+                var y2 = ParseExpression();
+                MatchKind(QBasicTokenKind.RParen);
+
+                return new WindowStmt
+                {
+                    IsReset = false,
+                    IsScreenCoords = isScreen,
+                    X1 = x1,
+                    Y1 = y1,
+                    X2 = x2,
+                    Y2 = y2,
+                    SourceLine = line,
+                    SourcePreview = preview
+                };
+            }
+
+            while (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
+            return new NoOpStmt { Note = "WINDOW", SourceLine = line, SourcePreview = preview };
         }
 
         private BasStatement ParseMidAssignStmt(int line, string preview)

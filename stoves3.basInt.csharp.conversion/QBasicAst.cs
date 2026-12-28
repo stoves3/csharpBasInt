@@ -799,6 +799,16 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr BorderColor { get; init; }
     }
 
+    public class WindowStmt : BasStatement
+    {
+        public bool IsReset { get; init; }
+        public bool IsScreenCoords { get; init; }
+        public BasExpr X1 { get; init; }
+        public BasExpr Y1 { get; init; }
+        public BasExpr X2 { get; init; }
+        public BasExpr Y2 { get; init; }
+    }
+
     public class DefSegStmt : BasStatement
     {
         public BasExpr SegmentExpr { get; init; } // null => reset to default DGROUP

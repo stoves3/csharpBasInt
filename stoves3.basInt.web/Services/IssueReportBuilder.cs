@@ -80,12 +80,15 @@ namespace stoves3.basInt.web.Services
         public long SourceZipByteLength { get; init; }
         public bool AttachSourceZipBytes { get; init; }
         public ZipArchiveSummary SourceZipSummary { get; init; }
+        public string OriginalBasFileName { get; init; }
+        public string OriginalBasSource { get; init; }
     }
 
     public sealed class IssueReportBuildResult
     {
         public string Title { get; init; } = string.Empty;
         public List<string> Labels { get; init; } = new();
+        public string UserMarkdownBlock { get; init; } = string.Empty;
         public string MarkdownBody { get; init; } = string.Empty;
         public int BodyUtf8Bytes { get; init; }
         public int MaxBodyBytes { get; init; } = IssueReportBuilder.MaxBodyBytes;
@@ -94,6 +97,8 @@ namespace stoves3.basInt.web.Services
         public List<string> Warnings { get; init; } = new();
         public bool IncludeSourceZipInBundle { get; init; }
         public bool IncludeCrtScreenshotInBundle { get; init; }
+        public string OriginalBasFileName { get; init; }
+        public string OriginalBasSource { get; init; }
     }
 
     /// <summary>
@@ -606,7 +611,9 @@ namespace stoves3.basInt.web.Services
                 SourceZipFileName = entry?.SourceZipFileName,
                 SourceZipByteLength = entry?.SourceZipBytes?.Length ?? 0,
                 AttachSourceZipBytes = attachZip,
-                SourceZipSummary = zipSummary
+                SourceZipSummary = zipSummary,
+                OriginalBasFileName = progName,
+                OriginalBasSource = basSource
             };
         }
 
@@ -747,6 +754,7 @@ namespace stoves3.basInt.web.Services
             {
                 Title = title,
                 Labels = labels,
+                UserMarkdownBlock = userBlock,
                 MarkdownBody = finalBody,
                 BodyUtf8Bytes = finalBytes,
                 MaxBodyBytes = MaxBodyBytes,
@@ -754,7 +762,9 @@ namespace stoves3.basInt.web.Services
                 SummaryBullets = bullets,
                 Warnings = warnings,
                 IncludeSourceZipInBundle = diagnostics.AttachSourceZipBytes,
-                IncludeCrtScreenshotInBundle = diagnostics.CrtScreenshotBytes != null
+                IncludeCrtScreenshotInBundle = diagnostics.CrtScreenshotBytes != null,
+                OriginalBasFileName = diagnostics.OriginalBasFileName,
+                OriginalBasSource = diagnostics.OriginalBasSource
             };
         }
 
@@ -763,11 +773,18 @@ namespace stoves3.basInt.web.Services
             string crtScreenshotMime,
             string sourceZipFileName,
             byte[] sourceZipBytes,
-            IReadOnlyList<(string FileName, byte[] Bytes)> userFiles)
+            IReadOnlyList<(string FileName, byte[] Bytes)> userFiles,
+            string originalBasFileName = null,
+            string originalBasSource = null,
+            string fullReportMarkdown = null)
         {
+            bool hasBas = !string.IsNullOrEmpty(originalBasSource);
+            bool hasFullMd = !string.IsNullOrEmpty(fullReportMarkdown);
             bool hasAny = (crtScreenshotBytes is { Length: > 0 })
                           || (sourceZipBytes is { Length: > 0 } && sourceZipBytes.Length <= MaxOtherFileBytes)
-                          || (userFiles != null && userFiles.Any(f => f.Bytes is { Length: > 0 }));
+                          || (userFiles != null && userFiles.Any(f => f.Bytes is { Length: > 0 }))
+                          || hasBas
+                          || hasFullMd;
             if (!hasAny) return null;
 
             var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -792,6 +809,24 @@ namespace stoves3.basInt.web.Services
                     s.Write(crtScreenshotBytes, 0, crtScreenshotBytes.Length);
                 }
 
+                if (hasBas)
+                {
+                    string basName = string.IsNullOrWhiteSpace(originalBasFileName) ? "PROGRAM.BAS" : originalBasFileName;
+                    if (!basName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase)) basName += ".BAS";
+                    var e = zip.CreateEntry(UniqueName(basName), CompressionLevel.Optimal);
+                    using var s = e.Open();
+                    byte[] basBytes = Encoding.UTF8.GetBytes(originalBasSource);
+                    s.Write(basBytes, 0, basBytes.Length);
+                }
+
+                if (hasFullMd)
+                {
+                    var e = zip.CreateEntry(UniqueName("issue-report-full.md"), CompressionLevel.Optimal);
+                    using var s = e.Open();
+                    byte[] mdBytes = Encoding.UTF8.GetBytes(fullReportMarkdown);
+                    s.Write(mdBytes, 0, mdBytes.Length);
+                }
+
                 if (sourceZipBytes is { Length: > 0 } && sourceZipBytes.Length <= MaxOtherFileBytes)
                 {
                     var e = zip.CreateEntry(UniqueName(sourceZipFileName ?? "source-package.zip"), CompressionLevel.NoCompression);
@@ -813,24 +848,145 @@ namespace stoves3.basInt.web.Services
             return ms.ToArray();
         }
 
-        public static string BuildPrefilledGitHubNewIssueUrl(string title, string markdownBody, IReadOnlyList<string> labels = null)
+        public static string BuildPrefilledGitHubNewIssueUrl(
+            string title,
+            string markdownBody,
+            IReadOnlyList<string> labels = null,
+            string userMarkdownBlock = null,
+            IssueDiagnosticsSnapshot snapshot = null)
         {
+            const int MaxEncodedQueryChars = 7200;
+
             string encTitle = Uri.EscapeDataString(title ?? string.Empty);
-            // Keep URL safely under ~7.5 KB so browsers accept it cleanly even for large reports
-            string trimmedBody = (markdownBody ?? string.Empty).Length > 4500
-                ? markdownBody.Substring(0, 4500) + "\n\n_(Full diagnostic Markdown copied/available in modal.)_"
-                : (markdownBody ?? string.Empty);
-            string encBody = Uri.EscapeDataString(trimmedBody);
-            string url = $"https://github.com/{RepositorySlug}/issues/new?title={encTitle}&body={encBody}";
+            string labelsPart = string.Empty;
             if (labels != null)
             {
                 var cleanLabels = labels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToList();
                 if (cleanLabels.Count > 0)
                 {
-                    url += "&labels=" + Uri.EscapeDataString(string.Join(",", cleanLabels));
+                    labelsPart = "&labels=" + Uri.EscapeDataString(string.Join(",", cleanLabels));
                 }
             }
-            return url;
+
+            string baseUrl = $"https://github.com/{RepositorySlug}/issues/new?title={encTitle}{labelsPart}&body=";
+            int maxEncodedBodyChars = Math.Max(400, MaxEncodedQueryChars - baseUrl.Length);
+
+            string fullBody = markdownBody ?? string.Empty;
+            string encFull = Uri.EscapeDataString(fullBody);
+            if (encFull.Length <= maxEncodedBodyChars)
+            {
+                return baseUrl + encFull;
+            }
+
+            // Build a compact URL body that always prioritizes:
+            // 1) User text, 2) Key runtime summary (program/state/browser/header/error), 3) Original BAS source (even if truncated)
+            string footer = "\n\n_(Truncated to fit GitHub's pre-filled URL length limit. Full report & complete BAS file are included in Copy Full Markdown and the Attachments Bundle.)_";
+            var sb = new StringBuilder();
+
+            string userPart = !string.IsNullOrWhiteSpace(userMarkdownBlock)
+                ? userMarkdownBlock.TrimEnd()
+                : fullBody.Substring(0, Math.Min(fullBody.Length, 1200));
+
+            // Keep user text bounded so BAS code still gets room when possible (unless user text itself is tiny)
+            if (Uri.EscapeDataString(userPart + footer).Length > maxEncodedBodyChars)
+            {
+                userPart = TrimToEncodedLength(userPart, Math.Max(150, maxEncodedBodyChars - Uri.EscapeDataString(footer).Length));
+                return baseUrl + Uri.EscapeDataString(userPart + footer);
+            }
+
+            sb.Append(userPart);
+
+            if (snapshot != null)
+            {
+                // Add compact runtime metadata (priorities 1..4) so context stays intact
+                var metaSb = new StringBuilder();
+                metaSb.AppendLine("\n\n---\n### Key Diagnostics");
+                foreach (var sec in snapshot.Sections.Where(s => s.Priority is 1 or 2 or 3 or 4 && s.HasContent).OrderBy(s => s.Priority))
+                {
+                    metaSb.AppendLine($"**{sec.Heading}:**");
+                    metaSb.AppendLine(sec.MarkdownContent);
+                }
+                string metaCandidate = metaSb.ToString().TrimEnd();
+                if (Uri.EscapeDataString(sb.ToString() + metaCandidate + footer).Length < maxEncodedBodyChars - 400)
+                {
+                    sb.Append(metaCandidate);
+                }
+
+                // Always reserve remaining space for Original BAS Source (full if it fits, else cleanly truncated with closed fence)
+                if (!string.IsNullOrEmpty(snapshot.OriginalBasSource))
+                {
+                    string basName = string.IsNullOrWhiteSpace(snapshot.OriginalBasFileName) ? "PROGRAM.BAS" : snapshot.OriginalBasFileName;
+                    string basHeader = $"\n\n#### Original BAS Source (`{basName}`)\n```basic\n";
+                    string basClose = "\n```";
+                    string basTruncClose = "\n' ... (truncated for URL limit)\n```";
+
+                    int availForBas = maxEncodedBodyChars - Uri.EscapeDataString(sb.ToString() + footer).Length;
+                    string fullBasSection = basHeader + snapshot.OriginalBasSource + basClose;
+                    if (Uri.EscapeDataString(fullBasSection).Length <= availForBas)
+                    {
+                        sb.Append(fullBasSection);
+                    }
+                    else
+                    {
+                        int overhead = Uri.EscapeDataString(basHeader + basTruncClose).Length;
+                        int availRawEnc = availForBas - overhead;
+                        if (availRawEnc > 80)
+                        {
+                            string clippedBas = TrimToEncodedLength(snapshot.OriginalBasSource, availRawEnc);
+                            // Prefer cutting at a newline boundary for clean BAS code
+                            int lastNl = clippedBas.LastIndexOf('\n');
+                            if (lastNl > clippedBas.Length / 2)
+                            {
+                                clippedBas = clippedBas.Substring(0, lastNl);
+                            }
+                            sb.Append(basHeader).Append(clippedBas).Append(basTruncClose);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                int availEnc = maxEncodedBodyChars - Uri.EscapeDataString(footer).Length;
+                string clipped = TrimToEncodedLength(fullBody, availEnc);
+                clipped = CloseOpenCodeFence(clipped);
+                return baseUrl + Uri.EscapeDataString(clipped + footer);
+            }
+
+            string result = sb.ToString() + footer;
+            return baseUrl + Uri.EscapeDataString(result);
+        }
+
+        private static string TrimToEncodedLength(string text, int maxEncodedLength)
+        {
+            if (string.IsNullOrEmpty(text) || maxEncodedLength <= 0) return string.Empty;
+            if (Uri.EscapeDataString(text).Length <= maxEncodedLength) return text;
+
+            int lo = 0;
+            int hi = text.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                // Avoid splitting a UTF-16 surrogate pair
+                if (mid < text.Length && char.IsLowSurrogate(text[mid])) mid--;
+                if (mid <= lo) break;
+                if (Uri.EscapeDataString(text.Substring(0, mid)).Length <= maxEncodedLength)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            return text.Substring(0, lo);
+        }
+
+        private static string CloseOpenCodeFence(string text)
+        {
+            int fenceCount = 0;
+            int idx = 0;
+            while ((idx = text.IndexOf("```", idx, StringComparison.Ordinal)) >= 0)
+            {
+                fenceCount++;
+                idx += 3;
+            }
+            return (fenceCount & 1) == 1 ? text + "\n```" : text;
         }
 
         public static string FormatBytes(long bytes)

@@ -3577,6 +3577,127 @@ DEF SEG
             Assert.Contains(host.Logs, l => l.Contains("ERROR", StringComparison.Ordinal) && l.Contains("code 53", StringComparison.OrdinalIgnoreCase));
         }
 
+        [Fact]
+        public async Task WindowScreen_3DBox_CentersCubeAndSupportsCartesianAndReset()
+        {
+            // Issue #2: 3DBOX.BAS uses WINDOW SCREEN (-320, -200)-(320, 200) in SCREEN 13
+            const string bas = """
+            DECLARE SUB INITIALIZE ()
+            DECLARE SUB POINTINTERP ()
+            DECLARE SUB DRAWBOX ()
+            CLS
+            SCREEN 13
+            TYPE PNT
+                X1 AS INTEGER: X2 AS INTEGER: X3 AS INTEGER: X4 AS INTEGER
+                X5 AS INTEGER: X6 AS INTEGER: X7 AS INTEGER: X8 AS INTEGER
+                Y1 AS INTEGER: Y2 AS INTEGER: Y3 AS INTEGER: Y4 AS INTEGER
+                Y5 AS INTEGER: Y6 AS INTEGER: Y7 AS INTEGER: Y8 AS INTEGER
+                Z1 AS INTEGER: Z2 AS INTEGER: Z3 AS INTEGER: Z4 AS INTEGER
+                Z5 AS INTEGER: Z6 AS INTEGER: Z7 AS INTEGER: Z8 AS INTEGER
+            END TYPE
+            TYPE SPNT
+                X1 AS INTEGER: X2 AS INTEGER: X3 AS INTEGER: X4 AS INTEGER
+                X5 AS INTEGER: X6 AS INTEGER: X7 AS INTEGER: X8 AS INTEGER
+                Y1 AS INTEGER: Y2 AS INTEGER: Y3 AS INTEGER: Y4 AS INTEGER
+                Y5 AS INTEGER: Y6 AS INTEGER: Y7 AS INTEGER: Y8 AS INTEGER
+            END TYPE
+            DIM SHARED PNT AS PNT
+            DIM SHARED SPNT AS SPNT
+            WINDOW SCREEN (-320, -200)-(320, 200)
+            INITIALIZE
+            POINTINTERP
+            DRAWBOX
+            END
+
+            SUB DRAWBOX
+            SHARED SPNT AS SPNT
+            LINE (SPNT.X8, SPNT.Y8)-(SPNT.X2, SPNT.Y2), 15
+            LINE (SPNT.X1, SPNT.Y1)-(SPNT.X4, SPNT.Y4), 15
+            LINE (SPNT.X1, SPNT.Y1)-(SPNT.X5, SPNT.Y5), 15
+            LINE (SPNT.X3, SPNT.Y3)-(SPNT.X2, SPNT.Y2), 15
+            LINE (SPNT.X3, SPNT.Y3)-(SPNT.X5, SPNT.Y5), 15
+            LINE (SPNT.X3, SPNT.Y3)-(SPNT.X7, SPNT.Y7), 15
+            LINE (SPNT.X6, SPNT.Y6)-(SPNT.X2, SPNT.Y2), 15
+            LINE (SPNT.X6, SPNT.Y6)-(SPNT.X4, SPNT.Y4), 15
+            LINE (SPNT.X6, SPNT.Y6)-(SPNT.X7, SPNT.Y7), 15
+            LINE (SPNT.X8, SPNT.Y8)-(SPNT.X4, SPNT.Y4), 15
+            LINE (SPNT.X8, SPNT.Y8)-(SPNT.X5, SPNT.Y5), 15
+            LINE (SPNT.X1, SPNT.Y1)-(SPNT.X7, SPNT.Y7), 15
+            END SUB
+
+            SUB INITIALIZE
+            SHARED PNT AS PNT
+            PNT.X1 = -20: PNT.Y1 = 20: PNT.Z1 = 20
+            PNT.X2 = -20: PNT.Y2 = 20: PNT.Z2 = -20
+            PNT.X3 = 20: PNT.Y3 = 20: PNT.Z3 = -20
+            PNT.X4 = 20: PNT.Y4 = 20: PNT.Z4 = 20
+            PNT.X5 = -20: PNT.Y5 = -20: PNT.Z5 = 20
+            PNT.X6 = -20: PNT.Y6 = -20: PNT.Z6 = -20
+            PNT.X7 = 20: PNT.Y7 = -20: PNT.Z7 = -20
+            PNT.X8 = 20: PNT.Y8 = -20: PNT.Z8 = 20
+            END SUB
+
+            SUB POINTINTERP
+            SHARED SPNT AS SPNT, PNT AS PNT
+            SPNT.X1 = PNT.X1 / PNT.Z1 * 20: SPNT.Y1 = PNT.Y1 / PNT.Z1 * 20
+            SPNT.X2 = PNT.X2 / PNT.Z2 * 20: SPNT.Y2 = PNT.Y2 / PNT.Z2 * 20
+            SPNT.X3 = PNT.X3 / PNT.Z3 * 20: SPNT.Y3 = PNT.Y3 / PNT.Z3 * 20
+            SPNT.X4 = PNT.X4 / PNT.Z4 * 20: SPNT.Y4 = PNT.Y4 / PNT.Z4 * 20
+            SPNT.X5 = PNT.X5 / PNT.Z5 * 20: SPNT.Y5 = PNT.Y5 / PNT.Z5 * 20
+            SPNT.X6 = PNT.X6 / PNT.Z6 * 20: SPNT.Y6 = PNT.Y6 / PNT.Z6 * 20
+            SPNT.X7 = PNT.X7 / PNT.Z7 * 20: SPNT.Y7 = PNT.Y7 / PNT.Z7 * 20
+            SPNT.X8 = PNT.X8 / PNT.Z8 * 20: SPNT.Y8 = PNT.Y8 / PNT.Z8 * 20
+            END SUB
+            """;
+
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(QBasicParser.Parse(bas, "3DBOX.BAS"), host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            Assert.True(host.Screen.HasLogicalWindow);
+
+            // Top-left corner MUST remain blank (cube must NOT draw at origin 0,0)
+            int topLeftLit = 0;
+            for (int y = 0; y <= 30; y++)
+                for (int x = 0; x <= 30; x++)
+                    if (host.Screen.GetPixelColor(x, y) == 15) topLeftLit++;
+            Assert.Equal(0, topLeftLit);
+
+            // Cube corners (±20, ±20) map near center (150..170, 90..110)
+            int centerLit = 0;
+            for (int y = 85; y <= 115; y++)
+                for (int x = 145; x <= 175; x++)
+                    if (host.Screen.GetPixelColor(x, y) == 15) centerLit++;
+            Assert.True(centerLit >= 40, $"Expected centered 3D cube wireframe pixels around (160,100), got {centerLit}");
+
+            // Cartesian WINDOW (Y increases upward), WINDOW reset, and STEP
+            const string cartBas = """
+            SCREEN 13
+            CLS
+            WINDOW (-10, -10)-(10, 10)
+            PSET (0, 10), 12
+            PSET (0, -10), 10
+            PSET (-10, 0), 14
+            PSET STEP(20, 0), 11
+            WINDOW
+            PSET (5, 5), 9
+            END
+            """;
+            var host2 = new ScriptedTestHost();
+            var interp2 = new QBasicInterpreter(QBasicParser.Parse(cartBas, "WIN_CART.BAS"), host2);
+            await interp2.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp2.Status);
+            Assert.False(host2.Screen.HasLogicalWindow);
+            Assert.Equal(12, host2.Screen.GetPixelColor(160, 0));   // Y=+10 => top row
+            Assert.Equal(10, host2.Screen.GetPixelColor(160, 199)); // Y=-10 => bottom row
+            Assert.Equal(14, host2.Screen.GetPixelColor(0, 100));   // X=-10 => left edge
+            Assert.Equal(11, host2.Screen.GetPixelColor(319, 100)); // STEP(+20,0) => right edge
+            Assert.Equal(9, host2.Screen.GetPixelColor(5, 5));      // After WINDOW reset => raw pixel (5,5)
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

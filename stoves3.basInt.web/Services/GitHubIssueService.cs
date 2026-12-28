@@ -50,6 +50,7 @@ namespace stoves3.basInt.web.Services
         public long BundleBytes { get; init; }
         public string Message { get; init; } = string.Empty;
         public string MarkdownBody { get; init; } = string.Empty;
+        public bool IsNotConfigured { get; init; }
         public List<string> Warnings { get; init; } = new();
     }
 
@@ -107,12 +108,27 @@ namespace stoves3.basInt.web.Services
             var report = IssueReportBuilder.BuildReport(userInput, snapshot, metas);
             warnings.AddRange(report.Warnings);
 
+            string fallbackUrl = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(
+                report.Title,
+                report.MarkdownBody,
+                report.Labels,
+                report.UserMarkdownBlock,
+                snapshot);
+
+            // Attempt direct submission via GitHub REST API (if token env var present) or authenticated gh CLI.
+            var (ok, url, num, err, notConfigured) = await TryCreateViaGitHubAsync(report.Title, report.MarkdownBody, report.Labels, cancellationToken);
+
+            // On manual fallback, include the full .BAS file and full 64 KB Markdown report inside the bundle
+            // so nothing is ever lost even when GitHub's GET URL query limit truncates the pre-filled form.
             byte[] bundleBytes = IssueReportBuilder.BuildAttachmentsBundleZip(
                 snapshot?.CrtScreenshotBytes,
                 snapshot?.CrtScreenshotMimeType,
                 snapshot?.SourceZipFileName,
                 report.IncludeSourceZipInBundle ? sourceZipBytes : null,
-                validFiles);
+                validFiles,
+                originalBasFileName: ok ? null : report.OriginalBasFileName,
+                originalBasSource: ok ? null : report.OriginalBasSource,
+                fullReportMarkdown: ok ? null : report.MarkdownBody);
 
             string bundleUrl = null;
             string bundleFileName = null;
@@ -123,11 +139,6 @@ namespace stoves3.basInt.web.Services
                 bundleUrl = $"/api/export/{id}";
             }
 
-            string fallbackUrl = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(report.Title, report.MarkdownBody, report.Labels);
-
-            // Attempt direct submission via GitHub REST API (if token env var present) or authenticated gh CLI.
-            string apiError = null;
-            var (ok, url, num, err) = await TryCreateViaGitHubAsync(report.Title, report.MarkdownBody, report.Labels, cancellationToken);
             if (ok)
             {
                 string msg = bundleUrl != null
@@ -144,12 +155,14 @@ namespace stoves3.basInt.web.Services
                     BundleBytes = bundleBytes?.Length ?? 0,
                     Message = msg,
                     MarkdownBody = report.MarkdownBody,
+                    IsNotConfigured = false,
                     Warnings = warnings
                 };
             }
-            apiError = err;
 
-            string fallbackMsg = $"Direct GitHub API submission was unavailable ({apiError}). Use the pre-filled GitHub Issue link below (and download the attachments bundle if included).";
+            string fallbackMsg = notConfigured
+                ? "Direct GitHub submission is not configured on this host (set GITHUB_TOKEN/GH_TOKEN or install & sign in to the GitHub CLI 'gh'). Use the pre-filled GitHub Issue link below, click 'Copy Full Markdown', or download the bundle (includes full .BAS & diagnostics)."
+                : $"Direct GitHub API submission was unavailable ({err}). Use the pre-filled GitHub Issue link below, click 'Copy Full Markdown', or download the bundle (includes full .BAS & diagnostics).";
             return new GitHubIssueSubmissionResult
             {
                 SubmittedOnline = false,
@@ -159,11 +172,54 @@ namespace stoves3.basInt.web.Services
                 BundleBytes = bundleBytes?.Length ?? 0,
                 Message = fallbackMsg,
                 MarkdownBody = report.MarkdownBody,
+                IsNotConfigured = notConfigured,
                 Warnings = warnings
             };
         }
 
-        private async Task<(bool Ok, string Url, int? Number, string Error)> TryCreateViaGitHubAsync(
+        public static string FindGhExecutable()
+        {
+            string[] names = OperatingSystem.IsWindows()
+                ? new[] { "gh.exe", "gh.cmd", "gh" }
+                : new[] { "gh" };
+
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            char sep = OperatingSystem.IsWindows() ? ';' : ':';
+            foreach (string rawDir in pathEnv.Split(sep, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string dir = rawDir.Trim().Trim('"');
+                if (string.IsNullOrEmpty(dir)) continue;
+                foreach (string name in names)
+                {
+                    try
+                    {
+                        string candidate = Path.Combine(dir, name);
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                    catch { }
+                }
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                string[] commonDirs =
+                {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GitHub CLI"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "GitHub CLI"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "GitHub CLI")
+                };
+                foreach (string dir in commonDirs)
+                {
+                    if (string.IsNullOrWhiteSpace(dir)) continue;
+                    string candidate = Path.Combine(dir, "gh.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private async Task<(bool Ok, string Url, int? Number, string Error, bool NotConfigured)> TryCreateViaGitHubAsync(
             string title,
             string body,
             IReadOnlyList<string> labels,
@@ -186,14 +242,20 @@ namespace stoves3.basInt.web.Services
                         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken));
                         string htmlUrl = doc.RootElement.TryGetProperty("html_url", out var u) ? u.GetString() : null;
                         int? number = doc.RootElement.TryGetProperty("number", out var n) && n.TryGetInt32(out int numVal) ? numVal : null;
-                        return (true, htmlUrl, number, null);
+                        return (true, htmlUrl, number, null, false);
                     }
-                    return (false, null, null, $"GitHub HTTP {(int)resp.StatusCode}");
+                    return (false, null, null, $"GitHub HTTP {(int)resp.StatusCode}", false);
                 }
                 catch (Exception ex)
                 {
-                    return (false, null, null, ex.Message);
+                    return (false, null, null, ex.Message, false);
                 }
+            }
+
+            string ghPath = FindGhExecutable();
+            if (string.IsNullOrEmpty(ghPath))
+            {
+                return (false, null, null, "GitHub CLI 'gh' not found and GITHUB_TOKEN/GH_TOKEN not set.", true);
             }
 
             // Try authenticated `gh` CLI (uses ArgumentList so no shell interpolation).
@@ -201,7 +263,7 @@ namespace stoves3.basInt.web.Services
             try
             {
                 await File.WriteAllTextAsync(tempBodyFile, body ?? string.Empty, new UTF8Encoding(false), cancellationToken);
-                var psi = new ProcessStartInfo("gh")
+                var psi = new ProcessStartInfo(ghPath)
                 {
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -226,7 +288,7 @@ namespace stoves3.basInt.web.Services
                 }
 
                 using var proc = Process.Start(psi);
-                if (proc == null) return (false, null, null, "Could not start gh CLI.");
+                if (proc == null) return (false, null, null, "Could not start gh CLI.", true);
                 string stdout = await proc.StandardOutput.ReadToEndAsync(cancellationToken);
                 string stderr = await proc.StandardError.ReadToEndAsync(cancellationToken);
                 await proc.WaitForExitAsync(cancellationToken);
@@ -238,13 +300,17 @@ namespace stoves3.basInt.web.Services
                     int lastSlash = issueUrl.LastIndexOf('/');
                     if (lastSlash >= 0 && int.TryParse(issueUrl.Substring(lastSlash + 1), out int parsedNum))
                         num = parsedNum;
-                    return (true, issueUrl, num, null);
+                    return (true, issueUrl, num, null, false);
                 }
-                return (false, null, null, string.IsNullOrWhiteSpace(stderr) ? $"gh exited {proc.ExitCode}" : stderr.Trim());
+                return (false, null, null, string.IsNullOrWhiteSpace(stderr) ? $"gh exited {proc.ExitCode}" : stderr.Trim(), false);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return (false, null, null, "GitHub CLI 'gh' could not be executed.", true);
             }
             catch (Exception ex)
             {
-                return (false, null, null, ex.Message);
+                return (false, null, null, ex.Message, false);
             }
             finally
             {

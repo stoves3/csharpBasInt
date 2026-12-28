@@ -1253,6 +1253,23 @@ namespace stoves3.basInt.csharp.conversion
                     return FlowSignal.None;
                 }
 
+                case WindowStmt win:
+                {
+                    if (win.IsReset)
+                    {
+                        _host.Screen.ResetLogicalWindow();
+                    }
+                    else
+                    {
+                        double x1 = EvalExpr(win.X1, frame).AsDouble();
+                        double y1 = EvalExpr(win.Y1, frame).AsDouble();
+                        double x2 = EvalExpr(win.X2, frame).AsDouble();
+                        double y2 = EvalExpr(win.Y2, frame).AsDouble();
+                        _host.Screen.SetLogicalWindow(x1, y1, x2, y2, win.IsScreenCoords);
+                    }
+                    return FlowSignal.None;
+                }
+
                 case PrintStmt print:
                     ExecutePrint(print, frame);
                     return FlowSignal.None;
@@ -1573,19 +1590,33 @@ namespace stoves3.basInt.csharp.conversion
 
                 case GetGraphicsStmt getGfx:
                 {
-                    int x1 = EvalExpr(getGfx.X1, frame).AsInt();
-                    int y1 = EvalExpr(getGfx.Y1, frame).AsInt();
-                    if (getGfx.Step1)
+                    int x1, y1, x2, y2;
+                    if (_host.Screen.HasLogicalWindow)
                     {
-                        x1 += _host.Screen.LastGfxX;
-                        y1 += _host.Screen.LastGfxY;
+                        _host.Screen.GetLastLogicalPoint(out double lx, out double ly);
+                        double wx1 = EvalExpr(getGfx.X1, frame).AsDouble() + (getGfx.Step1 ? lx : 0.0);
+                        double wy1 = EvalExpr(getGfx.Y1, frame).AsDouble() + (getGfx.Step1 ? ly : 0.0);
+                        double wx2 = EvalExpr(getGfx.X2, frame).AsDouble() + (getGfx.Step2 ? wx1 : 0.0);
+                        double wy2 = EvalExpr(getGfx.Y2, frame).AsDouble() + (getGfx.Step2 ? wy1 : 0.0);
+                        (x1, y1) = _host.Screen.MapLogicalPoint(wx1, wy1);
+                        (x2, y2) = _host.Screen.MapLogicalPoint(wx2, wy2);
                     }
-                    int x2 = EvalExpr(getGfx.X2, frame).AsInt();
-                    int y2 = EvalExpr(getGfx.Y2, frame).AsInt();
-                    if (getGfx.Step2)
+                    else
                     {
-                        x2 += x1;
-                        y2 += y1;
+                        x1 = EvalExpr(getGfx.X1, frame).AsInt();
+                        y1 = EvalExpr(getGfx.Y1, frame).AsInt();
+                        if (getGfx.Step1)
+                        {
+                            x1 += _host.Screen.LastGfxX;
+                            y1 += _host.Screen.LastGfxY;
+                        }
+                        x2 = EvalExpr(getGfx.X2, frame).AsInt();
+                        y2 = EvalExpr(getGfx.Y2, frame).AsInt();
+                        if (getGfx.Step2)
+                        {
+                            x2 += x1;
+                            y2 += y1;
+                        }
                     }
                     byte[] sprite = _host.Screen.CaptureSpriteBytes(x1, y1, x2, y2);
                     var arr = GetOrCreateArray(getGfx.ArrayName);
@@ -1615,12 +1646,24 @@ namespace stoves3.basInt.csharp.conversion
                 case PutGraphicsStmt putGfx:
                 {
                     _pollEmptyCounter = 0;
-                    int x = EvalExpr(putGfx.X, frame).AsInt();
-                    int y = EvalExpr(putGfx.Y, frame).AsInt();
-                    if (putGfx.Step1)
+                    int x, y;
+                    if (_host.Screen.HasLogicalWindow)
                     {
-                        x += _host.Screen.LastGfxX;
-                        y += _host.Screen.LastGfxY;
+                        _host.Screen.GetLastLogicalPoint(out double lx, out double ly);
+                        double wx = EvalExpr(putGfx.X, frame).AsDouble() + (putGfx.Step1 ? lx : 0.0);
+                        double wy = EvalExpr(putGfx.Y, frame).AsDouble() + (putGfx.Step1 ? ly : 0.0);
+                        (x, y) = _host.Screen.MapLogicalPoint(wx, wy);
+                        _host.Screen.SetLastLogicalPoint(wx, wy);
+                    }
+                    else
+                    {
+                        x = EvalExpr(putGfx.X, frame).AsInt();
+                        y = EvalExpr(putGfx.Y, frame).AsInt();
+                        if (putGfx.Step1)
+                        {
+                            x += _host.Screen.LastGfxX;
+                            y += _host.Screen.LastGfxY;
+                        }
                     }
                     var arr = GetOrCreateArray(putGfx.ArrayName);
                     int? startIdx = putGfx.IndexExpr != null ? EvalExpr(putGfx.IndexExpr, frame).AsInt() : null;
@@ -1816,12 +1859,34 @@ namespace stoves3.basInt.csharp.conversion
         private void ExecuteGraphics(GraphicsStmt gfx, ExecutionFrame frame)
         {
             _pollEmptyCounter = 0;
-            int x1 = gfx.X1 != null ? EvalExpr(gfx.X1, frame).AsInt() : _host.Screen.LastGfxX;
-            int y1 = gfx.Y1 != null ? EvalExpr(gfx.Y1, frame).AsInt() : _host.Screen.LastGfxY;
-            if (gfx.Step1 && gfx.X1 != null)
+            bool useWindow = _host.Screen.HasLogicalWindow;
+            double wx1 = 0, wy1 = 0;
+            int x1, y1;
+
+            if (useWindow)
             {
-                x1 += _host.Screen.LastGfxX;
-                y1 += _host.Screen.LastGfxY;
+                _host.Screen.GetLastLogicalPoint(out double lx, out double ly);
+                if (gfx.X1 != null)
+                {
+                    wx1 = EvalExpr(gfx.X1, frame).AsDouble() + (gfx.Step1 ? lx : 0.0);
+                    wy1 = EvalExpr(gfx.Y1, frame).AsDouble() + (gfx.Step1 ? ly : 0.0);
+                }
+                else
+                {
+                    wx1 = lx;
+                    wy1 = ly;
+                }
+                (x1, y1) = _host.Screen.MapLogicalPoint(wx1, wy1);
+            }
+            else
+            {
+                x1 = gfx.X1 != null ? EvalExpr(gfx.X1, frame).AsInt() : _host.Screen.LastGfxX;
+                y1 = gfx.Y1 != null ? EvalExpr(gfx.Y1, frame).AsInt() : _host.Screen.LastGfxY;
+                if (gfx.Step1 && gfx.X1 != null)
+                {
+                    x1 += _host.Screen.LastGfxX;
+                    y1 += _host.Screen.LastGfxY;
+                }
             }
 
             int color = gfx.ColorExpr != null
@@ -1833,20 +1898,36 @@ namespace stoves3.basInt.csharp.conversion
                 case "PSET":
                 case "PRESET":
                     _host.Screen.DrawPset(x1, y1, color);
+                    if (useWindow) _host.Screen.SetLastLogicalPoint(wx1, wy1);
                     break;
 
                 case "LINE":
                 {
-                    int x2 = gfx.X2 != null ? EvalExpr(gfx.X2, frame).AsInt() : x1;
-                    int y2 = gfx.Y2 != null ? EvalExpr(gfx.Y2, frame).AsInt() : y1;
-                    if (gfx.Step2)
+                    int x2, y2;
+                    double wx2 = wx1, wy2 = wy1;
+                    if (useWindow)
                     {
-                        x2 += x1;
-                        y2 += y1;
+                        if (gfx.X2 != null)
+                        {
+                            wx2 = EvalExpr(gfx.X2, frame).AsDouble() + (gfx.Step2 ? wx1 : 0.0);
+                            wy2 = EvalExpr(gfx.Y2, frame).AsDouble() + (gfx.Step2 ? wy1 : 0.0);
+                        }
+                        (x2, y2) = _host.Screen.MapLogicalPoint(wx2, wy2);
+                    }
+                    else
+                    {
+                        x2 = gfx.X2 != null ? EvalExpr(gfx.X2, frame).AsInt() : x1;
+                        y2 = gfx.Y2 != null ? EvalExpr(gfx.Y2, frame).AsInt() : y1;
+                        if (gfx.Step2)
+                        {
+                            x2 += x1;
+                            y2 += y1;
+                        }
                     }
                     bool isBox = gfx.BoxFlag == "B" || gfx.BoxFlag == "BF";
                     bool filled = gfx.BoxFlag == "BF";
                     _host.Screen.DrawLine(x1, y1, x2, y2, color, isBox, filled);
+                    if (useWindow) _host.Screen.SetLastLogicalPoint(wx2, wy2);
                     break;
                 }
 
@@ -1856,7 +1937,16 @@ namespace stoves3.basInt.csharp.conversion
                     double? startAng = gfx.StartAngleExpr != null ? EvalExpr(gfx.StartAngleExpr, frame).AsDouble() : null;
                     double? endAng = gfx.EndAngleExpr != null ? EvalExpr(gfx.EndAngleExpr, frame).AsDouble() : null;
                     double? aspect = gfx.AspectExpr != null ? EvalExpr(gfx.AspectExpr, frame).AsDouble() : null;
-                    _host.Screen.DrawCircle(x1, y1, radius, color, startAng, endAng, aspect);
+                    if (useWindow)
+                    {
+                        _host.Screen.MapLogicalCircleRadii(radius, aspect, out double rxPx, out double ryPx);
+                        _host.Screen.DrawCirclePixels(x1, y1, rxPx, ryPx, color, startAng, endAng);
+                        _host.Screen.SetLastLogicalPoint(wx1, wy1);
+                    }
+                    else
+                    {
+                        _host.Screen.DrawCircle(x1, y1, radius, color, startAng, endAng, aspect);
+                    }
                     break;
                 }
 
@@ -1864,6 +1954,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     int? border = gfx.BorderColorExpr != null ? EvalExpr(gfx.BorderColorExpr, frame).AsInt() : null;
                     _host.Screen.DrawPaint(x1, y1, color, border);
+                    if (useWindow) _host.Screen.SetLastLogicalPoint(wx1, wy1);
                     break;
                 }
             }
