@@ -597,7 +597,7 @@
                                     <tr class="vfs-file-row">
                                         <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;" title="@f.FullDosPath">@row.Label</td>
                                         <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
-                                        <td class="mono col-nowrap">@f.Content.Length.ToString("N0") B</td>
+                                        <td class="mono col-nowrap" title="@f.Content.Length.ToString("N0") B">@FormatBytes(f.Content.Length)</td>
                                         <td class="file-actions">
                                             <select class="hw-select xs" value="@f.DriveLetter" @onchange="e => MoveFileToDrive(f.FullDosPath, e.Value?.ToString())">
                                                 @foreach (var d in Session.FileSystem.GetDrives())
@@ -1027,9 +1027,9 @@
 
     private static string FormatBytes(long bytes)
     {
-        if (bytes < 1024) return $"{bytes:N0} B";
-        if (bytes < 1024L * 1024L) return $"{bytes / 1024.0:0.#} KB";
-        return $"{bytes / (1024.0 * 1024.0):0.#} MB";
+        if (bytes > 1024L * 1024L) return $"{bytes / (1024.0 * 1024.0):0.0} MB";
+        if (bytes > 1024L) return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes:N0} B";
     }
 
     private List<VfsDisplayRow> BuildVfsDisplayRows()

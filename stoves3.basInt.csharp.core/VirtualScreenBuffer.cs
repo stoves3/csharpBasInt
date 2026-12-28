@@ -220,6 +220,15 @@ namespace stoves3.basInt.csharp.core
         public int LastGfxX { get; private set; }
         public int LastGfxY { get; private set; }
 
+        public void SetLastGfxCursor(int x, int y)
+        {
+            lock (_lock)
+            {
+                LastGfxX = x;
+                LastGfxY = y;
+            }
+        }
+
         public int ActivePage { get; private set; } = 0;
         public int VisualPage { get; private set; } = 0;
         public int TotalPages { get; private set; } = 4;

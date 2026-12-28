@@ -785,6 +785,7 @@ namespace GeneratedQBasicApp
         protected double PEEK(double addr) => 0;
         protected double VARSEG(object sym = null) => 0x5000;
         protected double VARPTR(object sym = null) => 0;
+        protected string VARPTR_STR(object sym = null) => new string(new[] { (char)3, (char)0, (char)0 });
         protected double ERR() => 0;
         protected double ERL() => 0;
         protected double FRE(double arg) => 65536;
@@ -811,6 +812,7 @@ namespace GeneratedQBasicApp
         protected void LINE(double? x1, double? y1, double x2, double y2, double? c = null, string box = """") { }
         protected void CIRCLE(double x, double y, double r, double? c = null) { }
         protected void PAINT(double x, double y, double? fill = null, double? border = null) { }
+        protected void DRAW(string macro) { }
         protected void GET_SPRITE(double x1, double y1, double x2, double y2, string arrayName) { }
         protected void PUT_SPRITE(double x, double y, string arrayName, string action = ""XOR"") { }
         protected void DEF_SEG(double? seg = null) { }

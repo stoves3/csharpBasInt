@@ -200,6 +200,9 @@ namespace stoves3.basInt.csharp.conversion
                             WalkExpr(gx.StartAngleExpr, ln, currentProc); WalkExpr(gx.EndAngleExpr, ln, currentProc);
                             WalkExpr(gx.AspectExpr, ln, currentProc); WalkExpr(gx.BorderColorExpr, ln, currentProc);
                             break;
+                        case DrawStmt dr:
+                            WalkExpr(dr.CommandExpr, ln, currentProc);
+                            break;
                         case PutGraphicsStmt pg:
                             WalkExpr(pg.X, ln, currentProc); WalkExpr(pg.Y, ln, currentProc); WalkExpr(pg.IndexExpr, ln, currentProc);
                             break;
@@ -727,6 +730,11 @@ namespace stoves3.basInt.csharp.conversion
         public BasExpr ColorExpr { get; init; }
         public BasExpr BorderColorExpr { get; init; }
         public string BoxFlag { get; init; } // null, "B", "BF"
+    }
+
+    public class DrawStmt : BasStatement
+    {
+        public BasExpr CommandExpr { get; init; }
     }
 
     public class GetGraphicsStmt : BasStatement

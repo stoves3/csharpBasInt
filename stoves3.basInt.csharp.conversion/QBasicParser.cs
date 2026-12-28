@@ -973,9 +973,15 @@ namespace stoves3.basInt.csharp.conversion
                         return new WaitStmt { PortExpr = port, AndMaskExpr = andMask, XorMaskExpr = xorMask, SourceLine = line, SourcePreview = preview };
                     }
 
+                    case "DRAW":
+                    {
+                        Advance(); // DRAW
+                        var cmdExpr = ParseExpression();
+                        return new DrawStmt { CommandExpr = cmdExpr, SourceLine = line, SourcePreview = preview };
+                    }
+
                     case "CLEAR":
                     case "WINDOW":
-                    case "DRAW":
                     case "NAME":
                     case "RMDIR":
                     {

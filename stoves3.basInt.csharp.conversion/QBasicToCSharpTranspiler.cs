@@ -653,6 +653,10 @@ namespace stoves3.basInt.csharp.conversion
                         EmitLine($"VIEW_SCREEN({EmitExpr(vg.X1)}, {EmitExpr(vg.Y1)}, {EmitExpr(vg.X2)}, {EmitExpr(vg.Y2)}, {(vg.IsScreenCoords ? "true" : "false")});", line);
                     break;
 
+                case DrawStmt dr:
+                    EmitLine($"DRAW({EmitExpr(dr.CommandExpr)});", line);
+                    break;
+
                 case SeekStmt sk:
                     EmitLine($"SEEK({EmitExpr(sk.FileHandle)}, {EmitExpr(sk.PositionExpr)});", line);
                     break;
@@ -1265,10 +1269,11 @@ namespace stoves3.basInt.csharp.conversion
                 case CallOrArrayExpr call:
                 {
                     string upper = call.Name.ToUpperInvariant();
-                    if (upper is "VARSEG" or "VARPTR" or "SADD")
+                    if (upper is "VARSEG" or "VARPTR" or "SADD" or "VARPTR$")
                     {
                         string sym = call.Arguments.Count > 0 ? ExtractSymbolName(call.Arguments[0]) : "";
-                        return $"{upper}({EscapeString(sym)})";
+                        string fnName = upper == "VARPTR$" ? "VARPTR_STR" : upper;
+                        return $"{fnName}({EscapeString(sym)})";
                     }
                     if (upper == "SCREEN")
                     {
@@ -1518,6 +1523,7 @@ namespace stoves3.basInt.csharp.conversion
                     case CallOrArrayExpr call:
                         if (!call.Name.Equals("VARSEG", StringComparison.OrdinalIgnoreCase) &&
                             !call.Name.Equals("VARPTR", StringComparison.OrdinalIgnoreCase) &&
+                            !call.Name.Equals("VARPTR$", StringComparison.OrdinalIgnoreCase) &&
                             !call.Name.Equals("SADD", StringComparison.OrdinalIgnoreCase))
                         {
                             foreach (var a in call.Arguments) WalkExpr(a);

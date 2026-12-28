@@ -379,6 +379,9 @@ namespace stoves3.basInt.csharp.conversion
         private int _nextSegmentId = 0x6000;
         private int _nextDgroupOffset = 0x2000;
         private int _currentDefSeg = 0x5000;
+        private int _drawScale = 4;
+        private double _drawAngleDeg;
+        private int _drawColor = -1;
         private long _dosFarHeapBytes = 327680;
         private int _dosDtaSeg = 0x5000;
         private int _dosDtaOff = 0x0080;
@@ -680,6 +683,9 @@ namespace stoves3.basInt.csharp.conversion
                 _nextSegmentId = 0x6000;
                 _nextDgroupOffset = 0x2000;
                 _currentDefSeg = 0x5000;
+                _drawScale = 4;
+                _drawAngleDeg = 0;
+                _drawColor = -1;
                 _dosFarHeapBytes = 327680;
                 _dosDtaSeg = 0x5000;
                 _dosDtaOff = 0x0080;
@@ -1174,7 +1180,14 @@ namespace stoves3.basInt.csharp.conversion
                     int cs = scr.ColorSwitch != null ? EvalExpr(scr.ColorSwitch, frame).AsInt() : 0;
                     int ap = scr.ActivePage != null ? EvalExpr(scr.ActivePage, frame).AsInt() : _host.Screen.ActivePage;
                     int vp = scr.VisualPage != null ? EvalExpr(scr.VisualPage, frame).AsInt() : _host.Screen.VisualPage;
+                    int prevMode = _host.Screen.ScreenModeNumber;
                     _host.Screen.SetScreenMode(mode, cs, ap, vp);
+                    if (mode != prevMode)
+                    {
+                        _drawScale = 4;
+                        _drawAngleDeg = 0;
+                        _drawColor = -1;
+                    }
                     return FlowSignal.None;
                 }
 
@@ -1552,6 +1565,10 @@ namespace stoves3.basInt.csharp.conversion
                     ExecuteGraphics(gfx, frame);
                     return FlowSignal.None;
 
+                case DrawStmt drawStmt:
+                    ExecuteDraw(EvalExpr(drawStmt.CommandExpr, frame).AsString(), frame, 0);
+                    return FlowSignal.None;
+
                 case GetGraphicsStmt getGfx:
                 {
                     int x1 = EvalExpr(getGfx.X1, frame).AsInt();
@@ -1848,6 +1865,285 @@ namespace stoves3.basInt.csharp.conversion
                     break;
                 }
             }
+        }
+
+        private void ExecuteDraw(string macro, ExecutionFrame frame, int depth)
+        {
+            if (string.IsNullOrEmpty(macro) || depth >= 16) return;
+            _pollEmptyCounter = 0;
+
+            int i = 0;
+            bool blind = false;
+            bool returnToStart = false;
+
+            while (i < macro.Length)
+            {
+                char ch = macro[i];
+                if (ch == ' ' || ch == '\t' || ch == ';')
+                {
+                    i++;
+                    continue;
+                }
+
+                char cmd = char.ToUpperInvariant(ch);
+                i++;
+
+                switch (cmd)
+                {
+                    case 'B':
+                        blind = true;
+                        continue;
+
+                    case 'N':
+                        returnToStart = true;
+                        continue;
+
+                    case 'C':
+                    {
+                        int col = ReadDrawInt(macro, ref i, frame, out bool hasVal);
+                        if (hasVal) _drawColor = col;
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'A':
+                    {
+                        int a = ReadDrawInt(macro, ref i, frame, out bool hasVal);
+                        if (hasVal)
+                        {
+                            int quad = ((a % 4) + 4) % 4;
+                            _drawAngleDeg = quad * 90.0;
+                        }
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'S':
+                    {
+                        int s = ReadDrawInt(macro, ref i, frame, out bool hasVal);
+                        if (hasVal && s > 0) _drawScale = s;
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'T':
+                    {
+                        if (i < macro.Length && char.ToUpperInvariant(macro[i]) == 'A')
+                        {
+                            i++;
+                            int ta = ReadDrawInt(macro, ref i, frame, out bool hasVal);
+                            if (hasVal) _drawAngleDeg = ta;
+                        }
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'P':
+                    {
+                        int fill = ReadDrawInt(macro, ref i, frame, out bool hasFill);
+                        int? border = null;
+                        SkipDrawSpaces(macro, ref i);
+                        if (i < macro.Length && macro[i] == ',')
+                        {
+                            i++;
+                            int bVal = ReadDrawInt(macro, ref i, frame, out bool hasBorder);
+                            if (hasBorder) border = bVal;
+                        }
+                        if (hasFill)
+                        {
+                            _host.Screen.DrawPaint(_host.Screen.LastGfxX, _host.Screen.LastGfxY, fill, border);
+                        }
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'X':
+                    {
+                        string subMacro = null;
+                        if (i + 3 <= macro.Length)
+                        {
+                            byte[] desc = QBasicLibrary.StringToFixedBytes(macro.Substring(i, 3), 3);
+                            byte tag = desc[0];
+                            int off = desc[1] | (desc[2] << 8);
+                            if (tag == 0x03)
+                            {
+                                i += 3;
+                                if (i < macro.Length && macro[i] == ';') i++;
+                                subMacro = ResolveDgroupStringByOffset(off);
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(subMacro))
+                        {
+                            ExecuteDraw(subMacro, frame, depth + 1);
+                        }
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'M':
+                    {
+                        SkipDrawSpaces(macro, ref i);
+                        bool relX = i < macro.Length && (macro[i] == '+' || macro[i] == '-');
+                        int xVal = ReadDrawInt(macro, ref i, frame, out bool hasX);
+                        SkipDrawSpaces(macro, ref i);
+                        bool relY = false;
+                        int yVal = 0;
+                        bool hasY = false;
+                        if (i < macro.Length && macro[i] == ',')
+                        {
+                            i++;
+                            SkipDrawSpaces(macro, ref i);
+                            relY = i < macro.Length && (macro[i] == '+' || macro[i] == '-');
+                            yVal = ReadDrawInt(macro, ref i, frame, out hasY);
+                        }
+
+                        if (hasX && hasY)
+                        {
+                            int startX = _host.Screen.LastGfxX;
+                            int startY = _host.Screen.LastGfxY;
+                            double scale = _drawScale / 4.0;
+                            int targetX = relX ? startX + (int)Math.Round(xVal * scale) : xVal;
+                            int targetY = relY ? startY + (int)Math.Round(yVal * scale) : yVal;
+                            if (relX && relY && _drawAngleDeg != 0)
+                            {
+                                var (rx, ry) = RotateDrawDelta(xVal, yVal, _drawAngleDeg);
+                                targetX = startX + (int)Math.Round(rx * scale);
+                                targetY = startY + (int)Math.Round(ry * scale);
+                            }
+                            ApplyDrawMove(startX, startY, targetX, targetY, blind, returnToStart);
+                        }
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+
+                    case 'U':
+                    case 'D':
+                    case 'L':
+                    case 'R':
+                    case 'E':
+                    case 'F':
+                    case 'G':
+                    case 'H':
+                    {
+                        int dist = ReadDrawInt(macro, ref i, frame, out bool hasVal);
+                        if (!hasVal) dist = 1;
+
+                        int dx = 0, dy = 0;
+                        switch (cmd)
+                        {
+                            case 'U': dy = -dist; break;
+                            case 'D': dy = dist; break;
+                            case 'L': dx = -dist; break;
+                            case 'R': dx = dist; break;
+                            case 'E': dx = dist; dy = -dist; break;
+                            case 'F': dx = dist; dy = dist; break;
+                            case 'G': dx = -dist; dy = dist; break;
+                            case 'H': dx = -dist; dy = -dist; break;
+                        }
+
+                        int startX = _host.Screen.LastGfxX;
+                        int startY = _host.Screen.LastGfxY;
+                        double scale = _drawScale / 4.0;
+                        var (rdx, rdy) = RotateDrawDelta(dx, dy, _drawAngleDeg);
+                        int targetX = startX + (int)Math.Round(rdx * scale);
+                        int targetY = startY + (int)Math.Round(rdy * scale);
+                        ApplyDrawMove(startX, startY, targetX, targetY, blind, returnToStart);
+                        blind = false;
+                        returnToStart = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void ApplyDrawMove(int startX, int startY, int targetX, int targetY, bool blind, bool returnToStart)
+        {
+            if (blind)
+            {
+                if (!returnToStart)
+                    _host.Screen.SetLastGfxCursor(targetX, targetY);
+                return;
+            }
+            int col = _drawColor >= 0 ? _drawColor : _host.Screen.CurrentForeground;
+            _host.Screen.DrawLine(startX, startY, targetX, targetY, col, isBox: false, filled: false);
+            if (returnToStart)
+                _host.Screen.SetLastGfxCursor(startX, startY);
+        }
+
+        private static (double Dx, double Dy) RotateDrawDelta(double dx, double dy, double angleDegCcw)
+        {
+            double norm = ((angleDegCcw % 360.0) + 360.0) % 360.0;
+            if (Math.Abs(norm) < 1e-9) return (dx, dy);
+            if (Math.Abs(norm - 90.0) < 1e-9) return (dy, -dx);
+            if (Math.Abs(norm - 180.0) < 1e-9) return (-dx, -dy);
+            if (Math.Abs(norm - 270.0) < 1e-9) return (-dy, dx);
+            double rad = norm * Math.PI / 180.0;
+            double cos = Math.Cos(rad);
+            double sin = Math.Sin(rad);
+            return (dx * cos + dy * sin, -dx * sin + dy * cos);
+        }
+
+        private string ResolveDgroupStringByOffset(int offset)
+        {
+            int key = offset & 0xFFFF;
+            DgroupStringBinding binding;
+            lock (_stateLock)
+            {
+                _dgroupBindings.TryGetValue(key, out binding);
+            }
+            if (binding != null && !string.IsNullOrEmpty(binding.VarName))
+            {
+                return GetVariable(binding.VarName, binding.Frame).AsString();
+            }
+            return ReadAsciiZFromMemory(0x5000, key, 8192);
+        }
+
+        private static void SkipDrawSpaces(string s, ref int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t')) i++;
+        }
+
+        private int ReadDrawInt(string s, ref int i, ExecutionFrame frame, out bool hasValue)
+        {
+            SkipDrawSpaces(s, ref i);
+            hasValue = false;
+            if (i >= s.Length) return 0;
+
+            // Optional QBasic variable indirection: e.g. U=dist;
+            if (s[i] == '=')
+            {
+                i++;
+                int start = i;
+                while (i < s.Length && s[i] != ';' && s[i] != ' ' && s[i] != ',') i++;
+                string varName = s.Substring(start, i - start).Trim();
+                if (i < s.Length && s[i] == ';') i++;
+                if (varName.Length > 0)
+                {
+                    hasValue = true;
+                    return GetVariable(varName, frame).AsInt();
+                }
+                return 0;
+            }
+
+            int sign = 1;
+            if (s[i] == '+' || s[i] == '-')
+            {
+                sign = s[i] == '-' ? -1 : 1;
+                i++;
+            }
+
+            int numStart = i;
+            while (i < s.Length && char.IsDigit(s[i])) i++;
+            if (i == numStart) return 0;
+            hasValue = true;
+            return int.TryParse(s.Substring(numStart, i - numStart), out int val) ? val * sign : 0;
         }
 
         private void ExecuteBsave(string fileName, int offset, int length)
@@ -2606,6 +2902,52 @@ namespace stoves3.basInt.csharp.conversion
                             }
                         }
                         return QBasicValue.FromInt(0);
+                    }
+                    if (upper == "VARPTR$")
+                    {
+                        if (call.Arguments.Count >= 1)
+                        {
+                            byte tag = 0x03;
+                            int off = 0;
+                            if (call.Arguments[0] is CallOrArrayExpr arrRef)
+                            {
+                                var arr = GetOrCreateArray(arrRef.Name);
+                                if (arr.ElementType == QBasicDataType.String)
+                                {
+                                    int[] indices = arrRef.Arguments.Count >= 1
+                                        ? arrRef.Arguments.Select(a => EvalExpr(a, frame).AsInt()).ToArray()
+                                        : new[] { arr.LowerBounds.Length > 0 ? arr.LowerBounds[0] : 0 };
+                                    off = BindStringArrayElementToDgroup(arrRef.Name, indices);
+                                    tag = 0x03;
+                                }
+                                else
+                                {
+                                    int idx = arrRef.Arguments.Count >= 1 ? EvalExpr(arrRef.Arguments[0], frame).AsInt() : (arr.LowerBounds.Length > 0 ? arr.LowerBounds[0] : 0);
+                                    off = arr.GetByteOffsetForIndex(idx);
+                                    tag = arr.ElementType switch
+                                    {
+                                        QBasicDataType.Integer => (byte)0x02,
+                                        QBasicDataType.Double => (byte)0x08,
+                                        _ => (byte)0x04
+                                    };
+                                }
+                            }
+                            else if (call.Arguments[0] is VariableExpr varRef)
+                            {
+                                var dt = ResolveScalarVarType(varRef.Name, frame, out _);
+                                tag = dt switch
+                                {
+                                    QBasicDataType.String => (byte)0x03,
+                                    QBasicDataType.Integer => (byte)0x02,
+                                    QBasicDataType.Double => (byte)0x08,
+                                    _ => (byte)0x04
+                                };
+                                off = BindStringToDgroup(varRef.Name, frame);
+                            }
+                            byte[] desc = { tag, (byte)(off & 0xFF), (byte)((off >> 8) & 0xFF) };
+                            return QBasicValue.FromString(QBasicLibrary.BytesToQBasicString(desc));
+                        }
+                        return QBasicValue.FromString(QBasicLibrary.BytesToQBasicString(new byte[] { 0x03, 0x00, 0x00 }));
                     }
                     if (upper == "SETMEM")
                     {

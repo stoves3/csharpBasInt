@@ -3283,6 +3283,68 @@ DEF SEG
             Assert.True(v5 > v4);
         }
 
+        [Fact]
+        public async Task DrawMacroLanguage_AndVarPtrStr_RendersBlueEntAndCommands()
+        {
+            const string bas = """
+            SCREEN 13
+            LINE (0, 0)-(319, 199), 15, BF
+            PSET (160, 100), 15
+            BLUENT$ = "A3C0G10D15F5NU25D20L10NE10R13D3R2U3NL2R2D3NL2U3R2U20NG3E2H2NH3U22H4BD20P1,0BL9P1,0BD27P1,0C0BR8BD5P1,0BR2P1,0"
+            DRAW "BD20BR70": DRAW "X" + VARPTR$(BLUENT$)
+
+            ' Verify absolute move, scale, color, B/N prefixes, and P fill on a closed box
+            DRAW "A0S8C4BM20,20R10D10L10U10BF2,2P2,4"
+
+            ' Verify X + VARPTR$ on a string array element
+            DIM M$(1)
+            M$(1) = "C12R8"
+            DRAW "BM10,180": DRAW "X" + VARPTR$(M$(1))
+
+            ' Verify descriptor length is 3 bytes with tag 0x03
+            d$ = VARPTR$(BLUENT$)
+            PRINT "LEN="; LEN(d$); "TAG="; ASC(LEFT$(d$, 1))
+            END
+            """;
+
+            var host = new ScriptedTestHost();
+            var prog = QBasicParser.Parse(bas, "DRAWTEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            Assert.Contains("LEN= 3", host.Screen.SnapshotPlainText());
+            Assert.Contains("TAG= 3", host.Screen.SnapshotPlainText());
+
+            // Verify S8 (2x scale) red-bordered green-filled 20x20 square at (20,20)-(40,40)
+            Assert.Equal(4, host.Screen.GetPixelColor(20, 20));
+            Assert.Equal(4, host.Screen.GetPixelColor(40, 40));
+            Assert.Equal(2, host.Screen.GetPixelColor(30, 30));
+
+            // Verify string array DRAW "X" + VARPTR$(M$(1)) drew bright red line at (10,180)-(18,180)
+            Assert.Equal(12, host.Screen.GetPixelColor(10, 180));
+            Assert.Equal(12, host.Screen.GetPixelColor(18, 180));
+
+            // Verify BLUENT$ drew both color-0 outline and color-1 painted interior near (230, 120)
+            int outlinePixels = 0;
+            int blueFillPixels = 0;
+            for (int y = 70; y < 180; y++)
+            {
+                for (int x = 160; x < 310; x++)
+                {
+                    int c = host.Screen.GetPixelColor(x, y);
+                    if (c == 0) outlinePixels++;
+                    else if (c == 1) blueFillPixels++;
+                }
+            }
+            Assert.True(outlinePixels > 50, $"Expected >50 outline (color 0) pixels from BLUENT$, got {outlinePixels}");
+            Assert.True(blueFillPixels > 100, $"Expected >100 blue fill (color 1) pixels from BLUENT$, got {blueFillPixels}");
+            // Ensure flood fill did not leak across the whole 320x200 screen
+            Assert.Equal(15, host.Screen.GetPixelColor(315, 195));
+            Assert.Equal(15, host.Screen.GetPixelColor(5, 5));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
