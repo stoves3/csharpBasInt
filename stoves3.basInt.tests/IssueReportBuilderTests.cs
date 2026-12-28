@@ -122,5 +122,18 @@ namespace stoves3.basInt.tests
             Assert.Contains("Active Color Palette", report.MarkdownBody);
             Assert.True(report.IncludeCrtScreenshotInBundle);
         }
+
+        [Fact]
+        public void BuildPrefilledGitHubNewIssueUrl_IncludesLabelsParameter()
+        {
+            string urlWithLabel = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl("Suggestion title", "Body text", new[] { "enhancement" });
+            Assert.Contains("&labels=enhancement", urlWithLabel);
+
+            string urlMulti = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl("Bug", "Body", new[] { "bug", "help wanted" });
+            Assert.Contains("&labels=bug%2Chelp%20wanted", urlMulti);
+
+            string urlNoLabel = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl("Plain", "Body");
+            Assert.DoesNotContain("&labels=", urlNoLabel);
+        }
     }
 }

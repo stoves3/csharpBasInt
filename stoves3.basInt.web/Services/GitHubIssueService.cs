@@ -123,7 +123,7 @@ namespace stoves3.basInt.web.Services
                 bundleUrl = $"/api/export/{id}";
             }
 
-            string fallbackUrl = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(report.Title, report.MarkdownBody);
+            string fallbackUrl = IssueReportBuilder.BuildPrefilledGitHubNewIssueUrl(report.Title, report.MarkdownBody, report.Labels);
 
             // Attempt direct submission via GitHub REST API (if token env var present) or authenticated gh CLI.
             string apiError = null;

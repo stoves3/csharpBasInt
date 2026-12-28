@@ -813,7 +813,7 @@ namespace stoves3.basInt.web.Services
             return ms.ToArray();
         }
 
-        public static string BuildPrefilledGitHubNewIssueUrl(string title, string markdownBody)
+        public static string BuildPrefilledGitHubNewIssueUrl(string title, string markdownBody, IReadOnlyList<string> labels = null)
         {
             string encTitle = Uri.EscapeDataString(title ?? string.Empty);
             // Keep URL safely under ~7.5 KB so browsers accept it cleanly even for large reports
@@ -821,7 +821,16 @@ namespace stoves3.basInt.web.Services
                 ? markdownBody.Substring(0, 4500) + "\n\n_(Full diagnostic Markdown copied/available in modal.)_"
                 : (markdownBody ?? string.Empty);
             string encBody = Uri.EscapeDataString(trimmedBody);
-            return $"https://github.com/{RepositorySlug}/issues/new?title={encTitle}&body={encBody}";
+            string url = $"https://github.com/{RepositorySlug}/issues/new?title={encTitle}&body={encBody}";
+            if (labels != null)
+            {
+                var cleanLabels = labels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToList();
+                if (cleanLabels.Count > 0)
+                {
+                    url += "&labels=" + Uri.EscapeDataString(string.Join(",", cleanLabels));
+                }
+            }
+            return url;
         }
 
         public static string FormatBytes(long bytes)

@@ -553,7 +553,7 @@
                             <InputFile id="vfs-asset-upload"
                                        OnChange="HandleAssetUploadAsync"
                                        multiple
-                                       accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.spr"
+                                       accept=".bas,.BAS,.zip,.ZIP,.dat,.txt,.md,.cfg,.ini,.bat,.pal,.log,.bi,.qlb,.bmp,.pcx,.gif,.png,.jpg,.jpeg,.svg,.webp,.tif,.tiff,.spr,.ssh"
                                        style="display:none;" />
                         </label>
                     </div>
@@ -594,8 +594,36 @@
                                 else
                                 {
                                     var f = row.File;
+                                    var previewKind = VfsFilePreviewHelper.Classify(f);
                                     <tr class="vfs-file-row">
-                                        <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;" title="@f.FullDosPath">@row.Label</td>
+                                        <td class="mono strong" style="padding-left: @(8 + row.Depth * 16)px;" title="@f.FullDosPath">
+                                            @if (previewKind == VfsPreviewKind.Image)
+                                            {
+                                                <span class="vfs-file-preview-trigger is-image"
+                                                      data-vfs-preview="image"
+                                                      data-vfs-path="@f.FullDosPath"
+                                                      @onmouseenter="e => ShowVfsImageHover(f, e)"
+                                                      @onmousemove="UpdateVfsPopoverPosition"
+                                                      @onmouseleave="ClearVfsImageHover">
+                                                    <span class="vfs-preview-icon" aria-hidden="true">🖼</span>@row.Label
+                                                </span>
+                                            }
+                                            else if (previewKind == VfsPreviewKind.Text)
+                                            {
+                                                <button type="button"
+                                                        class="vfs-file-link"
+                                                        data-vfs-preview="text"
+                                                        data-vfs-path="@f.FullDosPath"
+                                                        title="Click to preview @f.FullDosPath"
+                                                        @onclick="() => OpenVfsTextPreview(f)">
+                                                    @row.Label
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                @row.Label
+                                            }
+                                        </td>
                                         <td><span class="cat-badge cat-@f.Category.ToLowerInvariant()">@f.Category</span></td>
                                         <td class="mono col-nowrap" title="@f.Content.Length.ToString("N0") B">@FormatBytes(f.Content.Length)</td>
                                         <td class="file-actions">
@@ -616,8 +644,122 @@
                             }
                         </tbody>
                     </table>
+
+                    @if (_hoveredVfsImage != null)
+                    {
+                        <div @ref="_vfsPopoverRef"
+                             id="vfs-img-popover"
+                             class="vram-img-popover is-visible vfs-img-popover"
+                             role="tooltip"
+                             style="left: @(_vfsHoverX)px; top: @(_vfsHoverY)px;">
+                            <div class="vram-popover-preview">
+                                <img src="@_hoveredVfsImage.DataUrl" alt="@_hoveredVfsImage.FileName preview" class="vram-popover-img vfs-popover-img" />
+                            </div>
+                            <div class="vram-popover-meta">
+                                <div class="vram-popover-title">
+                                    <span class="vram-method-badge m-bload">@(_hoveredVfsImage.IsRetroDecoded ? "RETRO" : "IMG")</span>
+                                    <strong class="mono">@_hoveredVfsImage.FileName</strong>
+                                </div>
+                                <div><span>Path:</span> <span class="mono">@_hoveredVfsImage.FullDosPath</span></div>
+                                <div><span>Format:</span> <span class="mono">@_hoveredVfsImage.FormatLabel</span></div>
+                                @if (_hoveredVfsImage.Width > 0 && _hoveredVfsImage.Height > 0)
+                                {
+                                    <div><span>Dimensions:</span> <span class="mono">@(_hoveredVfsImage.Width)×@(_hoveredVfsImage.Height) px</span></div>
+                                }
+                                <div><span>Size:</span> <span class="mono">@FormatBytes(_hoveredVfsImage.ByteLength) (@_hoveredVfsImage.ByteLength.ToString("N0") B)</span></div>
+                            </div>
+                        </div>
+                    }
                 </div>
             </div>
+
+            @if (_previewTextFile != null && _previewTextData != null)
+            {
+                <div class="vfs-modal-backdrop"
+                     role="presentation"
+                     @onclick="CloseVfsTextPreview">
+                    <div id="vfs-text-preview-modal"
+                         class="vfs-text-modal"
+                         role="dialog"
+                         aria-modal="true"
+                         aria-labelledby="vfs-text-modal-title"
+                         tabindex="-1"
+                         @onclick:stopPropagation="true"
+                         @onkeydown="HandleTextModalKeyDown">
+                        <div class="vfs-text-modal-header">
+                            <div class="vfs-text-modal-title-wrap">
+                                <h2 id="vfs-text-modal-title" class="vfs-text-modal-title mono">@_previewTextData.FileName</h2>
+                                <p class="vfs-text-modal-sub mono">
+                                    @_previewTextData.FullDosPath · @_previewTextData.EncodingLabel · @FormatBytes(_previewTextData.ByteLength) · @_previewTextData.TotalLineCount.ToString("N0") @(_previewTextData.TotalLineCount == 1 ? "line" : "lines")
+                                </p>
+                            </div>
+                            <div class="vfs-text-modal-head-actions">
+                                <label class="hw-check vfs-wrap-toggle" title="Toggle soft line wrapping">
+                                    <input type="checkbox" id="chk-vfs-preview-wrap" @bind="_previewWordWrap" />
+                                    <span>Wrap</span>
+                                </label>
+                                <button type="button"
+                                        id="btn-vfs-preview-close-x"
+                                        class="issue-modal-close"
+                                        aria-label="Close text preview"
+                                        @onclick="CloseVfsTextPreview">×</button>
+                            </div>
+                        </div>
+
+                        @if (_previewTextData.IsTruncated)
+                        {
+                            <div class="vfs-truncation-banner" role="status">
+                                Showing first @FormatBytes(VfsFilePreviewHelper.MaxTextPreviewBytes) of @FormatBytes(_previewTextData.ByteLength).
+                            </div>
+                        }
+
+                        <div class="vfs-text-modal-body @(_previewWordWrap ? "is-wrapped" : "")" id="vfs-text-preview-body">
+                            @if (_previewTextData.Lines.Length == 0)
+                            {
+                                <p class="empty-note" style="padding:12px;">(Empty file)</p>
+                            }
+                            else
+                            {
+                                int lineNum = 0;
+                                foreach (var line in _previewTextData.Lines)
+                                {
+                                    lineNum++;
+                                    <div class="vfs-text-line">
+                                        <span class="vfs-ln" aria-hidden="true">@lineNum</span>
+                                        <span class="vfs-code">@(line.Length == 0 ? " " : line)</span>
+                                    </div>
+                                }
+                            }
+                        </div>
+
+                        <div class="vfs-text-modal-footer">
+                            <div class="vfs-text-modal-footer-left">
+                                <button type="button"
+                                        id="btn-vfs-preview-copy"
+                                        class="btn btn-secondary btn-sm"
+                                        @onclick="CopyVfsPreviewTextAsync">
+                                    @(_previewCopied ? "Copied!" : "Copy Text")
+                                </button>
+                                @if (_previewTextFile.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <button type="button"
+                                            id="btn-vfs-preview-load"
+                                            class="btn btn-primary btn-sm"
+                                            @onclick="LoadFromTextPreviewAsync">
+                                        Load in Editor
+                                    </button>
+                                }
+                            </div>
+                            <button type="button"
+                                    id="btn-vfs-preview-close"
+                                    class="btn btn-ghost btn-sm"
+                                    @onclick="CloseVfsTextPreview">
+                                Close
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
         }
         else if (_activeTab == "audio")
         {
@@ -807,6 +949,21 @@
     private VirtualDriveType _newDriveType = VirtualDriveType.HardDisk;
     private string _newDirInput = "\\QBASIC";
 
+    // Mounted file preview state (image hover popover & click-to-open text modal)
+    private VfsImagePreview _hoveredVfsImage;
+    private ElementReference _vfsPopoverRef;
+    private int _vfsHoverX;
+    private int _vfsHoverY;
+    private double _vfsCursorClientX;
+    private double _vfsCursorClientY;
+    private bool _needsVfsPopoverPosition;
+    private readonly Dictionary<string, VfsImagePreview> _vfsImagePreviewCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private VirtualFileEntry _previewTextFile;
+    private VfsTextPreview _previewTextData;
+    private bool _previewWordWrap;
+    private bool _previewCopied;
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_needsPopoverPosition && (_pinnedImage != null || _hoveredImage != null))
@@ -815,6 +972,15 @@
             try
             {
                 await JS.InvokeVoidAsync("qbasicStudio.positionImagePopover", _popoverRef, _cursorClientX, _cursorClientY);
+            }
+            catch { }
+        }
+        if (_needsVfsPopoverPosition && _hoveredVfsImage != null)
+        {
+            _needsVfsPopoverPosition = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.positionImagePopover", _vfsPopoverRef, _vfsCursorClientX, _vfsCursorClientY);
             }
             catch { }
         }
@@ -923,8 +1089,104 @@
         }
     }
 
+    private void ShowVfsImageHover(VirtualFileEntry entry, MouseEventArgs e)
+    {
+        if (entry == null) return;
+        string cacheKey = BuildVfsImageCacheKey(entry);
+        if (!_vfsImagePreviewCache.TryGetValue(cacheKey, out var preview))
+        {
+            int mode = Telemetry?.ScreenMode ?? Session.Screen.ScreenModeNumber;
+            int bpp = Telemetry?.BitDepthBpp ?? Session.Screen.ModeSpec.BitDepthBpp;
+            bool fourPlane = mode == 7 || mode == 9 || mode == 12;
+            byte[] pal = VfsFilePreviewHelper.IsNativeImage(entry) ? null : GetCachedPaletteRgb(mode);
+            if (!VfsFilePreviewHelper.TryBuildImagePreview(entry, mode, bpp, fourPlane, pal, out preview))
+            {
+                _hoveredVfsImage = null;
+                return;
+            }
+            if (_vfsImagePreviewCache.Count > 64) _vfsImagePreviewCache.Clear();
+            _vfsImagePreviewCache[cacheKey] = preview;
+        }
+        _hoveredVfsImage = preview;
+        UpdateVfsPopoverPosition(e);
+    }
+
+    private string BuildVfsImageCacheKey(VirtualFileEntry entry)
+    {
+        if (VfsFilePreviewHelper.IsNativeImage(entry))
+            return $"nat|{entry.FullDosPath}|{entry.Content?.Length ?? 0}";
+        int mode = Telemetry?.ScreenMode ?? Session.Screen.ScreenModeNumber;
+        return $"retro|{entry.FullDosPath}|{entry.Content?.Length ?? 0}|{mode}|{Session.Screen.PaletteVersion}|{Session.Config.ActiveMonitor.Adapter}";
+    }
+
+    private void UpdateVfsPopoverPosition(MouseEventArgs e)
+    {
+        _vfsCursorClientX = e.ClientX;
+        _vfsCursorClientY = e.ClientY;
+        _vfsHoverX = (int)Math.Max(10, e.ClientX + 14);
+        _vfsHoverY = (int)Math.Max(10, e.ClientY - 24);
+        _needsVfsPopoverPosition = true;
+    }
+
+    private void ClearVfsImageHover()
+    {
+        _hoveredVfsImage = null;
+    }
+
+    private void OpenVfsTextPreview(VirtualFileEntry entry)
+    {
+        if (entry == null) return;
+        _hoveredVfsImage = null;
+        _previewTextFile = entry;
+        _previewTextData = VfsFilePreviewHelper.BuildTextPreview(entry);
+        _previewCopied = false;
+    }
+
+    private void CloseVfsTextPreview()
+    {
+        _previewTextFile = null;
+        _previewTextData = null;
+        _previewCopied = false;
+    }
+
+    private void HandleTextModalKeyDown(KeyboardEventArgs e)
+    {
+        if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
+        {
+            CloseVfsTextPreview();
+        }
+    }
+
+    private async Task CopyVfsPreviewTextAsync()
+    {
+        if (_previewTextData == null) return;
+        try
+        {
+            _previewCopied = await JS.InvokeAsync<bool>("qbasicStudio.copyTextToClipboard", _previewTextData.FullText);
+        }
+        catch { }
+    }
+
+    private async Task LoadFromTextPreviewAsync()
+    {
+        var file = _previewTextFile;
+        CloseVfsTextPreview();
+        if (file != null)
+        {
+            await LoadBasFromVfs(file);
+        }
+    }
+
     private void DeleteVfsFile(string fullDosPath)
     {
+        if (_previewTextFile != null && string.Equals(_previewTextFile.FullDosPath, fullDosPath, StringComparison.OrdinalIgnoreCase))
+        {
+            CloseVfsTextPreview();
+        }
+        if (_hoveredVfsImage != null && string.Equals(_hoveredVfsImage.FullDosPath, fullDosPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _hoveredVfsImage = null;
+        }
         Session.FileSystem.DeleteFile(fullDosPath);
     }
 
