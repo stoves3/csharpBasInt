@@ -573,6 +573,38 @@ namespace stoves3.basInt.csharp.conversion
                 };
             }
 
+            // Program Label (e.g. ENDMENU:, GOTO ENDMENU, GOSUB target, RESTORE label)
+            if (program != null && token.Kind == QBasicTokenKind.Identifier)
+            {
+                int labelLine = program.FindLabelLine(token.UpperText, token.Line, out string scopeDesc);
+                if (labelLine > 0)
+                {
+                    string liveVarHint = null;
+                    if (telemetry != null)
+                    {
+                        foreach (var v in telemetry.Variables)
+                        {
+                            if (v.Name.Equals(token.UpperText, StringComparison.OrdinalIgnoreCase))
+                            {
+                                liveVarHint = $"Live Value: {v.ValueDisplay} ({v.Scope}, {v.VirtualOffset})";
+                                break;
+                            }
+                        }
+                    }
+
+                    return new QBasicHelpEntry
+                    {
+                        Term = $"Label: {token.Text}",
+                        Category = "Program Label (GOTO / GOSUB / RESTORE Target)",
+                        Syntax = $"{token.Text}:",
+                        Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.",
+                        DotNetMapping = $"Maps to C# label LBL_{token.UpperText}: (goto target).",
+                        Example = $"GOTO {token.Text}",
+                        RuntimeHint = liveVarHint ?? $"Jump to line {labelLine}"
+                    };
+                }
+            }
+
             // Variable or Label identifier
             if (token.Kind == QBasicTokenKind.Identifier)
             {

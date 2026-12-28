@@ -78,16 +78,28 @@ namespace stoves3.basInt.csharp.conversion
             for (int i = 0; i < lines.Length; i++)
             {
                 var lineTokens = TokenizeLine(lines[i], i + 1);
-                tokens.AddRange(lineTokens);
-                tokens.Add(new QBasicToken
+                bool continued = false;
+                if (i + 1 < lines.Length &&
+                    lineTokens.Count > 0 &&
+                    lineTokens[^1].Kind == QBasicTokenKind.Identifier &&
+                    lineTokens[^1].Text == "_")
                 {
-                    Kind = QBasicTokenKind.NewLine,
-                    Text = "\n",
-                    UpperText = "\n",
-                    Line = i + 1,
-                    Column = lines[i].Length + 1,
-                    Length = 1
-                });
+                    lineTokens.RemoveAt(lineTokens.Count - 1);
+                    continued = true;
+                }
+                tokens.AddRange(lineTokens);
+                if (!continued)
+                {
+                    tokens.Add(new QBasicToken
+                    {
+                        Kind = QBasicTokenKind.NewLine,
+                        Text = "\n",
+                        UpperText = "\n",
+                        Line = i + 1,
+                        Column = lines[i].Length + 1,
+                        Length = 1
+                    });
+                }
             }
 
             tokens.Add(new QBasicToken

@@ -30,6 +30,55 @@ namespace stoves3.basInt.csharp.conversion
         public List<string> DeclaredProcedures { get; } = new List<string>();
         public List<object> DataItems { get; } = new List<object>();
         public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<int>> LabelLines { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+
+        public void RecordLabelLine(string labelName, int line)
+        {
+            if (string.IsNullOrEmpty(labelName) || line <= 0) return;
+            if (!LabelLines.TryGetValue(labelName, out var list))
+            {
+                list = new List<int>();
+                LabelLines[labelName] = list;
+            }
+            if (!list.Contains(line)) list.Add(line);
+        }
+
+        public int FindLabelLine(string labelName, int fromLine, out string scopeDescription)
+        {
+            scopeDescription = null;
+            if (string.IsNullOrEmpty(labelName) || !LabelLines.TryGetValue(labelName, out var lines) || lines.Count == 0)
+                return 0;
+
+            BasProcedure ContainingProc(int lineNo)
+            {
+                foreach (var p in Procedures.Values)
+                {
+                    if (lineNo >= p.StartLine && lineNo <= p.EndLine) return p;
+                }
+                return null;
+            }
+
+            int bestLine = lines[0];
+            if (lines.Count > 1 && fromLine > 0)
+            {
+                var fromProc = ContainingProc(fromLine);
+                foreach (int candidate in lines)
+                {
+                    var candProc = ContainingProc(candidate);
+                    if (ReferenceEquals(candProc, fromProc))
+                    {
+                        bestLine = candidate;
+                        break;
+                    }
+                }
+            }
+
+            var proc = ContainingProc(bestLine);
+            scopeDescription = proc != null
+                ? $"in {(proc.IsFunction ? "FUNCTION" : "SUB")} {proc.Name}"
+                : "in main program";
+            return bestLine;
+        }
         public Dictionary<char, QBasicDataType> DefaultLetterTypes { get; } = new Dictionary<char, QBasicDataType>();
         public int OptionBase { get; set; } = 0;
         public List<string> IncludedFiles { get; } = new List<string>();

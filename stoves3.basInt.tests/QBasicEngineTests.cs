@@ -2661,6 +2661,49 @@ DEF SEG
             Assert.Equal(0, host.Screen.GetPixelColor(109, 180));
         }
 
+        [Fact]
+        public async Task LabelHelp_ProvidesTargetLineLink_AndUnderscoreContinuesStatement()
+        {
+            const string bas = """
+            MONDEF = 42
+            EXPTS = 7
+            GOTO ENDMENU
+            PRINT "SKIPPED"
+            ENDMENU:
+            GOOMBA
+            PRINT MONDEF; EXPTS
+            END
+            SUB GOOMBA
+            SHARED A, B, C, EXPTS _
+            , MONDEF
+            MONDEF = MONDEF + EXPTS
+            END SUB
+            """;
+
+            var program = QBasicParser.Parse(bas, "LBLCONT.BAS");
+            Assert.Equal(5, program.FindLabelLine("ENDMENU", fromLine: 3, out string scopeDesc));
+            Assert.Equal("in main program", scopeDesc);
+
+            // Verify help catalog recognizes GOTO target label and includes clickable "line 5" reference
+            var gotoLineTokens = QBasicLexer.TokenizeLine("GOTO ENDMENU", lineNumber: 3);
+            var labelTok = gotoLineTokens.First(t => t.UpperText == "ENDMENU");
+            var help = QBasicHelpCatalog.DescribeToken(labelTok, program);
+            Assert.NotNull(help);
+            Assert.Equal("Label: ENDMENU", help.Term);
+            Assert.Contains("line 5", help.Summary);
+            Assert.Contains("line 5", help.RuntimeHint);
+
+            // Verify trailing '_' in comment, string, or identifier name does NOT trigger continuation
+            var safeTokens = QBasicLexer.Tokenize("foo_ = 1\n' comment _\nPRINT \"hi _\"\nPRINT 2");
+            Assert.Contains(safeTokens, t => t.Kind == QBasicTokenKind.Identifier && t.Text == "foo_");
+            Assert.Equal(4, safeTokens.Count(t => t.Kind == QBasicTokenKind.NewLine));
+
+            // Verify SUB GOOMBA SHARED continuation actually shares MONDEF at runtime (42 + 7 = 49)
+            var host = new ScriptedTestHost();
+            await new QBasicInterpreter(program, host).RunAsync(CancellationToken.None);
+            Assert.Contains("49  7", host.Screen.SnapshotPlainText());
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

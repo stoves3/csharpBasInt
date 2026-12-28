@@ -517,6 +517,7 @@ namespace stoves3.basInt.csharp.conversion
                 int lblLine = Current.Line;
                 string label = Advance().Text;
                 _program.DataLabelOffsets[label] = _program.DataItems.Count;
+                _program.RecordLabelLine(label, lblLine);
                 target.Add(new LabelStmt { LabelName = label, SourceLine = lblLine, SourcePreview = LinePreview(lblLine) });
             }
 
@@ -584,6 +585,7 @@ namespace stoves3.basInt.csharp.conversion
                 string lbl = Advance().UpperText;
                 Advance(); // ':'
                 _program.DataLabelOffsets[lbl] = _program.DataItems.Count;
+                _program.RecordLabelLine(lbl, line);
                 return new LabelStmt { LabelName = lbl, SourceLine = line, SourcePreview = preview };
             }
 
