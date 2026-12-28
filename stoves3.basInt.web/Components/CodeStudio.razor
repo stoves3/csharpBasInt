@@ -18,26 +18,38 @@
                     @onclick='() => SetViewMode("split")'>
                 Split View
             </button>
+            <button type="button" id="tab-view-shell"
+                    class="studio-tab @(_viewMode == "shell" ? "active" : "")"
+                    @onclick='() => SetViewMode("shell")'>
+                Shell
+            </button>
         </div>
 
         <div class="studio-header-right">
-            @if (ActiveBasLine > 0)
+            @if (_viewMode != "shell")
             {
-                <button type="button" id="btn-jump-active" class="btn btn-ghost btn-xs" @onclick="ScrollToActiveLineAsync" title="Scroll to active execution line">
-                    Line @ActiveBasLine @(ActiveCSharpLine > 0 ? $"→ C#:{ActiveCSharpLine}" : "")
-                </button>
+                @if (ActiveBasLine > 0)
+                {
+                    <button type="button" id="btn-jump-active" class="btn btn-ghost btn-xs" @onclick="ScrollToActiveLineAsync" title="Scroll to active execution line">
+                        Line @ActiveBasLine @(ActiveCSharpLine > 0 ? $"→ C#:{ActiveCSharpLine}" : "")
+                    </button>
+                }
+                <input id="code-search-input"
+                       type="search"
+                       class="code-search"
+                       placeholder="Filter lines..."
+                       @bind="_filterText"
+                       @bind:event="oninput" />
             }
-            <input id="code-search-input"
-                   type="search"
-                   class="code-search"
-                   placeholder="Filter lines..."
-                   @bind="_filterText"
-                   @bind:event="oninput" />
+            else
+            {
+                <span class="shell-cwd-badge mono" id="shell-cwd-badge" title="Active working DOS path">@CurrentShellPrompt</span>
+            }
         </div>
     </div>
 
     <!-- Inline String Literal Editor Bar (opens when clicking any string literal in BAS view) -->
-    @if (_editingStringToken != null)
+    @if (_viewMode != "shell" && _editingStringToken != null)
     {
         <div class="string-editor-bar" id="string-editor-bar">
             <div class="string-editor-meta">
@@ -59,7 +71,7 @@
     }
 
     <!-- Pending Edits / On-Demand Re-Transpile Banner -->
-    @if (_pendingEditCount > 0)
+    @if (_viewMode != "shell" && _pendingEditCount > 0)
     {
         <div class="retranspile-bar" id="retranspile-bar" role="status">
             <span class="retranspile-info">
@@ -77,37 +89,88 @@
     }
 
     <!-- Contextual QBasic Help & Interpretation Banner -->
-    <div class="help-inspector @(_selectedHelp != null ? "has-help" : "")" id="qbasic-help-card">
-        @if (_selectedHelp != null)
-        {
-            <div class="help-top">
-                <div class="help-title-row">
-                    <span class="help-term">@_selectedHelp.Term</span>
-                    <span class="help-category">@_selectedHelp.Category</span>
-                    @if (!string.IsNullOrEmpty(_selectedHelp.RuntimeHint))
-                    {
-                        <span class="help-live-val">@RenderTextWithLineLinks(_selectedHelp.RuntimeHint)</span>
-                    }
+    @if (_viewMode != "shell")
+    {
+        <div class="help-inspector @(_selectedHelp != null ? "has-help" : "")" id="qbasic-help-card">
+            @if (_selectedHelp != null)
+            {
+                <div class="help-top">
+                    <div class="help-title-row">
+                        <span class="help-term">@_selectedHelp.Term</span>
+                        <span class="help-category">@_selectedHelp.Category</span>
+                        @if (!string.IsNullOrEmpty(_selectedHelp.RuntimeHint))
+                        {
+                            <span class="help-live-val">@RenderTextWithLineLinks(_selectedHelp.RuntimeHint)</span>
+                        }
+                    </div>
+                    <button type="button" class="help-close" @onclick="ClearHelp" title="Dismiss help card">×</button>
                 </div>
-                <button type="button" class="help-close" @onclick="ClearHelp" title="Dismiss help card">×</button>
-            </div>
-            <div class="help-syntax"><code>@_selectedHelp.Syntax</code></div>
-            <p class="help-summary">@RenderTextWithLineLinks(_selectedHelp.Summary)</p>
-            <div class="help-dotnet">
-                <strong>.NET Conversion:</strong> @RenderTextWithLineLinks(_selectedHelp.DotNetMapping)
-            </div>
-        }
-        else
-        {
-            <div class="help-placeholder">
-                <span class="help-badge">QBasic 1.1 / 4.5 Reference</span>
-                <span>Hover or click any keyword, function, variable, memory address (&amp;H49, &amp;H0417, &amp;H6C), or string in the BAS source to inspect live docs &amp; runtime data. Click any string literal to edit &amp; re-transpile.</span>
-            </div>
-        }
-    </div>
+                <div class="help-syntax"><code>@_selectedHelp.Syntax</code></div>
+                <p class="help-summary">@RenderTextWithLineLinks(_selectedHelp.Summary)</p>
+                <div class="help-dotnet">
+                    <strong>.NET Conversion:</strong> @RenderTextWithLineLinks(_selectedHelp.DotNetMapping)
+                </div>
+            }
+            else
+            {
+                <div class="help-placeholder">
+                    <span class="help-badge">QBasic 1.1 / 4.5 Reference</span>
+                    <span>Hover or click any keyword, function, variable, memory address (&amp;H49, &amp;H0417, &amp;H6C), or string in the BAS source to inspect live docs &amp; runtime data. Click any string literal to edit &amp; re-transpile.</span>
+                </div>
+            }
+        </div>
+    }
 
     <!-- Code Panes -->
     <div class="code-panes @(_viewMode == "split" ? "is-split" : "")" id="code-panes-container">
+        @if (_viewMode == "shell")
+        {
+            <div class="shell-pane" aria-label="Interactive MS-DOS 5 Shell">
+                <div class="shell-toolbar">
+                    <select id="shell-cmd-select"
+                            class="hw-select shell-cmd-select"
+                            aria-label="Select MS-DOS command"
+                            value="@_selectedShellCmd"
+                            @onchange="OnShellCommandSelected">
+                        <option value="">Insert command...</option>
+                        @foreach (var cmd in VirtualDosShell.SupportedCommands)
+                        {
+                            <option value="@cmd.Template" title="@cmd.Summary">@cmd.Name — @cmd.Summary</option>
+                        }
+                    </select>
+                    <div class="shell-key-buttons">
+                        <button type="button" id="btn-shell-space" class="btn btn-ghost btn-xs shell-key-btn" @onclick="HandleShellSpaceAsync" title="Send Spacebar (next page during MORE)">Space</button>
+                        <button type="button" id="btn-shell-enter" class="btn btn-primary btn-xs shell-key-btn" @onclick="HandleShellEnterAsync" title="Send Enter (run command or next line during MORE)">Enter</button>
+                        <button type="button" id="btn-shell-ctrlc" class="btn btn-warn btn-xs shell-key-btn" @onclick="HandleShellCtrlCAsync" title="Send Ctrl+C (cancel MORE paging or clear line)">Ctrl+C</button>
+                    </div>
+                </div>
+                <div class="shell-output" id="shell-output" role="log" aria-live="polite" @onclick="FocusShellInputAsync">
+                    @foreach (var line in Session.ShellTranscript)
+                    {
+                        <div class="shell-line">@(string.IsNullOrEmpty(line) ? "\u00A0" : line)</div>
+                    }
+                    @if (IsMorePaging)
+                    {
+                        <div class="shell-more-bar" id="shell-more-bar">-- More (@(_moreLines.Count - _moreIndex) lines remaining) -- [Space: Page · Enter: Line · Ctrl+C: Cancel]</div>
+                    }
+                </div>
+                <form class="shell-input-row" @onsubmit="HandleShellEnterAsync" @onsubmit:preventDefault="true">
+                    <span class="shell-prompt" id="shell-prompt">@(IsMorePaging ? "MORE>" : CurrentShellPrompt)</span>
+                    <input id="shell-cmd-input"
+                           type="text"
+                           class="shell-input"
+                           autocomplete="off"
+                           autocapitalize="off"
+                           autocorrect="off"
+                           spellcheck="false"
+                           readonly="@IsMorePaging"
+                           placeholder="@(IsMorePaging ? "Press Space, Enter, or Ctrl+C..." : "Type a DOS command (HELP, DIR /?, TYPE README.TXT | MORE)...")"
+                           @bind="_shellInput"
+                           @bind:event="oninput"
+                           @onkeydown="OnShellInputKeyDown" />
+                </form>
+            </div>
+        }
         @if (_viewMode == "bas" || _viewMode == "split")
         {
             var displayLines = GetDisplayBasLines();
@@ -231,6 +294,20 @@
     private QBasicToken _editingStringToken;
     private string _editingStringValue = string.Empty;
 
+    // Interactive MS-DOS 5 Shell state
+    private const int MorePageSize = 18;
+    private string _shellInput = string.Empty;
+    private string _selectedShellCmd = string.Empty;
+    private int _shellHistoryIndex = -1;
+    private List<string> _moreLines;
+    private int _moreIndex;
+    private bool _scrollShellToBottom;
+    private bool _focusShellInput;
+    private string _lastRenderedShellPrompt = string.Empty;
+
+    private bool IsMorePaging => _moreLines != null && _moreIndex < _moreLines.Count;
+    private string CurrentShellPrompt => $"{Session.FileSystem.CurrentDrive}:{Session.FileSystem.CurrentDirectory}>";
+
     private static readonly HashSet<int> EmptyIntSet = new();
     private static readonly System.Text.RegularExpressions.Regex LineRefRegex = new(@"\b(lines?)\s+(\d+)(?:\s*[-–—]\s*(\d+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
     private int _pendingJumpLine;
@@ -257,6 +334,7 @@
         bool stateChanged = status != _lastRenderedStatus
             || _filterText != _lastRenderedFilter
             || _viewMode != _lastRenderedViewMode
+            || (_viewMode == "shell" && _lastRenderedShellPrompt != CurrentShellPrompt)
             || !ReferenceEquals(_trackedProgram, Session.CurrentProgram);
 
         if (stateChanged || status != ExecutionStatus.Running)
@@ -266,6 +344,9 @@
         }
 
         // During active execution, throttle full BAS/C# DOM diffing so large programs (e.g. 4,500+ line WETSPOT2) stay smooth
+        if (_viewMode == "shell")
+            return false;
+
         if (ActiveBasLine == _lastRenderedBasLine && ActiveCSharpLine == _lastRenderedCsLine)
             return false;
 
@@ -284,6 +365,7 @@
         _lastRenderedCsLine = ActiveCSharpLine;
         _lastRenderedFilter = _filterText;
         _lastRenderedViewMode = _viewMode;
+        _lastRenderedShellPrompt = CurrentShellPrompt;
         _lastRenderTickMs = Environment.TickCount64;
     }
 
@@ -321,6 +403,26 @@
             catch { }
         }
 
+        if (_viewMode == "shell" && _scrollShellToBottom)
+        {
+            _scrollShellToBottom = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.scrollToBottom", "shell-output");
+            }
+            catch { }
+        }
+
+        if (_viewMode == "shell" && _focusShellInput)
+        {
+            _focusShellInput = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.focusElement", "shell-cmd-input");
+            }
+            catch { }
+        }
+
         if (_scrollAfterRender)
         {
             _scrollAfterRender = false;
@@ -351,9 +453,242 @@
     {
         _viewMode = mode;
         _forceRender = true;
-        if (ActiveBasLine > 0)
+        if (mode == "shell")
+        {
+            EnsureShellInitialized();
+            _scrollShellToBottom = true;
+            _focusShellInput = true;
+        }
+        else if (ActiveBasLine > 0)
         {
             _scrollAfterRender = true;
+        }
+    }
+
+    private void EnsureShellInitialized()
+    {
+        if (Session.ShellTranscriptInitialized) return;
+        Session.ShellTranscriptInitialized = true;
+        Session.ShellTranscript.Add("MS-DOS Version 5.00 (csharpBasInt Virtual Shell)");
+        Session.ShellTranscript.Add("Type HELP to list commands, or <command> /? for syntax and switches.");
+        Session.ShellTranscript.Add(string.Empty);
+    }
+
+    private void AppendShellText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        foreach (string line in SplitDosLines(text))
+        {
+            Session.ShellTranscript.Add(line);
+        }
+        TrimShellTranscript();
+    }
+
+    private static List<string> SplitDosLines(string text)
+    {
+        var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+        var parts = normalized.Split('\n').ToList();
+        if (parts.Count > 0 && parts[^1].Length == 0)
+            parts.RemoveAt(parts.Count - 1);
+        return parts;
+    }
+
+    private void TrimShellTranscript()
+    {
+        const int maxLines = 600;
+        if (Session.ShellTranscript.Count > maxLines)
+        {
+            Session.ShellTranscript.RemoveRange(0, Session.ShellTranscript.Count - maxLines);
+        }
+    }
+
+    private void OnShellCommandSelected(ChangeEventArgs e)
+    {
+        string template = e.Value?.ToString() ?? string.Empty;
+        _selectedShellCmd = string.Empty;
+        if (string.IsNullOrEmpty(template)) return;
+        if (!IsMorePaging)
+        {
+            _shellInput = template;
+        }
+        _focusShellInput = true;
+        _forceRender = true;
+    }
+
+    private Task FocusShellInputAsync()
+    {
+        _focusShellInput = true;
+        _forceRender = true;
+        return Task.CompletedTask;
+    }
+
+    private Task HandleShellSpaceAsync()
+    {
+        if (IsMorePaging)
+        {
+            AdvanceMore(MorePageSize);
+        }
+        else
+        {
+            _shellInput += " ";
+        }
+        _focusShellInput = true;
+        _forceRender = true;
+        return Task.CompletedTask;
+    }
+
+    private Task HandleShellEnterAsync()
+    {
+        if (IsMorePaging)
+        {
+            AdvanceMore(1);
+            _focusShellInput = true;
+            _forceRender = true;
+            return Task.CompletedTask;
+        }
+
+        EnsureShellInitialized();
+        string cmd = _shellInput ?? string.Empty;
+        string prompt = CurrentShellPrompt;
+        Session.ShellTranscript.Add($"{prompt}{cmd}");
+
+        _shellInput = string.Empty;
+        _shellHistoryIndex = -1;
+
+        if (!string.IsNullOrWhiteSpace(cmd))
+        {
+            if (Session.ShellCommandHistory.Count == 0 || !Session.ShellCommandHistory[^1].Equals(cmd, StringComparison.Ordinal))
+            {
+                Session.ShellCommandHistory.Add(cmd);
+            }
+
+            var res = Session.InteractiveShell.ExecuteInteractive(
+                cmd,
+                Session.FileSystem,
+                Session.Screen,
+                msg => Session.LogEvent(msg),
+                allowMorePaging: true);
+
+            if (res.ClearScreen)
+            {
+                Session.ShellTranscript.Clear();
+                _moreLines = null;
+                _moreIndex = 0;
+            }
+            else if (res.RequiresMorePaging)
+            {
+                var lines = SplitDosLines(res.OutputText);
+                if (lines.Count <= MorePageSize)
+                {
+                    foreach (var line in lines) Session.ShellTranscript.Add(line);
+                }
+                else
+                {
+                    _moreLines = lines;
+                    _moreIndex = 0;
+                    AdvanceMore(MorePageSize);
+                }
+            }
+            else if (!string.IsNullOrEmpty(res.OutputText))
+            {
+                AppendShellText(res.OutputText);
+            }
+        }
+
+        TrimShellTranscript();
+        _scrollShellToBottom = true;
+        _focusShellInput = true;
+        _forceRender = true;
+        return Task.CompletedTask;
+    }
+
+    private Task HandleShellCtrlCAsync()
+    {
+        EnsureShellInitialized();
+        if (IsMorePaging)
+        {
+            Session.ShellTranscript.Add("^C");
+            _moreLines = null;
+            _moreIndex = 0;
+        }
+        else
+        {
+            Session.ShellTranscript.Add($"{CurrentShellPrompt}{_shellInput}^C");
+            _shellInput = string.Empty;
+            _shellHistoryIndex = -1;
+        }
+        TrimShellTranscript();
+        _scrollShellToBottom = true;
+        _focusShellInput = true;
+        _forceRender = true;
+        return Task.CompletedTask;
+    }
+
+    private void AdvanceMore(int count)
+    {
+        if (!IsMorePaging) return;
+        int end = Math.Min(_moreIndex + count, _moreLines.Count);
+        for (int i = _moreIndex; i < end; i++)
+        {
+            Session.ShellTranscript.Add(_moreLines[i]);
+        }
+        _moreIndex = end;
+        if (_moreIndex >= _moreLines.Count)
+        {
+            _moreLines = null;
+            _moreIndex = 0;
+        }
+        TrimShellTranscript();
+        _scrollShellToBottom = true;
+    }
+
+    private async Task OnShellInputKeyDown(KeyboardEventArgs e)
+    {
+        if (e.CtrlKey && (e.Key == "c" || e.Key == "C"))
+        {
+            await HandleShellCtrlCAsync();
+            return;
+        }
+
+        if (IsMorePaging)
+        {
+            if (e.Key == " " || e.Key == "Spacebar")
+            {
+                AdvanceMore(MorePageSize);
+                _forceRender = true;
+            }
+            else if (e.Key == "Enter")
+            {
+                AdvanceMore(1);
+                _forceRender = true;
+            }
+            return;
+        }
+
+        if (e.Key == "ArrowUp")
+        {
+            if (Session.ShellCommandHistory.Count == 0) return;
+            if (_shellHistoryIndex < 0)
+                _shellHistoryIndex = Session.ShellCommandHistory.Count - 1;
+            else if (_shellHistoryIndex > 0)
+                _shellHistoryIndex--;
+            _shellInput = Session.ShellCommandHistory[_shellHistoryIndex];
+            _forceRender = true;
+        }
+        else if (e.Key == "ArrowDown")
+        {
+            if (_shellHistoryIndex < 0) return;
+            if (_shellHistoryIndex < Session.ShellCommandHistory.Count - 1)
+            {
+                _shellHistoryIndex++;
+                _shellInput = Session.ShellCommandHistory[_shellHistoryIndex];
+            }
+            else
+            {
+                _shellHistoryIndex = -1;
+                _shellInput = string.Empty;
+            }
+            _forceRender = true;
         }
     }
 

@@ -2855,6 +2855,205 @@ DEF SEG
             Assert.Contains("C:\\QBASIC\\MYGAME\\DATA\\MAP.DAT", result.MountedAssetPaths);
         }
 
+        [Fact]
+        public void ProcedureHelp_CallCounts_ZeroOneAndMoreThanFive()
+        {
+            const string bas = """
+            UnusedSub
+            OnceSub
+            CALL ManySub
+            CALL ManySub
+            x% = ManyFn% + ManyFn%
+            CALL ManySub
+            ManySub
+            ManySub
+            ManySub
+            ManySub
+            END
+            SUB RealUnused
+            END SUB
+            SUB OnceSub
+            END SUB
+            SUB ManySub
+            END SUB
+            FUNCTION ManyFn%
+              ManyFn% = 1
+            END FUNCTION
+            """;
+
+            var program = QBasicParser.Parse(bas, "PROCREFS.BAS");
+
+            var unusedHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("SUB RealUnused", 12).First(t => t.UpperText == "REALUNUSED"),
+                program);
+            Assert.Contains("Called 0 times.", unusedHelp.Summary);
+            Assert.Equal("Jump to line 12", unusedHelp.RuntimeHint);
+
+            var onceHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("SUB OnceSub", 14).First(t => t.UpperText == "ONCESUB"),
+                program);
+            Assert.DoesNotContain("Called ", onceHelp.Summary);
+
+            var manyHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("SUB ManySub", 16).First(t => t.UpperText == "MANYSUB"),
+                program);
+            Assert.Contains("Called 7 times: line 3, line 4, line 6, line 7, line 8 (+2 more).", manyHelp.Summary);
+
+            // FUNCTION self-return assignment on line 19 must NOT count as a call
+            var fnHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("FUNCTION ManyFn%", 18).First(t => t.UpperText == "MANYF%N" || t.UpperText == "MANYFN%"),
+                program);
+            Assert.Contains("Called 2 times: line 5, line 5.", fnHelp.Summary);
+        }
+
+        [Fact]
+        public void VirtualDosShell_Interactive_HelpSwitchesTypePipeMoreAndCls()
+        {
+            var fs = new VirtualFileSystem();
+            var screen = new VirtualScreenBuffer(80, 25);
+            var shell = new VirtualDosShell();
+            fs.SetWorkingLocation('C', "\\QBASIC");
+
+            var longLines = string.Join("\r\n", Enumerable.Range(1, 30).Select(i => $"LINE {i:00}: HELLO DOS 5"));
+            fs.WriteTextFile("C:\\QBASIC\\LONG.TXT", longLines + "\r\n", "Data");
+
+            // HELP lists commands
+            var helpAll = shell.ExecuteInteractive("HELP", fs, screen);
+            Assert.Contains("DIR", helpAll.OutputText);
+            Assert.Contains("TYPE", helpAll.OutputText);
+            Assert.Contains("MORE", helpAll.OutputText);
+            Assert.Contains("MKDIR", helpAll.OutputText);
+
+            var helpDir = shell.ExecuteInteractive("HELP DIR", fs, screen);
+            Assert.Contains("/B", helpDir.OutputText);
+            Assert.Contains("/W", helpDir.OutputText);
+
+            // Every supported command responds to /?
+            foreach (var cmd in VirtualDosShell.SupportedCommands)
+            {
+                var h = shell.ExecuteInteractive($"{cmd.Name} /?", fs, screen);
+                Assert.False(string.IsNullOrWhiteSpace(h.OutputText), $"Expected /? help for {cmd.Name}");
+                Assert.DoesNotContain("Bad command", h.OutputText);
+            }
+
+            // TYPE existing & missing
+            var typeOk = shell.ExecuteInteractive("TYPE LONG.TXT", fs, screen);
+            Assert.Contains("LINE 01: HELLO DOS 5", typeOk.OutputText);
+            Assert.Contains("LINE 30: HELLO DOS 5", typeOk.OutputText);
+
+            var typeMiss = shell.ExecuteInteractive("TYPE MISSING.TXT", fs, screen);
+            Assert.Contains("File not found", typeMiss.OutputText, StringComparison.OrdinalIgnoreCase);
+
+            // | MORE sets RequiresMorePaging
+            var paged = shell.ExecuteInteractive("TYPE LONG.TXT | MORE", fs, screen);
+            Assert.True(paged.RequiresMorePaging);
+            Assert.Contains("LINE 01: HELLO DOS 5", paged.OutputText);
+
+            var dirPaged = shell.ExecuteInteractive("DIR /B | MORE", fs, screen);
+            Assert.True(dirPaged.RequiresMorePaging);
+            Assert.Contains("LONG.TXT", dirPaged.OutputText);
+
+            // CLS returns ClearScreen
+            var clsRes = shell.ExecuteInteractive("CLS", fs, screen);
+            Assert.True(clsRes.ClearScreen);
+
+            // Mutations reflect immediately in VirtualFileSystem
+            shell.ExecuteInteractive("MKDIR DOCS", fs, screen);
+            Assert.True(fs.DirectoryExists("C:\\QBASIC\\DOCS"));
+            shell.ExecuteInteractive("ECHO HELLO>DOCS\\HI.TXT", fs, screen);
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\DOCS\\HI.TXT", out var hi));
+            Assert.Contains("HELLO", System.Text.Encoding.UTF8.GetString(hi.Content));
+            shell.ExecuteInteractive("COPY DOCS\\HI.TXT DOCS\\HI2.TXT", fs, screen);
+            Assert.True(fs.TryGetFile("C:\\QBASIC\\DOCS\\HI2.TXT", out _));
+            shell.ExecuteInteractive("DEL DOCS\\HI.TXT", fs, screen);
+            Assert.False(fs.TryGetFile("C:\\QBASIC\\DOCS\\HI.TXT", out _));
+        }
+
+        [Fact]
+        public async Task VariableAssignment_StringAndIntegerSigils_DoNotCollide()
+        {
+            // Case 1: default typing — a$ = gif$ with FOR a% loop
+            const string basDefault = """
+            gif$ = "SPRITE.GIF"
+            FOR a% = 1 TO 3
+              a$ = gif$
+            NEXT a%
+            PRINT "DEFAULT:"; a$; ":"; a%
+            """;
+            var h1 = new ScriptedTestHost();
+            var i1 = new QBasicInterpreter(QBasicParser.Parse(basDefault, "SIGIL1.BAS"), h1);
+            await i1.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, i1.Status);
+            Assert.Contains("DEFAULT:SPRITE.GIF: 4", h1.Screen.SnapshotPlainText());
+
+            // Case 2: DEFINT A-Z + DIM a AS STRING with FOR a% loop
+            const string basDefInt = """
+            DEFINT A-Z
+            DIM a AS STRING
+            gif$ = "HERO.GIF"
+            FOR a% = 1 TO 5
+              a$ = gif$
+            NEXT a%
+            PRINT "DEFINT:"; a$; ":"; a%
+            """;
+            var h2 = new ScriptedTestHost();
+            var i2 = new QBasicInterpreter(QBasicParser.Parse(basDefInt, "SIGIL2.BAS"), h2);
+            await i2.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, i2.Status);
+            Assert.Contains("DEFINT:HERO.GIF: 6", h2.Screen.SnapshotPlainText());
+
+            // Case 3: DEFSTR A-Z + DIM a AS INTEGER with a$ = gif$
+            const string basDefStr = """
+            DEFSTR A-Z
+            DIM a AS INTEGER
+            gif$ = "BG.GIF"
+            FOR a% = 1 TO 2
+              a$ = gif$
+            NEXT a%
+            PRINT "DEFSTR:"; a$; ":"; a%
+            """;
+            var h3 = new ScriptedTestHost();
+            var i3 = new QBasicInterpreter(QBasicParser.Parse(basDefStr, "SIGIL3.BAS"), h3);
+            await i3.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, i3.Status);
+            Assert.Contains("DEFSTR:BG.GIF: 3", h3.Screen.SnapshotPlainText());
+
+            // Case 4: zero-arg numeric FUNCTION GIF must NOT intercept string variable gif$
+            const string basProcCollision = """
+            gif$ = "TILE.GIF"
+            a$ = gif$
+            PRINT "PROC:"; a$; ":"; GIF
+            FUNCTION GIF
+              GIF = 99
+            END FUNCTION
+            """;
+            var h4 = new ScriptedTestHost();
+            var i4 = new QBasicInterpreter(QBasicParser.Parse(basProcCollision, "SIGIL4.BAS"), h4);
+            await i4.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, i4.Status);
+            Assert.Contains("PROC:TILE.GIF: 99", h4.Screen.SnapshotPlainText());
+
+            // Case 5: global fixed-length DIM a$ AS STRING * 2 must NOT truncate local a$ inside a SUB
+            const string basLocalScope = """
+            DIM a$ AS STRING * 2
+            a$ = "ZZ"
+            TestSub
+            PRINT "GLOBAL:"; a$
+            SUB TestSub
+              gif$ = "LONGNAME.GIF"
+              a$ = gif$
+              PRINT "LOCAL:"; a$
+            END SUB
+            """;
+            var h5 = new ScriptedTestHost();
+            var i5 = new QBasicInterpreter(QBasicParser.Parse(basLocalScope, "SIGIL5.BAS"), h5);
+            await i5.RunAsync(CancellationToken.None);
+            Assert.Equal(ExecutionStatus.Completed, i5.Status);
+            string s5 = h5.Screen.SnapshotPlainText();
+            Assert.Contains("LOCAL:LONGNAME.GIF", s5);
+            Assert.Contains("GLOBAL:ZZ", s5);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

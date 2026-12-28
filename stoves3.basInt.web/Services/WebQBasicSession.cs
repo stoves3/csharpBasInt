@@ -62,6 +62,10 @@ namespace stoves3.basInt.web.Services
         public PcSpeakerState Speaker { get; } = new();
         public PcMemoryMap Memory { get; } = new();
         public VirtualMouseState Mouse { get; } = new();
+        public VirtualDosShell InteractiveShell { get; } = new();
+        public List<string> ShellTranscript { get; } = new();
+        public List<string> ShellCommandHistory { get; } = new();
+        public bool ShellTranscriptInitialized { get; set; }
 
         public List<ConvertedProgramEntry> ProgramCatalog { get; } = new();
         public ConvertedProgramEntry ActiveCatalogEntry { get; private set; }

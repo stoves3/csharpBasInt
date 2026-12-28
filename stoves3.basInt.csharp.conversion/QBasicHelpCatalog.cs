@@ -563,14 +563,28 @@ namespace stoves3.basInt.csharp.conversion
             // Procedure call / declaration
             if (program != null && program.Procedures.TryGetValue(token.UpperText, out var proc))
             {
+                var refs = program.GetProcedureReferences(proc.Name);
+                string refNote = string.Empty;
+                if (refs.Count == 0)
+                {
+                    refNote = " Called 0 times.";
+                }
+                else if (refs.Count > 1)
+                {
+                    var shownLines = refs.Take(5).Select(l => $"line {l}").ToList();
+                    string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
+                    refNote = $" Called {refs.Count} times: {string.Join(", ", shownLines)}{extra}.";
+                }
+
                 return new QBasicHelpEntry
                 {
                     Term = $"{(proc.IsFunction ? "FUNCTION" : "SUB")} {proc.Name}",
                     Category = "Program Procedure",
                     Syntax = $"{(proc.IsFunction ? "FUNCTION" : "SUB")} {proc.Name}({string.Join(", ", proc.Parameters)})",
-                    Summary = $"User-defined QBasic {(proc.IsFunction ? "FUNCTION" : "SUB")} declared at lines {proc.StartLine}-{proc.EndLine} in {program.Name}.",
+                    Summary = $"User-defined QBasic {(proc.IsFunction ? "FUNCTION" : "SUB")} declared at lines {proc.StartLine}-{proc.EndLine} in {program.Name}.{refNote}",
                     DotNetMapping = $"Transpiled into private {(proc.IsFunction ? "double/string" : "void")} {proc.Name}() in C#.",
-                    Example = $"CALL {proc.Name}"
+                    Example = $"CALL {proc.Name}",
+                    RuntimeHint = $"Jump to line {proc.StartLine}"
                 };
             }
 

@@ -570,6 +570,17 @@
                         </tbody>
                     </table>
 
+                    @{
+                        var vfsDirs = Session.FileSystem.GetAllDirectories();
+                    }
+                    <div class="open-handles-box" id="vfs-directories-list">
+                        <strong>Directories (@vfsDirs.Count):</strong>
+                        @foreach (var dirPath in vfsDirs)
+                        {
+                            <span class="handle-pill mono">@dirPath</span>
+                        }
+                    </div>
+
                     @if (Telemetry?.OpenFileHandles.Count > 0)
                     {
                         <div class="open-handles-box">

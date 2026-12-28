@@ -338,6 +338,11 @@ window.qbasicStudio = {
         }
     },
 
+    scrollToBottom: function (elementId) {
+        const el = document.getElementById(elementId);
+        if (el) el.scrollTop = el.scrollHeight;
+    },
+
     triggerDownload: function (url, fileName) {
         const a = document.createElement('a');
         a.href = url;

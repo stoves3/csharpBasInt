@@ -33,6 +33,7 @@ namespace stoves3.basInt.csharp.conversion
         public Dictionary<string, int> DataLabelOffsets { get; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, List<int>> LabelLines { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, List<int>> LabelReferences { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<int>> ProcedureReferences { get; } = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
         public void RecordLabelLine(string labelName, int line)
         {
@@ -48,6 +49,26 @@ namespace stoves3.basInt.csharp.conversion
         public void BuildLabelReferenceIndex()
         {
             LabelReferences.Clear();
+            ProcedureReferences.Clear();
+
+            var strippedProcs = new Dictionary<string, BasProcedure>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in Procedures)
+            {
+                strippedProcs[kv.Key] = kv.Value;
+                string bare = kv.Key.TrimEnd('$', '%', '&', '!', '#');
+                if (!strippedProcs.ContainsKey(bare)) strippedProcs[bare] = kv.Value;
+            }
+
+            bool TryMatchProc(string name, out BasProcedure matched)
+            {
+                matched = null;
+                if (string.IsNullOrWhiteSpace(name)) return false;
+                if (Procedures.TryGetValue(name, out matched)) return true;
+                string bare = name.TrimEnd('$', '%', '&', '!', '#');
+                if (!bare.Equals(name, StringComparison.Ordinal) && strippedProcs.TryGetValue(bare, out matched))
+                    return true;
+                return false;
+            }
 
             void RecordRef(string lbl, int lineNo)
             {
@@ -60,34 +81,204 @@ namespace stoves3.basInt.csharp.conversion
                 list.Add(lineNo);
             }
 
-            void Walk(IEnumerable<BasStatement> stmts)
+            void RecordProcRef(BasProcedure proc, int lineNo)
+            {
+                if (proc == null || lineNo <= 0) return;
+                if (!ProcedureReferences.TryGetValue(proc.Name, out var list))
+                {
+                    list = new List<int>();
+                    ProcedureReferences[proc.Name] = list;
+                }
+                list.Add(lineNo);
+            }
+
+            void WalkExpr(BasExpr expr, int lineNo, BasProcedure currentProc)
+            {
+                if (expr == null) return;
+                switch (expr)
+                {
+                    case CallOrArrayExpr cae:
+                        if (TryMatchProc(cae.Name, out var fn) &&
+                            (currentProc == null || !fn.Name.Equals(currentProc.Name, StringComparison.OrdinalIgnoreCase) || cae.Arguments.Count > 0))
+                        {
+                            RecordProcRef(fn, lineNo);
+                        }
+                        foreach (var a in cae.Arguments) WalkExpr(a, lineNo, currentProc);
+                        break;
+                    case VariableExpr ve:
+                        if (TryMatchProc(ve.Name, out var zfn) && zfn.IsFunction && zfn.Parameters.Count == 0 &&
+                            (currentProc == null || !zfn.Name.Equals(currentProc.Name, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            RecordProcRef(zfn, lineNo);
+                        }
+                        break;
+                    case BinaryExpr b:
+                        WalkExpr(b.Left, lineNo, currentProc);
+                        WalkExpr(b.Right, lineNo, currentProc);
+                        break;
+                    case UnaryExpr u:
+                        WalkExpr(u.Operand, lineNo, currentProc);
+                        break;
+                    case ByValExpr bv:
+                        WalkExpr(bv.Inner, lineNo, currentProc);
+                        break;
+                    case MemberAccessExpr ma:
+                        WalkExpr(ma.Target, lineNo, currentProc);
+                        break;
+                }
+            }
+
+            void Walk(IEnumerable<BasStatement> stmts, BasProcedure currentProc)
             {
                 if (stmts == null) return;
                 foreach (var st in stmts)
                 {
+                    int ln = st.SourceLine;
                     switch (st)
                     {
-                        case GotoStmt g: RecordRef(g.TargetLabel, g.SourceLine); break;
-                        case GosubStmt gs: RecordRef(gs.TargetLabel, gs.SourceLine); break;
-                        case ReturnStmt rt: RecordRef(rt.TargetLabel, rt.SourceLine); break;
-                        case RestoreStmt rs: RecordRef(rs.TargetLabel, rs.SourceLine); break;
-                        case OnErrorStmt oe: RecordRef(oe.TargetLabel, oe.SourceLine); break;
-                        case ResumeStmt rm: RecordRef(rm.TargetLabel, rm.SourceLine); break;
+                        case GotoStmt g: RecordRef(g.TargetLabel, ln); break;
+                        case GosubStmt gs: RecordRef(gs.TargetLabel, ln); break;
+                        case ReturnStmt rt: RecordRef(rt.TargetLabel, ln); break;
+                        case RestoreStmt rs: RecordRef(rs.TargetLabel, ln); break;
+                        case OnErrorStmt oe: RecordRef(oe.TargetLabel, ln); break;
+                        case ResumeStmt rm: RecordRef(rm.TargetLabel, ln); break;
+                        case CallStmt cs:
+                            if (TryMatchProc(cs.ProcedureName, out var called))
+                                RecordProcRef(called, ln);
+                            foreach (var a in cs.Arguments) WalkExpr(a, ln, currentProc);
+                            break;
+                        case AssignStmt a:
+                            WalkExpr(a.Value, ln, currentProc);
+                            if (a.ArrayIndices != null)
+                                foreach (var idx in a.ArrayIndices) WalkExpr(idx, ln, currentProc);
+                            break;
+                        case PrintStmt p:
+                            WalkExpr(p.FileHandle, ln, currentProc);
+                            foreach (var item in p.Items) WalkExpr(item.Expression, ln, currentProc);
+                            break;
                         case IfStmt iff:
-                            foreach (var b in iff.Branches) Walk(b.Statements);
+                            foreach (var b in iff.Branches)
+                            {
+                                WalkExpr(b.Condition, b.SourceLine > 0 ? b.SourceLine : ln, currentProc);
+                                Walk(b.Statements, currentProc);
+                            }
                             break;
                         case SelectCaseStmt sc:
-                            foreach (var c in sc.Cases) Walk(c.Statements);
+                            WalkExpr(sc.TestExpression, ln, currentProc);
+                            foreach (var c in sc.Cases)
+                            {
+                                if (c.Matches != null)
+                                {
+                                    foreach (var cond in c.Matches)
+                                    {
+                                        WalkExpr(cond.Value, ln, currentProc);
+                                        WalkExpr(cond.RangeEnd, ln, currentProc);
+                                    }
+                                }
+                                Walk(c.Statements, currentProc);
+                            }
                             break;
-                        case ForStmt f: Walk(f.Body); break;
-                        case WhileStmt w: Walk(w.Body); break;
-                        case DoLoopStmt d: Walk(d.Body); break;
+                        case ForStmt f:
+                            WalkExpr(f.StartExpr, ln, currentProc);
+                            WalkExpr(f.EndExpr, ln, currentProc);
+                            WalkExpr(f.StepExpr, ln, currentProc);
+                            Walk(f.Body, currentProc);
+                            break;
+                        case WhileStmt w:
+                            WalkExpr(w.Condition, ln, currentProc);
+                            Walk(w.Body, currentProc);
+                            break;
+                        case DoLoopStmt d:
+                            WalkExpr(d.PreCondition, ln, currentProc);
+                            WalkExpr(d.PostCondition, ln, currentProc);
+                            Walk(d.Body, currentProc);
+                            break;
+                        case GraphicsStmt gx:
+                            WalkExpr(gx.X1, ln, currentProc); WalkExpr(gx.Y1, ln, currentProc);
+                            WalkExpr(gx.X2, ln, currentProc); WalkExpr(gx.Y2, ln, currentProc);
+                            WalkExpr(gx.Radius, ln, currentProc); WalkExpr(gx.ColorExpr, ln, currentProc);
+                            WalkExpr(gx.StartAngleExpr, ln, currentProc); WalkExpr(gx.EndAngleExpr, ln, currentProc);
+                            WalkExpr(gx.AspectExpr, ln, currentProc); WalkExpr(gx.BorderColorExpr, ln, currentProc);
+                            break;
+                        case PutGraphicsStmt pg:
+                            WalkExpr(pg.X, ln, currentProc); WalkExpr(pg.Y, ln, currentProc); WalkExpr(pg.IndexExpr, ln, currentProc);
+                            break;
+                        case GetGraphicsStmt gg:
+                            WalkExpr(gg.X1, ln, currentProc); WalkExpr(gg.Y1, ln, currentProc);
+                            WalkExpr(gg.X2, ln, currentProc); WalkExpr(gg.Y2, ln, currentProc);
+                            WalkExpr(gg.IndexExpr, ln, currentProc);
+                            break;
+                        case ShellStmt sh:
+                            WalkExpr(sh.CommandExpr, ln, currentProc);
+                            break;
+                        case WriteFileStmt wf:
+                            WalkExpr(wf.FileHandle, ln, currentProc);
+                            foreach (var v in wf.Values) WalkExpr(v, ln, currentProc);
+                            break;
+                        case MidAssignStmt ma:
+                            WalkExpr(ma.StartExpr, ln, currentProc);
+                            WalkExpr(ma.LengthExpr, ln, currentProc);
+                            WalkExpr(ma.ValueExpr, ln, currentProc);
+                            break;
+                        case PokeStmt pk:
+                            WalkExpr(pk.AddressExpr, ln, currentProc);
+                            WalkExpr(pk.ValueExpr, ln, currentProc);
+                            break;
+                        case OutStmt ot:
+                            WalkExpr(ot.PortExpr, ln, currentProc);
+                            WalkExpr(ot.ValueExpr, ln, currentProc);
+                            break;
+                        case PaletteStmt pl:
+                            WalkExpr(pl.AttributeExpr, ln, currentProc);
+                            WalkExpr(pl.ColorExpr, ln, currentProc);
+                            break;
+                        case LocateStmt loc:
+                            WalkExpr(loc.Row, ln, currentProc);
+                            WalkExpr(loc.Column, ln, currentProc);
+                            WalkExpr(loc.Cursor, ln, currentProc);
+                            break;
+                        case ColorStmt col:
+                            WalkExpr(col.Foreground, ln, currentProc);
+                            WalkExpr(col.Background, ln, currentProc);
+                            break;
+                        case ScreenStmt scr:
+                            WalkExpr(scr.Mode, ln, currentProc);
+                            WalkExpr(scr.ActivePage, ln, currentProc);
+                            WalkExpr(scr.VisualPage, ln, currentProc);
+                            break;
+                        case OpenStmt op:
+                            WalkExpr(op.FileName, ln, currentProc);
+                            WalkExpr(op.Handle, ln, currentProc);
+                            break;
+                        case SleepStmt sl:
+                            WalkExpr(sl.Seconds, ln, currentProc);
+                            break;
+                        case PlayStmt ply:
+                            WalkExpr(ply.MusicString, ln, currentProc);
+                            break;
+                        case SoundStmt snd:
+                            WalkExpr(snd.Frequency, ln, currentProc);
+                            WalkExpr(snd.DurationTicks, ln, currentProc);
+                            break;
+                        case RandomizeStmt rnd:
+                            WalkExpr(rnd.Seed, ln, currentProc);
+                            break;
+                        case RunProgramStmt rp:
+                            WalkExpr(rp.TargetProgram, ln, currentProc);
+                            break;
                     }
                 }
             }
 
-            Walk(MainStatements);
-            foreach (var proc in Procedures.Values) Walk(proc.Body);
+            Walk(MainStatements, null);
+            foreach (var proc in Procedures.Values) Walk(proc.Body, proc);
+        }
+
+        public List<int> GetProcedureReferences(string procName)
+        {
+            if (string.IsNullOrEmpty(procName) || !ProcedureReferences.TryGetValue(procName, out var list) || list.Count == 0)
+                return new List<int>();
+            return list.OrderBy(l => l).ToList();
         }
 
         /// <summary>

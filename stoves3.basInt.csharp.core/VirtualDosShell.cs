@@ -7,130 +7,353 @@ using System.Text.RegularExpressions;
 
 namespace stoves3.basInt.csharp.core
 {
+    public sealed class ShellExecutionResult
+    {
+        public string OutputText { get; init; } = string.Empty;
+        public bool RequiresMorePaging { get; init; }
+        public bool ClearScreen { get; init; }
+    }
+
+    public sealed record DosCommandInfo(string Name, string Template, string Summary);
+
     /// <summary>
-    /// Simulates MS-DOS 5.0 COMMAND.COM internal/external commands invoked via QBasic <c>SHELL</c>:
-    /// CD/CHDIR, ECHO/ECHO OFF/ECHO ON, ERASE/DEL, MD/MKDIR, COPY, DIR (with glued or spaced switches
-    /// such as /B, /W, /P, /S, /A, /A:D, /A-D, /O:N, /O-N, /O:E, /O:S, /O:D, /L), wildcard matching (*, ?),
-    /// output redirection (&gt;, &gt;&gt;, &gt;NUL), drive switching, and simulated QBASIC/QB /RUN invocations.
+    /// Simulates MS-DOS 5.0 COMMAND.COM internal/external commands invoked via QBasic <c>SHELL</c>
+    /// or the interactive Shell terminal tab: CD/CHDIR, CLS, COPY, DEL/ERASE, DIR (glued or spaced
+    /// switches), ECHO/ECHO OFF/ECHO ON, HELP, MD/MKDIR, MORE, TYPE, QBASIC/QB /RUN, wildcard matching
+    /// (*, ?), piping (|), output redirection (&gt;, &gt;&gt;, &gt;NUL), drive switching, and /? help on every command.
     /// </summary>
     public sealed class VirtualDosShell
     {
         public bool EchoEnabled { get; set; } = true;
 
+        /// <summary>Single source of truth for HELP output and the interactive Shell command dropdown.</summary>
+        public static IReadOnlyList<DosCommandInfo> SupportedCommands { get; } = new[]
+        {
+            new DosCommandInfo("HELP", "HELP", "Lists all supported MS-DOS 5 commands."),
+            new DosCommandInfo("DIR", "DIR ", "Displays a list of files and subdirectories."),
+            new DosCommandInfo("CD", "CD ", "Displays or changes the current directory (CD .., CD \\)."),
+            new DosCommandInfo("CHDIR", "CHDIR ", "Alias for CD."),
+            new DosCommandInfo("MD", "MD ", "Creates a directory (alias for MKDIR)."),
+            new DosCommandInfo("MKDIR", "MKDIR ", "Creates a directory."),
+            new DosCommandInfo("TYPE", "TYPE ", "Displays the contents of a text file."),
+            new DosCommandInfo("MORE", "MORE", "Displays output one screen at a time (use with | MORE)."),
+            new DosCommandInfo("COPY", "COPY ", "Copies one or more files to another location."),
+            new DosCommandInfo("DEL", "DEL ", "Deletes one or more files (supports * and ?)."),
+            new DosCommandInfo("ERASE", "ERASE ", "Alias for DEL."),
+            new DosCommandInfo("ECHO", "ECHO ", "Displays messages, or turns command echoing ON or OFF."),
+            new DosCommandInfo("CLS", "CLS", "Clears the screen."),
+            new DosCommandInfo("QBASIC", "QBASIC /RUN ", "Simulates launching QBASIC with optional /RUN file or wildcard."),
+            new DosCommandInfo("QB", "QB /RUN ", "Simulates launching QuickBASIC with optional /RUN file or wildcard.")
+        };
+
         public void Reset() => EchoEnabled = true;
 
+        /// <summary>Non-interactive execution entry point used by QBasic <c>SHELL</c> statements.</summary>
         public void Execute(string rawCommand, VirtualFileSystem fs, VirtualScreenBuffer screen, Action<string> log = null)
         {
-            if (string.IsNullOrWhiteSpace(rawCommand) || fs == null) return;
-            string cmd = rawCommand.Trim();
-            log?.Invoke($"Virtual DOS SHELL: {cmd}");
-
-            // Strip leading '@' (batch/command echo suppression)
-            if (cmd.StartsWith("@"))
+            var res = ExecuteInteractive(rawCommand, fs, screen, log, allowMorePaging: false);
+            if (res.ClearScreen)
             {
-                cmd = cmd.Substring(1).TrimStart();
-                if (string.IsNullOrEmpty(cmd)) return;
+                screen?.Cls(0);
+                return;
+            }
+            if (screen != null && !string.IsNullOrEmpty(res.OutputText))
+            {
+                WriteTextToCrt(screen, res.OutputText);
+            }
+        }
+
+        /// <summary>Interactive terminal execution entry point supporting pipelines (|), MORE paging, TYPE, HELP, and /?.</summary>
+        public ShellExecutionResult ExecuteInteractive(
+            string rawCommand,
+            VirtualFileSystem fs,
+            VirtualScreenBuffer screen = null,
+            Action<string> log = null,
+            bool allowMorePaging = true)
+        {
+            if (string.IsNullOrWhiteSpace(rawCommand) || fs == null)
+                return new ShellExecutionResult();
+
+            string trimmed = rawCommand.Trim();
+            log?.Invoke($"Virtual DOS SHELL: {trimmed}");
+
+            if (trimmed.StartsWith("@"))
+            {
+                trimmed = trimmed.Substring(1).TrimStart();
+                if (string.IsNullOrEmpty(trimmed)) return new ShellExecutionResult();
             }
 
-            // Parse redirection (>, >>, >NUL, >>NUL) outside quotes
-            ParseRedirection(cmd, out string cmdBody, out string redirectTarget, out bool appendRedirect);
-            bool discardOutput = IsNulDevice(redirectTarget);
+            // Quote-aware split on '|'
+            var stages = SplitPipeline(trimmed);
+            string pipeText = null;
+            bool clearScreen = false;
+            bool moreRequested = false;
 
-            void Emit(string text)
+            for (int si = 0; si < stages.Count; si++)
             {
-                if (discardOutput) return;
-                if (!string.IsNullOrEmpty(redirectTarget))
-                {
-                    WriteRedirectedOutput(fs, redirectTarget, text, appendRedirect);
-                    appendRedirect = true;
-                }
-                else if (screen != null && text.Length > 0)
-                {
-                    var normalized = text.Replace("\r\n", "\n");
-                    var lines = normalized.Split('\n');
-                    int count = normalized.EndsWith('\n') ? lines.Length - 1 : lines.Length;
-                    for (int i = 0; i < count; i++)
-                    {
-                        screen.WriteText(lines[i], appendNewLine: i < count - 1 || normalized.EndsWith('\n'));
-                    }
-                }
-            }
+                string stage = stages[si].Trim();
+                if (string.IsNullOrEmpty(stage)) continue;
 
-            // Handle bare drive switch (e.g. "A:", "C:")
-            if (cmdBody.Length == 2 && char.IsLetter(cmdBody[0]) && cmdBody[1] == ':')
-            {
-                char targetDrive = char.ToUpperInvariant(cmdBody[0]);
-                if (fs.GetDrives().Any(d => d.Letter == targetDrive))
+                ParseRedirection(stage, out string cmdBody, out string redirectTarget, out bool appendRedirect);
+                bool discardOutput = IsNulDevice(redirectTarget);
+                bool isLastStage = si == stages.Count - 1;
+
+                var stageOut = new StringBuilder();
+                void Emit(string text)
                 {
-                    fs.SetWorkingLocation(targetDrive, targetDrive == fs.CurrentDrive ? fs.CurrentDirectory : "\\");
+                    if (discardOutput || string.IsNullOrEmpty(text)) return;
+                    stageOut.Append(text);
+                }
+
+                string verb = ExtractVerb(cmdBody, out string rest);
+                string upperVerb = verb.ToUpperInvariant();
+                bool stageIsMore = false;
+                bool stageClear = false;
+
+                // Handle bare drive switch (e.g. "A:", "C:")
+                if (cmdBody.Length == 2 && char.IsLetter(cmdBody[0]) && cmdBody[1] == ':')
+                {
+                    char targetDrive = char.ToUpperInvariant(cmdBody[0]);
+                    if (fs.GetDrives().Any(d => d.Letter == targetDrive))
+                        fs.SetWorkingLocation(targetDrive, targetDrive == fs.CurrentDrive ? fs.CurrentDirectory : "\\");
+                    else
+                        Emit("Invalid drive specification\r\n");
+                }
+                else if (HasHelpSwitch(rest) && upperVerb != "ECHO")
+                {
+                    Emit(GetCommandHelp(upperVerb));
                 }
                 else
                 {
-                    Emit("Invalid drive specification\r\n");
+                    switch (upperVerb)
+                    {
+                        case "HELP":
+                            ExecuteHelp(rest, Emit);
+                            break;
+                        case "ECHO":
+                            if (rest.Trim().Equals("/?", StringComparison.OrdinalIgnoreCase))
+                                Emit(GetCommandHelp("ECHO"));
+                            else
+                                ExecuteEcho(rest, Emit);
+                            break;
+                        case "CD":
+                        case "CHDIR":
+                            ExecuteCd(rest, fs, Emit);
+                            break;
+                        case "MD":
+                        case "MKDIR":
+                            ExecuteMkDir(rest, fs, Emit);
+                            break;
+                        case "DEL":
+                        case "ERASE":
+                            ExecuteDelete(rest, fs, Emit);
+                            break;
+                        case "COPY":
+                            ExecuteCopy(rest, fs, Emit);
+                            break;
+                        case "DIR":
+                            ExecuteDir(rest, fs, Emit);
+                            break;
+                        case "TYPE":
+                            ExecuteType(rest, fs, Emit);
+                            break;
+                        case "MORE":
+                            stageIsMore = true;
+                            Emit(pipeText ?? string.Empty);
+                            break;
+                        case "QBASIC":
+                        case "QB":
+                            ExecuteSimulatedQBasic(upperVerb, rest, fs, Emit, log);
+                            break;
+                        case "CLS":
+                            stageClear = true;
+                            break;
+                        case "REM":
+                            break;
+                        default:
+                            string baseName = Path.GetFileNameWithoutExtension(verb.Replace('\\', '/')).ToUpperInvariant();
+                            if (baseName is "QBASIC" or "QB")
+                            {
+                                if (HasHelpSwitch(rest)) Emit(GetCommandHelp(baseName));
+                                else ExecuteSimulatedQBasic(baseName, rest, fs, Emit, log);
+                            }
+                            else
+                            {
+                                string msg = $"Bad command or file name: {verb}\r\n";
+                                log?.Invoke($"Virtual DOS SHELL: unsupported command '{cmdBody}'.");
+                                Emit(msg);
+                            }
+                            break;
+                    }
                 }
+
+                string produced = stageOut.ToString();
+                if (stageClear) clearScreen = true;
+
+                if (!string.IsNullOrEmpty(redirectTarget))
+                {
+                    if (!discardOutput)
+                    {
+                        WriteRedirectedOutput(fs, redirectTarget, produced, appendRedirect);
+                    }
+                    pipeText = string.Empty;
+                    moreRequested = false;
+                }
+                else
+                {
+                    pipeText = produced;
+                    moreRequested = stageIsMore && isLastStage && allowMorePaging;
+                }
+            }
+
+            return new ShellExecutionResult
+            {
+                OutputText = pipeText ?? string.Empty,
+                RequiresMorePaging = moreRequested && !string.IsNullOrEmpty(pipeText),
+                ClearScreen = clearScreen
+            };
+        }
+
+        private static bool HasHelpSwitch(string rest)
+        {
+            if (string.IsNullOrWhiteSpace(rest)) return false;
+            var tokens = SplitArgsAndSwitches(rest);
+            return tokens.Any(t => t.Equals("/?", StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static string GetCommandHelp(string verb)
+        {
+            string v = (verb ?? string.Empty).Trim().ToUpperInvariant();
+            if (v.EndsWith(".EXE")) v = Path.GetFileNameWithoutExtension(v);
+
+            return v switch
+            {
+                "HELP" =>
+                    "Provides summary help for supported MS-DOS 5 commands.\r\n\r\n" +
+                    "HELP [command]\r\n\r\n" +
+                    "  command  Optional command name to show syntax for.\r\n" +
+                    "  /?       Displays this help message.\r\n",
+
+                "DIR" =>
+                    "Displays a list of files and subdirectories in a directory.\r\n\r\n" +
+                    "DIR [drive:][path][filename] [/P] [/W] [/A[[:]attributes]] [/O[[:]sortorder]] [/S] [/B] [/L]\r\n\r\n" +
+                    "  [drive:][path][filename]  Specifies drive, directory, and/or files (* and ? supported).\r\n" +
+                    "  /P   Pauses after each screenful (accepted; use | MORE for interactive paging).\r\n" +
+                    "  /W   Uses wide list format (5 columns).\r\n" +
+                    "  /A   Displays entries with specified attributes (D=Dirs, -D=Files only, blank=All).\r\n" +
+                    "  /O   Sorts output (N=Name, E=Ext, S=Size, D=Date, G=Dirs first, -=Reverse).\r\n" +
+                    "  /S   Displays files in specified directory and all subdirectories.\r\n" +
+                    "  /B   Uses bare format (no heading or summary).\r\n" +
+                    "  /L   Uses lowercase.\r\n" +
+                    "  /?   Displays this help message.\r\n",
+
+                "CD" or "CHDIR" =>
+                    "Displays the name of or changes the current directory.\r\n\r\n" +
+                    "CD [drive:][path]\r\n" +
+                    "CD..\r\n\r\n" +
+                    "  ..   Specifies that you want to change to the parent directory.\r\n" +
+                    "  \\    Changes to the root directory of the drive.\r\n" +
+                    "  /?   Displays this help message.\r\n" +
+                    "Type CD without parameters to display the current drive and directory.\r\n",
+
+                "MD" or "MKDIR" =>
+                    "Creates a directory.\r\n\r\n" +
+                    "MKDIR [drive:]path\r\n" +
+                    "MD [drive:]path\r\n\r\n" +
+                    "  /?   Displays this help message.\r\n",
+
+                "TYPE" =>
+                    "Displays the contents of a text file.\r\n\r\n" +
+                    "TYPE [drive:][path]filename\r\n\r\n" +
+                    "  /?   Displays this help message.\r\n",
+
+                "MORE" =>
+                    "Displays output one screen at a time.\r\n\r\n" +
+                    "command | MORE\r\n\r\n" +
+                    "  Space   Shows the next page.\r\n" +
+                    "  Enter   Shows the next line.\r\n" +
+                    "  Ctrl+C  Cancels paging.\r\n" +
+                    "  /?      Displays this help message.\r\n",
+
+                "COPY" =>
+                    "Copies one or more files to another location.\r\n\r\n" +
+                    "COPY source [destination]\r\n" +
+                    "COPY source1 + source2 destination\r\n\r\n" +
+                    "  source       File(s) to copy (supports * and ? wildcards).\r\n" +
+                    "  destination  Target file or directory path.\r\n" +
+                    "  /?           Displays this help message.\r\n",
+
+                "DEL" or "ERASE" =>
+                    "Deletes one or more files.\r\n\r\n" +
+                    "DEL [drive:][path]filename\r\n" +
+                    "ERASE [drive:][path]filename\r\n\r\n" +
+                    "  filename  Specifies file(s) to delete (supports * and ? wildcards).\r\n" +
+                    "  /?        Displays this help message.\r\n",
+
+                "ECHO" =>
+                    "Displays messages, or turns command-echoing on or off.\r\n\r\n" +
+                    "ECHO [ON | OFF]\r\n" +
+                    "ECHO [message]\r\n" +
+                    "ECHO.\r\n\r\n" +
+                    "  /?   Displays this help message.\r\n" +
+                    "Type ECHO without parameters to display the current echo setting.\r\n",
+
+                "CLS" =>
+                    "Clears the screen.\r\n\r\n" +
+                    "CLS\r\n\r\n" +
+                    "  /?   Displays this help message.\r\n",
+
+                "QBASIC" or "QB" =>
+                    $"Simulates invoking {v} from MS-DOS (does not launch a nested interpreter).\r\n\r\n" +
+                    $"{v} [/RUN] [programfile]\r\n\r\n" +
+                    "  /RUN         Simulates running matching .BAS file(s).\r\n" +
+                    "  programfile  Filename or wildcard pattern (e.g. *.BAS).\r\n" +
+                    "  /?           Displays this help message.\r\n",
+
+                _ => $"No help available for '{verb}'. Type HELP for a list of supported commands.\r\n"
+            };
+        }
+
+        private static void ExecuteHelp(string rest, Action<string> emit)
+        {
+            string topic = rest.Trim().Trim('"');
+            if (!string.IsNullOrEmpty(topic))
+            {
+                emit(GetCommandHelp(topic));
                 return;
             }
 
-            // Extract command verb (stopping at whitespace, '/', '\\', or '.') so glued forms like
-            // "dir/a/on/b", "cd..", "cd\", "echo.", "md\sub" parse accurately like MS-DOS 5 COMMAND.COM.
-            string verb = ExtractVerb(cmdBody, out string rest);
-            string upperVerb = verb.ToUpperInvariant();
-
-            switch (upperVerb)
+            var sb = new StringBuilder();
+            sb.Append("Supported MS-DOS 5.0 Commands (append /? for command syntax):\r\n\r\n");
+            foreach (var c in SupportedCommands)
             {
-                case "ECHO":
-                    ExecuteEcho(rest, Emit);
-                    break;
-
-                case "CD":
-                case "CHDIR":
-                    ExecuteCd(rest, fs, Emit);
-                    break;
-
-                case "MD":
-                case "MKDIR":
-                    ExecuteMkDir(rest, fs, Emit);
-                    break;
-
-                case "DEL":
-                case "ERASE":
-                    ExecuteDelete(rest, fs, Emit);
-                    break;
-
-                case "COPY":
-                    ExecuteCopy(rest, fs, Emit);
-                    break;
-
-                case "DIR":
-                    ExecuteDir(rest, fs, Emit);
-                    break;
-
-                case "QBASIC":
-                case "QB":
-                    ExecuteSimulatedQBasic(upperVerb, rest, fs, Emit, log);
-                    break;
-
-                case "CLS":
-                    if (!discardOutput && string.IsNullOrEmpty(redirectTarget))
-                        screen?.Cls(0);
-                    break;
-
-                case "REM":
-                    break;
-
-                default:
-                    // Handle full path like C:\DOS\QBASIC.EXE /RUN *.BAS
-                    string baseName = Path.GetFileNameWithoutExtension(verb.Replace('\\', '/')).ToUpperInvariant();
-                    if (baseName is "QBASIC" or "QB")
-                    {
-                        ExecuteSimulatedQBasic(baseName, rest, fs, Emit, log);
-                    }
-                    else
-                    {
-                        log?.Invoke($"Virtual DOS SHELL: unsupported command '{cmdBody}' (ignored).");
-                    }
-                    break;
+                sb.Append($"  {c.Name,-10} {c.Summary}\r\n");
             }
+            sb.Append("\r\nOperators:  > (overwrite)   >> (append)   >NUL (discard)   | (pipe)   * ? (wildcards)\r\n");
+            emit(sb.ToString());
+        }
+
+        private static void ExecuteType(string rest, VirtualFileSystem fs, Action<string> emit)
+        {
+            var tokens = SplitArgsAndSwitches(rest);
+            var files = tokens.Where(t => !t.StartsWith("/")).Select(t => t.Trim('"')).ToList();
+            if (files.Count == 0)
+            {
+                emit("Required parameter missing\r\n");
+                return;
+            }
+
+            string target = files[0];
+            if (!fs.TryGetFile(target, out var entry))
+            {
+                emit($"File not found - {target}\r\n");
+                return;
+            }
+
+            string text = Encoding.UTF8.GetString(entry.Content ?? Array.Empty<byte>());
+            text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
+            if (text.Length > 0 && !text.EndsWith("\r\n")) text += "\r\n";
+            emit(text);
         }
 
         private void ExecuteEcho(string rest, Action<string> emit)
@@ -156,7 +379,6 @@ namespace stoves3.basInt.csharp.core
                 EchoEnabled = true;
                 return;
             }
-            // Strip the single separator space after ECHO (preserve leading spaces inside the message)
             string payload = rest.StartsWith(' ') || rest.StartsWith('\t') ? rest.Substring(1) : rest;
             emit(payload + "\r\n");
         }
@@ -170,7 +392,6 @@ namespace stoves3.basInt.csharp.core
                 return;
             }
 
-            // Drive query form: "CD A:"
             if (arg.Length == 2 && char.IsLetter(arg[0]) && arg[1] == ':')
             {
                 char d = char.ToUpperInvariant(arg[0]);
@@ -218,7 +439,6 @@ namespace stoves3.basInt.csharp.core
                 }
                 else
                 {
-                    // If user passed a directory name, MS-DOS DEL deletes *.* in that directory
                     if (fs.DirectoryExists(target) && !fs.TryGetFile(target, out _))
                     {
                         var (d, dir) = fs.ResolveDirectoryPath(target);
@@ -226,9 +446,10 @@ namespace stoves3.basInt.csharp.core
                     }
                     else if (!fs.DeleteFile(target))
                     {
-                        // Also allow deleting by bare filename in fallback match if present on current drive
                         if (fs.TryGetFile(target, out var fallback))
                             fs.DeleteFile(fallback.FullDosPath);
+                        else
+                            emit("File not found\r\n");
                     }
                 }
             }
@@ -247,7 +468,6 @@ namespace stoves3.basInt.csharp.core
             string srcArg = args[0];
             string dstArg = args.Count >= 2 ? args[1] : $"{fs.CurrentDrive}:{(fs.CurrentDirectory == "\\" ? "\\" : fs.CurrentDirectory + "\\")}";
 
-            // Support simple concatenation: COPY a + b c
             if (args.Count >= 3 && args.Contains("+"))
             {
                 var srcParts = string.Join(" ", args.Take(args.Count - 1))
@@ -314,8 +534,8 @@ namespace stoves3.basInt.csharp.core
             bool wide = false;
             bool recurse = false;
             bool lower = false;
-            bool? wantDirsOnly = null; // true = /A:D, false = /A-D, null = both
-            char sortKey = 'N'; // default or /O:N
+            bool? wantDirsOnly = null;
+            char sortKey = 'N';
             bool sortDesc = false;
             bool dirsFirst = false;
 
@@ -331,7 +551,7 @@ namespace stoves3.basInt.csharp.core
                 string sw = tok.Substring(1).ToUpperInvariant();
                 if (sw == "B") bare = true;
                 else if (sw == "W") wide = true;
-                else if (sw == "P") { /* accepted; virtual output is non-blocking */ }
+                else if (sw == "P") { /* accepted; use | MORE for interactive paging */ }
                 else if (sw == "S") recurse = true;
                 else if (sw == "L") lower = true;
                 else if (sw == "A") wantDirsOnly = null;
@@ -351,9 +571,7 @@ namespace stoves3.basInt.csharp.core
                         if (ch == '-') { sortDesc = true; continue; }
                         if (ch == 'G') { dirsFirst = true; sortDesc = false; continue; }
                         if (ch is 'N' or 'E' or 'S' or 'D')
-                        {
                             sortKey = ch;
-                        }
                     }
                 }
             }
@@ -466,9 +684,7 @@ namespace stoves3.basInt.csharp.core
                 foreach (var sd in subDirs)
                 {
                     if (rx.IsMatch(sd))
-                    {
                         result.Add(new ShellDirEntry(sd, $"{drive}:{dirPrefix}{sd}", 0, true, DateTime.UtcNow));
-                    }
                 }
             }
 
@@ -478,18 +694,14 @@ namespace stoves3.basInt.csharp.core
                 {
                     if (!VirtualFileSystem.NormalizeDir(f.Directory).Equals(normDir, StringComparison.OrdinalIgnoreCase)) continue;
                     if (rx.IsMatch(f.FileName))
-                    {
                         result.Add(new ShellDirEntry(f.FileName.ToUpperInvariant(), f.FullDosPath, f.Content?.Length ?? 0, false, f.ModifiedUtc));
-                    }
                 }
             }
 
             if (recurse)
             {
                 foreach (var sd in subDirs)
-                {
                     result.AddRange(CollectDirEntries(fs, drive, dirPrefix + sd, rx, wantDirsOnly, true));
-                }
             }
 
             return result;
@@ -567,6 +779,15 @@ namespace stoves3.basInt.csharp.core
             emit(resultMsg);
         }
 
+        private static void WriteTextToCrt(VirtualScreenBuffer screen, string text)
+        {
+            var normalized = text.Replace("\r\n", "\n");
+            var lines = normalized.Split('\n');
+            int count = normalized.EndsWith('\n') ? lines.Length - 1 : lines.Length;
+            for (int i = 0; i < count; i++)
+                screen.WriteText(lines[i], appendNewLine: i < count - 1 || normalized.EndsWith('\n'));
+        }
+
         private static void WriteRedirectedOutput(VirtualFileSystem fs, string target, string content, bool append)
         {
             byte[] newBytes = Encoding.UTF8.GetBytes(content ?? string.Empty);
@@ -588,6 +809,26 @@ namespace stoves3.basInt.csharp.core
             if (string.IsNullOrWhiteSpace(target)) return false;
             string t = target.Trim().TrimEnd(':').ToUpperInvariant();
             return t == "NUL" || t == "\\DEV\\NUL";
+        }
+
+        private static List<string> SplitPipeline(string cmd)
+        {
+            var stages = new List<string>();
+            var cur = new StringBuilder();
+            bool inQuotes = false;
+            foreach (char c in cmd)
+            {
+                if (c == '"') { inQuotes = !inQuotes; cur.Append(c); continue; }
+                if (!inQuotes && c == '|')
+                {
+                    stages.Add(cur.ToString());
+                    cur.Clear();
+                    continue;
+                }
+                cur.Append(c);
+            }
+            stages.Add(cur.ToString());
+            return stages;
         }
 
         private static void ParseRedirection(string cmd, out string body, out string target, out bool append)
@@ -617,7 +858,6 @@ namespace stoves3.basInt.csharp.core
             int i = 0;
             while (i < cmd.Length && cmd[i] != ' ' && cmd[i] != '\t' && cmd[i] != '/')
             {
-                // Allow "cd..", "cd\", "md\", "echo." to split cleanly after the verb
                 if ((cmd[i] == '.' || cmd[i] == '\\') && i >= 2)
                 {
                     string prefix = cmd.Substring(0, i).ToUpperInvariant();

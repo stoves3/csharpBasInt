@@ -1042,7 +1042,10 @@ namespace stoves3.basInt.csharp.conversion
                                 if (isGlobalScope)
                                 {
                                     if (!string.IsNullOrEmpty(decl.ExplicitType))
+                                    {
                                         _globalVarTypes[canonName] = type;
+                                        _canonicalKeyCache.Clear();
+                                    }
                                     if (decl.FixedStringLength > 0)
                                         _globalFixedStringLens[canonName] = decl.FixedStringLength;
                                 }
@@ -2199,11 +2202,23 @@ namespace stoves3.basInt.csharp.conversion
 
             string stripped = StripTypeSuffix(procName);
             if (!stripped.Equals(procName, StringComparison.Ordinal) &&
-                _strippedProcedures.TryGetValue(stripped, out proc))
+                _strippedProcedures.TryGetValue(stripped, out proc) &&
+                IsSuffixCompatible(procName, proc.Name))
                 return true;
 
             proc = null;
             return false;
+        }
+
+        private bool IsSuffixCompatible(string requestedName, string resolvedProcName)
+        {
+            if (string.IsNullOrEmpty(requestedName) || string.IsNullOrEmpty(resolvedProcName)) return false;
+            char reqLast = requestedName[^1];
+            bool reqHasSuffix = reqLast is '$' or '%' or '&' or '!' or '#';
+            if (!reqHasSuffix) return true;
+            var reqType = QBasicValue.InferTypeFromName(requestedName);
+            var procType = _program.ResolveDefaultType(resolvedProcName);
+            return (reqType == QBasicDataType.String) == (procType == QBasicDataType.String);
         }
 
         private static bool IsQbBiRoutine(string procName)
@@ -2831,7 +2846,10 @@ namespace stoves3.basInt.csharp.conversion
             {
                 var resolvedType = _program.ResolveDefaultType(rawName);
                 var defaultType = _program.ResolveDefaultType(baseName);
-                if (resolvedType == defaultType)
+                bool baseTypeConflicts = hasSuffix &&
+                    _globalVarTypes.TryGetValue(baseName.ToUpperInvariant(), out var explicitBaseType) &&
+                    explicitBaseType != resolvedType;
+                if (resolvedType == defaultType && !baseTypeConflicts)
                 {
                     computed = baseName.ToUpperInvariant();
                 }
@@ -2943,8 +2961,9 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     frame.LocalFixedStringLens.TryGetValue(key, out fixedStringLen);
                     if (frame.LocalVarTypes.TryGetValue(key, out var lt)) return lt;
+                    return _program.ResolveDefaultType(name);
                 }
-                if (fixedStringLen == 0) _globalFixedStringLens.TryGetValue(key, out fixedStringLen);
+                _globalFixedStringLens.TryGetValue(key, out fixedStringLen);
                 if (_globalVarTypes.TryGetValue(key, out var gt)) return gt;
             }
             return _program.ResolveDefaultType(name);
@@ -3082,8 +3101,7 @@ namespace stoves3.basInt.csharp.conversion
                     frame.LocalFixedStringLens.TryGetValue(key, out fixedLen);
                     if (!frame.LocalVarTypes.TryGetValue(key, out targetType))
                     {
-                        if (fixedLen == 0) _globalFixedStringLens.TryGetValue(key, out fixedLen);
-                        targetType = _globalVarTypes.TryGetValue(key, out var gt) ? gt : _program.ResolveDefaultType(name);
+                        targetType = _program.ResolveDefaultType(name);
                     }
                 }
                 else
