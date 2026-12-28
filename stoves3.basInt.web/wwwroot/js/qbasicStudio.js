@@ -510,5 +510,336 @@ window.qbasicStudio = {
 
         popoverEl.style.left = Math.round(left) + 'px';
         popoverEl.style.top = Math.round(top) + 'px';
+    },
+
+    // ---- GitHub Issue Reporter Helpers ----
+    _issueAttachments: [],
+    _issuePasteHandler: null,
+    _issueDotNetRef: null,
+    _issueDraftKey: 'csharpBasInt.issueDraft.v1',
+
+    collectBrowserInfo: async function () {
+        const ua = navigator.userAgent || '';
+        let browser = 'Unknown';
+        let os = 'Unknown';
+
+        // Prefer User-Agent Client Hints when available
+        try {
+            if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+                const he = await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platform', 'platformVersion']);
+                const brands = (he.fullVersionList || navigator.userAgentData.brands || [])
+                    .filter(b => b.brand && !/not.?a.?brand/i.test(b.brand));
+                const pick = brands.find(b => /edge|chrome|brave|opera|firefox/i.test(b.brand)) || brands[0];
+                if (pick) browser = `${pick.brand} ${pick.version || ''}`.trim();
+                if (he.platform) os = `${he.platform}${he.platformVersion ? ' ' + he.platformVersion : ''}`.trim();
+            }
+        } catch { }
+
+        if (browser === 'Unknown') {
+            const matchers = [
+                ['Edge', /Edg\/([\d.]+)/],
+                ['Opera', /OPR\/([\d.]+)/],
+                ['Firefox', /Firefox\/([\d.]+)/],
+                ['Chrome', /Chrome\/([\d.]+)/],
+                ['Safari', /Version\/([\d.]+).*Safari/]
+            ];
+            for (const [name, rx] of matchers) {
+                const m = ua.match(rx);
+                if (m) { browser = `${name} ${m[1]}`; break; }
+            }
+        }
+
+        if (os === 'Unknown') {
+            if (/Windows NT 10\.0/.test(ua)) os = 'Windows 10/11';
+            else if (/Windows NT 6\.3/.test(ua)) os = 'Windows 8.1';
+            else if (/Windows NT 6\.1/.test(ua)) os = 'Windows 7';
+            else if (/Mac OS X ([\d_]+)/.test(ua)) os = 'macOS ' + ua.match(/Mac OS X ([\d_]+)/)[1].replace(/_/g, '.');
+            else if (/CrOS/.test(ua)) os = 'ChromeOS';
+            else if (/Android ([\d.]+)/.test(ua)) os = 'Android ' + ua.match(/Android ([\d.]+)/)[1];
+            else if (/iPhone|iPad|iPod/.test(ua)) os = 'iOS';
+            else if (/Linux/.test(ua)) os = 'Linux';
+        }
+
+        // Best-effort Incognito/Private detection (browsers intentionally hide definitive state)
+        let incognito = 'Unknown (not reliably exposed by browser)';
+        try {
+            if (navigator.storage && navigator.storage.estimate) {
+                const est = await navigator.storage.estimate();
+                if (est && typeof est.quota === 'number') {
+                    const quotaMb = Math.round(est.quota / (1024 * 1024));
+                    if (est.quota < 200 * 1024 * 1024) {
+                        incognito = `Likely Private/Incognito (quota ~${quotaMb} MB, best-effort)`;
+                    } else {
+                        incognito = `Likely Standard (quota ~${quotaMb} MB, best-effort)`;
+                    }
+                }
+            }
+        } catch { }
+
+        const dpr = window.devicePixelRatio || 1;
+        let zoomPct = Math.round(dpr * 100);
+        try {
+            if (window.outerWidth > 0 && window.innerWidth > 0 && !/Mobi|Android/i.test(ua)) {
+                const ratio = window.outerWidth / window.innerWidth;
+                if (ratio > 0.25 && ratio < 5) {
+                    zoomPct = Math.round(ratio * 100);
+                }
+            }
+        } catch { }
+
+        return {
+            browserNameAndVersion: browser,
+            operatingSystem: os,
+            incognitoOrPrivate: incognito,
+            browserProfile: 'Not exposed by browser APIs',
+            viewport: `${window.innerWidth}x${window.innerHeight} (screen ${screen.width}x${screen.height}, DPR ${dpr.toFixed(2)})`,
+            zoomLevel: `~${zoomPct}% (estimated)`,
+            userAgent: ua
+        };
+    },
+
+    captureCrtNoScanlines: function () {
+        try {
+            const gfxCanvas = document.getElementById('qbasic-gfx-canvas');
+            if (gfxCanvas && gfxCanvas.width > 0 && gfxCanvas.height > 0) {
+                const out = document.createElement('canvas');
+                // Cap width at 640px for low file size while preserving aspect ratio
+                const scale = gfxCanvas.width > 640 ? 640 / gfxCanvas.width : 1;
+                out.width = Math.max(1, Math.round(gfxCanvas.width * scale));
+                out.height = Math.max(1, Math.round(gfxCanvas.height * scale));
+                const ctx = out.getContext('2d');
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(gfxCanvas, 0, 0, out.width, out.height);
+                const jpegUrl = out.toDataURL('image/jpeg', 0.72);
+                const pngUrl = out.toDataURL('image/png');
+                return pngUrl.length < jpegUrl.length ? pngUrl : jpegUrl;
+            }
+
+            const screenEl = document.getElementById('qbasic-crt-screen');
+            if (!screenEl) return null;
+            const rows = screenEl.querySelectorAll('.crt-row');
+            if (!rows || rows.length === 0) return null;
+
+            const charW = 8;
+            const charH = 14;
+            const numRows = rows.length;
+            let numCols = 80;
+            const firstText = rows[0].textContent || '';
+            if (firstText.length > 0 && firstText.length <= 42) numCols = 40;
+
+            const out = document.createElement('canvas');
+            out.width = numCols * charW;
+            out.height = numRows * charH;
+            const ctx = out.getContext('2d');
+            const bgColor = window.getComputedStyle(screenEl).backgroundColor || '#000000';
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, out.width, out.height);
+            ctx.font = 'bold 12px monospace';
+            ctx.textBaseline = 'top';
+
+            for (let r = 0; r < numRows; r++) {
+                const rowEl = rows[r];
+                let x = 0;
+                const nodes = rowEl.childNodes;
+                for (let n = 0; n < nodes.length; n++) {
+                    const node = nodes[n];
+                    const txt = node.textContent || '';
+                    if (!txt) continue;
+                    let fg = '#c0c0c0';
+                    let bg = null;
+                    if (node.nodeType === 1) {
+                        const cs = window.getComputedStyle(node);
+                        fg = cs.color || fg;
+                        if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
+                            bg = cs.backgroundColor;
+                        }
+                    }
+                    if (bg) {
+                        ctx.fillStyle = bg;
+                        ctx.fillRect(x, r * charH, txt.length * charW, charH);
+                    }
+                    ctx.fillStyle = fg;
+                    for (let c = 0; c < txt.length; c++) {
+                        ctx.fillText(txt[c], x + c * charW, r * charH + 1);
+                    }
+                    x += txt.length * charW;
+                }
+            }
+            const pngUrl = out.toDataURL('image/png');
+            const jpegUrl = out.toDataURL('image/jpeg', 0.72);
+            return pngUrl.length < jpegUrl.length ? pngUrl : jpegUrl;
+        } catch {
+            return null;
+        }
+    },
+
+    loadIssueDraft: function () {
+        try {
+            const raw = localStorage.getItem(this._issueDraftKey);
+            if (!raw) return null;
+            return JSON.parse(raw);
+        } catch {
+            return null;
+        }
+    },
+
+    saveIssueDraft: function (draft) {
+        try {
+            localStorage.setItem(this._issueDraftKey, JSON.stringify(draft || {}));
+        } catch { }
+    },
+
+    clearIssueDraft: function () {
+        try {
+            localStorage.removeItem(this._issueDraftKey);
+        } catch { }
+        this._issueAttachments = [];
+    },
+
+    getIssueAttachmentsMeta: function () {
+        return this._issueAttachments.map((a, idx) => ({
+            index: idx,
+            fileName: a.file.name,
+            contentType: a.file.type || '',
+            byteLength: a.file.size,
+            isImage: a.isImage,
+            isClipboardPaste: a.isClipboardPaste,
+            previewUrl: a.previewUrl || null
+        }));
+    },
+
+    _validateAndAddIssueFile: function (file, isClipboardPaste) {
+        if (!file) return { ok: false, error: 'Empty file.' };
+        const allowedExts = ['.png', '.gif', '.jpg', '.jpeg', '.svg', '.bmp', '.tif', '.tiff'];
+        const allowedMimes = ['image/png', 'image/gif', 'image/jpeg', 'image/jpg', 'image/svg+xml', 'image/bmp', 'image/x-ms-bmp', 'image/tiff'];
+        const name = file.name || (isClipboardPaste ? `pasted-image-${Date.now()}.png` : 'attachment.bin');
+        const dotIdx = name.lastIndexOf('.');
+        const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : '';
+        const mime = (file.type || '').toLowerCase();
+        const looksLikeImage = mime.startsWith('image/') || allowedExts.includes(ext);
+
+        if (looksLikeImage) {
+            if (!allowedExts.includes(ext) && !allowedMimes.includes(mime)) {
+                return { ok: false, error: `Unsupported image format '${name}'. Allowed: PNG, GIF, JPEG, SVG, BMP, TIFF.` };
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                return { ok: false, error: `Image '${name}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 10 MB limit.` };
+            }
+        } else {
+            if (file.size > 25 * 1024 * 1024) {
+                return { ok: false, error: `File '${name}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 25 MB limit.` };
+            }
+        }
+
+        const safeFile = file.name ? file : new File([file], name, { type: file.type || 'image/png' });
+        let previewUrl = null;
+        if (looksLikeImage && file.size <= 10 * 1024 * 1024) {
+            try { previewUrl = URL.createObjectURL(safeFile); } catch { }
+        }
+
+        this._issueAttachments.push({
+            file: safeFile,
+            isImage: looksLikeImage,
+            isClipboardPaste: !!isClipboardPaste,
+            previewUrl: previewUrl
+        });
+        return { ok: true };
+    },
+
+    addIssueFilesFromInput: function (inputId) {
+        const input = document.getElementById(inputId);
+        const errors = [];
+        if (input && input.files) {
+            for (const f of input.files) {
+                const res = this._validateAndAddIssueFile(f, false);
+                if (!res.ok) errors.push(res.error);
+            }
+            input.value = '';
+        }
+        return {
+            attachments: this.getIssueAttachmentsMeta(),
+            errors: errors
+        };
+    },
+
+    removeIssueAttachment: function (idx) {
+        if (idx >= 0 && idx < this._issueAttachments.length) {
+            const removed = this._issueAttachments.splice(idx, 1)[0];
+            if (removed && removed.previewUrl) {
+                try { URL.revokeObjectURL(removed.previewUrl); } catch { }
+            }
+        }
+        return this.getIssueAttachmentsMeta();
+    },
+
+    attachIssuePasteListener: function (modalId, dotNetRef) {
+        this.detachIssuePasteListener();
+        this._issueDotNetRef = dotNetRef;
+        this._issuePasteHandler = (e) => {
+            const modal = document.getElementById(modalId);
+            if (!modal || !e.clipboardData || !e.clipboardData.items) return;
+            const errors = [];
+            let added = false;
+            for (const item of e.clipboardData.items) {
+                if (item.kind === 'file') {
+                    const f = item.getAsFile();
+                    if (f) {
+                        const res = this._validateAndAddIssueFile(f, true);
+                        if (res.ok) added = true;
+                        else errors.push(res.error);
+                    }
+                }
+            }
+            if ((added || errors.length > 0) && this._issueDotNetRef) {
+                e.preventDefault();
+                this._issueDotNetRef.invokeMethodAsync('OnClipboardAttachmentsChanged', this.getIssueAttachmentsMeta(), errors).catch(() => { });
+            }
+        };
+        document.addEventListener('paste', this._issuePasteHandler);
+    },
+
+    detachIssuePasteListener: function () {
+        if (this._issuePasteHandler) {
+            document.removeEventListener('paste', this._issuePasteHandler);
+            this._issuePasteHandler = null;
+        }
+        this._issueDotNetRef = null;
+    },
+
+    submitIssueMultipart: async function (contextId, issueType, title, description, includeCrtScreenshot) {
+        const fd = new FormData();
+        fd.append('contextId', contextId || '');
+        fd.append('issueType', issueType || 'Bug Report');
+        fd.append('title', title || '');
+        fd.append('description', description || '');
+        fd.append('includeCrtScreenshot', includeCrtScreenshot ? 'true' : 'false');
+
+        const clipIndices = [];
+        for (let i = 0; i < this._issueAttachments.length; i++) {
+            const a = this._issueAttachments[i];
+            fd.append('files', a.file, a.file.name);
+            if (a.isClipboardPaste) clipIndices.push(i);
+        }
+        fd.append('clipboardFlags', clipIndices.join(','));
+
+        const resp = await fetch('/api/github-issue', { method: 'POST', body: fd });
+        let data = null;
+        try { data = await resp.json(); } catch { }
+        if (!resp.ok) {
+            return {
+                ok: false,
+                error: (data && data.message) ? data.message : `Submission failed (HTTP ${resp.status}).`
+            };
+        }
+        return { ok: true, result: data };
+    },
+
+    copyTextToClipboard: async function (text) {
+        try {
+            await navigator.clipboard.writeText(text || '');
+            return true;
+        } catch {
+            return false;
+        }
     }
 };

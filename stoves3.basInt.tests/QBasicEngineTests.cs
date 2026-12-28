@@ -3468,6 +3468,115 @@ DEF SEG
             Assert.Equal(0, redOnFarRight);
         }
 
+        [Fact]
+        public async Task ExitBox_Screen7_WrapsWholeLinesToColumn1AndPreservesAlignment()
+        {
+            const string bas = """
+            SCREEN 7
+            CLS
+            COLOR 4
+            LOCATE 5, 21
+            PRINT "ÉÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍ»"
+            LOCATE 6, 21
+            PRINT "º    ***COPYRIGHT SDM INC., 1995***  º"
+            LOCATE 17, 21
+            PRINT "ÈÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍÍ¼"
+            COLOR 1
+            LOCATE 22, 30
+            PRINT "PRESS 'C' TO CONTINUE."
+            END
+            """;
+
+            var host = new ScriptedTestHost();
+            var prog = QBasicParser.Parse(bas, "EXITBOX_TEST.BAS");
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+
+            var cells = host.Screen.SnapshotCells();
+            // 38-char lines starting at col 21 on 40-col screen must wrap intact to col 1 of the NEXT row
+            Assert.Equal(' ', cells[4, 20].Character); // row 5 stays blank
+            Assert.Equal('É', cells[5, 0].Character);  // row 6 col 1
+            Assert.Equal('»', cells[5, 37].Character); // row 6 col 38
+            Assert.Equal('º', cells[6, 0].Character);  // row 7 col 1
+            Assert.Equal('È', cells[17, 0].Character); // row 18 col 1
+            Assert.Equal('¼', cells[17, 37].Character);// row 18 col 38
+
+            // 22-char line at row 22 col 30 wraps intact to row 23 col 1
+            Assert.Equal(' ', cells[21, 29].Character);
+            string row23 = new string(Enumerable.Range(0, 22).Select(c => cells[22, c].Character).ToArray());
+            Assert.Equal("PRESS 'C' TO CONTINUE.", row23);
+        }
+
+        [Fact]
+        public async Task BlueNova_DrawA3AspectRatio_ClosesWithoutLeak()
+        {
+            const string bas = """
+            SCREEN 7
+            CLS
+            PAINT (1, 1), 11
+            BLUENT$ = "A3C0G10D15F5NU25D20L10NE10R13D3R2U3NL2R2D3NL2U3R2U20NG3E2H2NH3U22H4BD20P1,0BL9P1,0BD27P1,0C0BR8BD5P1,0BR2P1,0"
+            DRAW "BD20BR70": DRAW "X" + VARPTR$(BLUENT$)
+            DIM BLUENT2%(1 TO 1000)
+            GET (6, 9)-(71, 26), BLUENT2%
+            CLS
+            LINE (0, 0)-(319, 199), 11, BF
+            PUT (125, 50), BLUENT2%, PSET
+            END
+            """;
+
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(QBasicParser.Parse(bas, "BLUENOVA_ASPECT.BAS"), host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            // Sky corners of the PUT box must remain pure cyan (11) — zero blue flood leak
+            Assert.Equal(11, host.Screen.GetPixelColor(125, 50));
+            Assert.Equal(11, host.Screen.GetPixelColor(190, 50));
+            Assert.Equal(11, host.Screen.GetPixelColor(190, 67));
+
+            int minX = 999, maxX = -1, minY = 999, maxY = -1, blueCount = 0;
+            for (int y = 45; y <= 72; y++)
+            {
+                for (int x = 120; x <= 195; x++)
+                {
+                    if (host.Screen.GetPixelColor(x, y) == 1)
+                    {
+                        blueCount++;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            int w = maxX - minX + 1;
+            int h = maxY - minY + 1;
+            Assert.True(w >= 60 && w <= 66, $"Expected aspect-corrected ship width 60..66 px, got {w}");
+            Assert.True(h >= 14 && h <= 18, $"Expected aspect-corrected ship height 14..18 px, got {h}");
+            Assert.True(blueCount >= 350 && blueCount <= 600, $"Expected closed interior blue fill (~446 px), got {blueCount}");
+        }
+
+        [Fact]
+        public async Task OnErrorHandledException_LogsErrorToHost()
+        {
+            const string bas = """
+            ON ERROR GOTO ErrHandler
+            OPEN "NO_SUCH_FILE_XYZ.DAT" FOR INPUT AS #1
+            END
+            ErrHandler:
+            RESUME NEXT
+            """;
+
+            var host = new ScriptedTestHost();
+            var interp = new QBasicInterpreter(QBasicParser.Parse(bas, "ONERR_LOG.BAS"), host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Contains(host.Logs, l => l.Contains("ERROR", StringComparison.Ordinal) && l.Contains("code 53", StringComparison.OrdinalIgnoreCase));
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

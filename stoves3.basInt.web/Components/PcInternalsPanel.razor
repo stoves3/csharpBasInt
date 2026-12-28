@@ -710,7 +710,7 @@
 
                     @if (audioEvents.Count == 0)
                     {
-                        <p class="empty-note" style="margin-top:8px;">No MIDI music or Sound Blaster DMA sound effects played yet. Run WETSPOT2.BAS to inspect SBMIDI tracks, active channels, sources, and PCM SFX transfers.</p>
+                        <p class="empty-note" style="margin-top:8px;">No MIDI music or Sound Blaster DMA sound effects played yet. Run a BAS app which uses SBMIDI to inspect SBMIDI tracks, active channels, sources, and PCM SFX transfers.</p>
                     }
                     else
                     {
@@ -754,7 +754,7 @@
                 <div class="log-list">
                     @{
                         List<RuntimeLogEntry> logs;
-                        lock (Session.Logs) { logs = Session.Logs.Take(100).ToList(); }
+                        lock (Session.Logs) { logs = Session.Logs.Take(200).ToList(); }
                     }
                     @if (logs.Count == 0)
                     {
@@ -764,8 +764,12 @@
                     {
                         @foreach (var entry in logs)
                         {
-                            <div class="log-row">
+                            <div class="log-row @(entry.Category == "ERR" ? "is-error" : entry.Category == "WARN" ? "is-warn" : "")">
                                 <span class="mono muted">@entry.TimestampUtc.ToLocalTime().ToString("HH:mm:ss")</span>
+                                @if (entry.Category == "ERR" || entry.Category == "WARN")
+                                {
+                                    <span class="log-cat log-cat-@entry.Category.ToLowerInvariant()">@entry.Category</span>
+                                }
                                 <span>@entry.Message</span>
                             </div>
                         }

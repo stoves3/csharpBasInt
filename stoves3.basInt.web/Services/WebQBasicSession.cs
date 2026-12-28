@@ -78,6 +78,7 @@ namespace stoves3.basInt.web.Services
         public IReadOnlyList<QuickKeyBinding> DetectedQuickKeys { get; private set; } = InkeyInputAnalyzer.DefaultQuickKeys;
         public bool HasSourceZip => ActiveCatalogEntry?.SourceZipBytes is { Length: > 0 };
         public string SourceZipFileName => ActiveCatalogEntry?.SourceZipFileName;
+        public string ActiveCrtScaleLabel { get; set; } = "2x";
 
         public bool IsImporting { get; private set; }
         public ImportProgressReport CurrentImportProgress { get; private set; }
@@ -770,11 +771,45 @@ namespace stoves3.basInt.web.Services
 
         public void LogEvent(string message)
         {
+            string category = ClassifyLogCategory(message);
+            LogEvent(category, message);
+        }
+
+        public void LogEvent(string category, string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
             lock (Logs)
             {
-                Logs.Insert(0, new RuntimeLogEntry { Message = message });
-                if (Logs.Count > 100) Logs.RemoveAt(Logs.Count - 1);
+                Logs.Insert(0, new RuntimeLogEntry
+                {
+                    Category = string.IsNullOrWhiteSpace(category) ? "SYS" : category,
+                    Message = message
+                });
+                if (Logs.Count > 200) Logs.RemoveAt(Logs.Count - 1);
             }
+        }
+
+        public void LogError(string message) => LogEvent("ERR", message);
+
+        private static string ClassifyLogCategory(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return "SYS";
+            if (message.Contains("Runtime error", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Upload error", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Export error", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Download error", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("ERROR", StringComparison.Ordinal) ||
+                message.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("invalid directory", StringComparison.OrdinalIgnoreCase))
+            {
+                return "ERR";
+            }
+            if (message.Contains("warning", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            {
+                return "WARN";
+            }
+            return "SYS";
         }
 
         #endregion

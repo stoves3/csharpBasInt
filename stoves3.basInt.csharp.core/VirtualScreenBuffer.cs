@@ -1623,9 +1623,11 @@ namespace stoves3.basInt.csharp.core
                 if (!string.IsNullOrEmpty(text))
                 {
                     var cells = ActiveCells;
-                    foreach (char rawCh in text)
+                    int idx = 0;
+                    while (idx < text.Length)
                     {
-                        if (rawCh == '\0') continue;
+                        char rawCh = text[idx];
+                        if (rawCh == '\0') { idx++; continue; }
                         char ch = (rawCh >= 1 && rawCh <= 31 && rawCh != '\r' && rawCh != '\n' && rawCh != '\b' && rawCh != '\t')
                             ? Cp437.ByteToUnicode((byte)rawCh)
                             : rawCh;
@@ -1633,15 +1635,18 @@ namespace stoves3.basInt.csharp.core
                         {
                             CursorCol = 1;
                             _pendingWrap = false;
+                            idx++;
                         }
                         else if (ch == '\n')
                         {
                             NewLineInternal();
+                            idx++;
                         }
                         else if (ch == '\t')
                         {
                             int spaces = 8 - ((CursorCol - 1) % 8);
                             for (int s = 0; s < spaces; s++) WriteCharInternal(' ');
+                            idx++;
                         }
                         else if (ch == '\b')
                         {
@@ -1657,10 +1662,35 @@ namespace stoves3.basInt.csharp.core
                                 cells[CursorRow - 1, CursorCol - 1] = ScreenCell.Blank(CurrentForeground, CurrentBackground);
                                 RasterizeCharToPixelsInternal(CursorRow - 1, CursorCol - 1, ' ', CurrentForeground);
                             }
+                            idx++;
                         }
                         else
                         {
+                            // In QBasic graphics modes (e.g. SCREEN 7 40x25), printing a string whose length fits on a
+                            // row but exceeds remaining columns from the current CursorCol moves the whole string to col 1
+                            // of the next row instead of splitting mid-string.
+                            if (IsGraphicsMode && CursorCol > 1)
+                            {
+                                int segEnd = idx;
+                                int segLen = 0;
+                                while (segEnd < text.Length)
+                                {
+                                    char sc = text[segEnd];
+                                    if (sc == '\r' || sc == '\n' || sc == '\t' || sc == '\b') break;
+                                    if (sc != '\0') segLen++;
+                                    segEnd++;
+                                }
+                                if (_pendingWrap)
+                                {
+                                    NewLineInternal();
+                                }
+                                else if (segLen <= Columns && (CursorCol - 1) + segLen > Columns)
+                                {
+                                    NewLineInternal();
+                                }
+                            }
                             WriteCharInternal(ch);
+                            idx++;
                         }
                     }
                 }

@@ -771,8 +771,14 @@ namespace stoves3.basInt.csharp.conversion
                 }
                 catch (Exception ex) when (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0" && ex is not OperationCanceledException)
                 {
-                    _lastErrorCode = ex is FileNotFoundException ? 53 : 5;
+                    int newCode = ex is FileNotFoundException ? 53 : 5;
+                    bool isNew = _lastErrorLine != stmt.SourceLine || _lastErrorCode != newCode;
+                    _lastErrorCode = newCode;
                     _lastErrorLine = stmt.SourceLine;
+                    if (isNew)
+                    {
+                        _host.LogEvent($"ERROR (code {_lastErrorCode}, handled by ON ERROR at line {stmt.SourceLine}): {ex.Message}");
+                    }
 
                     if (_errorHandlerLabel == "__RESUME_NEXT__")
                     {
@@ -1868,6 +1874,8 @@ namespace stoves3.basInt.csharp.conversion
             if (string.IsNullOrEmpty(macro) || depth >= 16) return;
             _pollEmptyCounter = 0;
 
+            double curX = _host.Screen.LastGfxX;
+            double curY = _host.Screen.LastGfxY;
             int i = 0;
             bool blind = false;
             bool returnToStart = false;
@@ -1951,7 +1959,7 @@ namespace stoves3.basInt.csharp.conversion
                         }
                         if (hasFill)
                         {
-                            _host.Screen.DrawPaint(_host.Screen.LastGfxX, _host.Screen.LastGfxY, fill, border);
+                            _host.Screen.DrawPaint((int)Math.Round(curX), (int)Math.Round(curY), fill, border);
                         }
                         blind = false;
                         returnToStart = false;
@@ -1976,6 +1984,8 @@ namespace stoves3.basInt.csharp.conversion
                         if (!string.IsNullOrEmpty(subMacro))
                         {
                             ExecuteDraw(subMacro, frame, depth + 1);
+                            curX = _host.Screen.LastGfxX;
+                            curY = _host.Screen.LastGfxY;
                         }
                         blind = false;
                         returnToStart = false;
@@ -2001,18 +2011,23 @@ namespace stoves3.basInt.csharp.conversion
 
                         if (hasX && hasY)
                         {
-                            int startX = _host.Screen.LastGfxX;
-                            int startY = _host.Screen.LastGfxY;
+                            int startX = (int)Math.Round(curX);
+                            int startY = (int)Math.Round(curY);
                             double scale = _drawScale / 4.0;
-                            int targetX = relX ? startX + (int)Math.Round(xVal * scale) : xVal;
-                            int targetY = relY ? startY + (int)Math.Round(yVal * scale) : yVal;
+                            double nextX = relX ? curX + xVal * scale : xVal;
+                            double nextY = relY ? curY + yVal * scale : yVal;
                             if (relX && relY && _drawAngleDeg != 0)
                             {
-                                var (rx, ry) = RotateDrawDelta(xVal, yVal, _drawAngleDeg);
-                                targetX = startX + (int)Math.Round(rx * scale);
-                                targetY = startY + (int)Math.Round(ry * scale);
+                                var (rx, ry) = RotateDrawDelta(xVal, yVal, _drawAngleDeg, _host.Screen.PixelWidth, _host.Screen.PixelHeight);
+                                nextX = curX + rx * scale;
+                                nextY = curY + ry * scale;
                             }
-                            ApplyDrawMove(startX, startY, targetX, targetY, blind, returnToStart);
+                            ApplyDrawMove(startX, startY, (int)Math.Round(nextX), (int)Math.Round(nextY), blind, returnToStart);
+                            if (!returnToStart)
+                            {
+                                curX = nextX;
+                                curY = nextY;
+                            }
                         }
                         blind = false;
                         returnToStart = false;
@@ -2044,13 +2059,18 @@ namespace stoves3.basInt.csharp.conversion
                             case 'H': dx = -dist; dy = -dist; break;
                         }
 
-                        int startX = _host.Screen.LastGfxX;
-                        int startY = _host.Screen.LastGfxY;
+                        int startX = (int)Math.Round(curX);
+                        int startY = (int)Math.Round(curY);
                         double scale = _drawScale / 4.0;
-                        var (rdx, rdy) = RotateDrawDelta(dx, dy, _drawAngleDeg);
-                        int targetX = startX + (int)Math.Round(rdx * scale);
-                        int targetY = startY + (int)Math.Round(rdy * scale);
-                        ApplyDrawMove(startX, startY, targetX, targetY, blind, returnToStart);
+                        var (rdx, rdy) = RotateDrawDelta(dx, dy, _drawAngleDeg, _host.Screen.PixelWidth, _host.Screen.PixelHeight);
+                        double nextX = curX + rdx * scale;
+                        double nextY = curY + rdy * scale;
+                        ApplyDrawMove(startX, startY, (int)Math.Round(nextX), (int)Math.Round(nextY), blind, returnToStart);
+                        if (!returnToStart)
+                        {
+                            curX = nextX;
+                            curY = nextY;
+                        }
                         blind = false;
                         returnToStart = false;
                         break;
@@ -2075,17 +2095,29 @@ namespace stoves3.basInt.csharp.conversion
                 _host.Screen.SetLastGfxCursor(startX, startY);
         }
 
-        private static (double Dx, double Dy) RotateDrawDelta(double dx, double dy, double angleDegCcw)
+        private static (double Dx, double Dy) RotateDrawDelta(double dx, double dy, double angleDegCcw, int pixelWidth, int pixelHeight)
         {
             double norm = ((angleDegCcw % 360.0) + 360.0) % 360.0;
             if (Math.Abs(norm) < 1e-9) return (dx, dy);
-            if (Math.Abs(norm - 90.0) < 1e-9) return (dy, -dx);
             if (Math.Abs(norm - 180.0) < 1e-9) return (-dx, -dy);
-            if (Math.Abs(norm - 270.0) < 1e-9) return (-dy, dx);
+
+            // QBasic rotates DRAW vectors in physical 4:3 CRT space so shapes don't squash on non-square
+            // pixel modes (e.g. SCREEN 1/7/13 320x200 => physYScale = 1.2, SCREEN 12 640x480 => 1.0).
+            double physYScale = (pixelWidth > 0 && pixelHeight > 0)
+                ? (3.0 * pixelWidth) / (4.0 * pixelHeight)
+                : 1.0;
+
+            if (Math.Abs(norm - 90.0) < 1e-9) return (dy * physYScale, -dx / physYScale);
+            if (Math.Abs(norm - 270.0) < 1e-9) return (-dy * physYScale, dx / physYScale);
+
             double rad = norm * Math.PI / 180.0;
             double cos = Math.Cos(rad);
             double sin = Math.Sin(rad);
-            return (dx * cos + dy * sin, -dx * sin + dy * cos);
+            double px = dx;
+            double py = dy * physYScale;
+            double rpx = px * cos + py * sin;
+            double rpy = -px * sin + py * cos;
+            return (rpx, rpy / physYScale);
         }
 
         private string ResolveDgroupStringByOffset(int offset)

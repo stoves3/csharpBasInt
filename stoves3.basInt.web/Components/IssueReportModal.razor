@@ -1,0 +1,541 @@
+@inject IJSRuntime JS
+@inject PendingIssueContextStore ContextStore
+@implements IDisposable
+
+@if (IsOpen)
+{
+    <div class="issue-modal-backdrop" role="presentation">
+        <div id="issue-report-modal"
+             class="issue-modal"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="issue-modal-title">
+            <div class="issue-modal-header">
+                <div>
+                    <h2 id="issue-modal-title" class="issue-modal-title">Submit Issue / Suggestion</h2>
+                    <p class="issue-modal-sub">Posts to <a href="https://github.com/stoves3/csharpBasInt/issues" target="_blank" rel="noopener noreferrer">stoves3/csharpBasInt Issues</a> on GitHub</p>
+                </div>
+                <button type="button" class="issue-modal-close" @onclick="CloseCancel" title="Cancel (keeps draft)" aria-label="Cancel">×</button>
+            </div>
+
+            <div class="issue-modal-body">
+                @if (_validationErrors.Count > 0)
+                {
+                    <div class="issue-alert issue-alert-err" role="alert">
+                        @foreach (var err in _validationErrors)
+                        {
+                            <div>@err</div>
+                        }
+                    </div>
+                }
+
+                @if (_submissionResult != null)
+                {
+                    <div class="issue-alert @(_submissionResult.SubmittedOnline ? "issue-alert-ok" : "issue-alert-warn")" role="status">
+                        <strong>@(_submissionResult.SubmittedOnline ? "Issue Created!" : "Ready to Submit Manually")</strong>
+                        <p style="margin:4px 0 8px 0;">@_submissionResult.Message</p>
+                        <div class="issue-result-actions">
+                            @if (!string.IsNullOrEmpty(_submissionResult.IssueUrl))
+                            {
+                                <a class="btn btn-primary btn-sm" href="@_submissionResult.IssueUrl" target="_blank" rel="noopener noreferrer">
+                                    Open Issue #@(_submissionResult.IssueNumber) on GitHub
+                                </a>
+                            }
+                            else if (!string.IsNullOrEmpty(_submissionResult.FallbackNewIssueUrl))
+                            {
+                                <a class="btn btn-primary btn-sm" href="@_submissionResult.FallbackNewIssueUrl" target="_blank" rel="noopener noreferrer">
+                                    Open Pre-Filled GitHub Issue Form
+                                </a>
+                            }
+                            @if (!string.IsNullOrEmpty(_submissionResult.BundleDownloadUrl))
+                            {
+                                <a class="btn btn-secondary btn-sm" href="@_submissionResult.BundleDownloadUrl" download="@_submissionResult.BundleFileName">
+                                    Download Attachments Bundle (@IssueReportBuilder.FormatBytes(_submissionResult.BundleBytes))
+                                </a>
+                            }
+                            <button type="button" class="btn btn-ghost btn-sm" @onclick="CopyReportMarkdownAsync">
+                                @(_copiedMarkdown ? "Copied!" : "Copy Full Markdown")
+                            </button>
+                        </div>
+                        @if (_submissionResult.Warnings?.Count > 0)
+                        {
+                            <ul class="issue-warnings-list">
+                                @foreach (var w in _submissionResult.Warnings)
+                                {
+                                    <li>@w</li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                }
+
+                <div class="issue-form-row">
+                    <div class="issue-field issue-field-type">
+                        <label for="issue-type-select">Type</label>
+                        <select id="issue-type-select" class="hw-select" @bind="_issueType" @bind:after="OnUserDraftChangedAsync">
+                            <option value="Bug Report">Bug Report</option>
+                            <option value="Suggestion">Suggestion</option>
+                            <option value="Graphics / Audio">Graphics / Audio</option>
+                            <option value="Compatibility">Compatibility</option>
+                        </select>
+                    </div>
+                    <div class="issue-field issue-field-title">
+                        <label for="issue-title-input">Title <span class="req">*</span></label>
+                        <input id="issue-title-input"
+                               type="text"
+                               class="issue-input"
+                               maxlength="200"
+                               placeholder="Brief summary of the issue or suggestion"
+                               @bind="_title"
+                               @bind:event="oninput"
+                               @bind:after="OnUserDraftChangedAsync" />
+                    </div>
+                </div>
+
+                <div class="issue-field">
+                    <div class="issue-label-row">
+                        <label for="issue-desc-input">Description <span class="req">*</span></label>
+                        <span class="mono issue-char-count">@_description.Length.ToString("N0") chars</span>
+                    </div>
+                    <textarea id="issue-desc-input"
+                              class="issue-textarea"
+                              rows="5"
+                              placeholder="Describe what happened, what you expected, or your suggestion. You can also paste screenshots directly (Ctrl+V)."
+                              @bind="_description"
+                              @bind:event="oninput"
+                              @bind:after="OnUserDraftChangedAsync"></textarea>
+                </div>
+
+                <div class="issue-field">
+                    <div class="issue-label-row">
+                        <label for="issue-file-input">Attachments (Upload or Paste Image with Ctrl+V)</label>
+                        <span class="issue-limit-hint">Images ≤ 10 MB (PNG/GIF/JPEG/SVG/BMP/TIFF) · Other files ≤ 25 MB</span>
+                    </div>
+                    <div class="issue-attach-bar">
+                        <label class="btn btn-secondary btn-sm issue-upload-btn" for="issue-file-input">
+                            + Attach Files / Images
+                            <input id="issue-file-input"
+                                   type="file"
+                                   multiple
+                                   style="display:none;"
+                                   @onchange="OnFilesSelectedAsync" />
+                        </label>
+                        <span class="issue-paste-hint">Tip: Press <kbd>Ctrl+V</kbd> anywhere in this modal to paste a screenshot.</span>
+                    </div>
+
+                    @if (_attachments.Count > 0)
+                    {
+                        <div class="issue-attachments-list">
+                            @foreach (var att in _attachments)
+                            {
+                                <div class="issue-att-chip">
+                                    @if (att.IsImage && !string.IsNullOrEmpty(att.PreviewUrl))
+                                    {
+                                        <img src="@att.PreviewUrl" alt="@att.FileName" class="issue-att-thumb" />
+                                    }
+                                    <div class="issue-att-meta">
+                                        <span class="mono issue-att-name" title="@att.FileName">@att.FileName</span>
+                                        <span class="issue-att-sub">@IssueReportBuilder.FormatBytes(att.ByteLength) · @(att.IsImage ? (att.IsClipboardPaste ? "pasted image" : "image") : "file")</span>
+                                    </div>
+                                    <button type="button" class="issue-att-remove" @onclick="() => RemoveAttachmentAsync(att.Index)" title="Remove attachment">×</button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="issue-diag-box" id="issue-diag-summary">
+                    <div class="issue-diag-header">
+                        <strong>Prepared Diagnostics Summary (Refreshed on Open)</strong>
+                        <span class="mono issue-budget-badge @(BudgetPct >= 95 ? "is-warn" : "")">
+                            @(_previewReport != null ? $"{(_previewReport.BodyUtf8Bytes / 1024.0):F1} / 64.0 KB" : "Preparing...")
+                        </span>
+                    </div>
+                    <div class="progress-track" style="height:4px;margin:4px 0 8px 0;">
+                        <div class="progress-fill @(BudgetPct >= 95 ? "is-warn" : "")" style="width:@(Math.Min(100, BudgetPct).ToString("F1", System.Globalization.CultureInfo.InvariantCulture))%;"></div>
+                    </div>
+
+                    <div class="issue-diag-content">
+                        <div class="issue-diag-bullets-col">
+                            @if (_previewReport == null)
+                            {
+                                <p class="empty-note">Gathering browser &amp; Virtual PC diagnostics...</p>
+                            }
+                            else
+                            {
+                                <ul class="issue-summary-list">
+                                    <li class="issue-summary-item">
+                                        <span class="issue-status-pill st-user">Priority</span>
+                                        <span>Your description, title, and @_attachments.Count user attachment(s)</span>
+                                    </li>
+                                    @foreach (var b in _previewReport.SummaryBullets)
+                                    {
+                                        <li class="issue-summary-item">
+                                            <span class="issue-status-pill st-@b.Status.ToLowerInvariant()">@b.Status</span>
+                                            <span title="@b.Detail">@b.Label</span>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+
+                        @if (_snapshot?.CrtScreenshotDataUrl != null)
+                        {
+                            <div class="issue-crt-preview-col">
+                                <label class="hw-check" style="margin-bottom:4px;">
+                                    <input type="checkbox" @bind="_includeCrtScreenshot" @bind:after="OnIncludeCrtChangedAsync" />
+                                    <span>Include CRT screenshot</span>
+                                </label>
+                                <img src="@_snapshot.CrtScreenshotDataUrl" alt="Scanline-free CRT screenshot" class="issue-crt-thumb" />
+                                <span class="mono issue-att-sub">No scanlines · @IssueReportBuilder.FormatBytes(_snapshot.CrtScreenshotBytes?.Length ?? 0)</span>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="issue-modal-footer">
+                <button type="button" id="btn-issue-clear" class="btn btn-ghost btn-sm" @onclick="ClearDraftAsync" disabled="@_isSubmitting" title="Clear title, description, and attachments">
+                    Clear
+                </button>
+                <div class="issue-footer-right">
+                    <button type="button" id="btn-issue-cancel" class="btn btn-secondary btn-sm" @onclick="CloseCancel" disabled="@_isSubmitting">
+                        Cancel
+                    </button>
+                    <button type="button" id="btn-issue-submit" class="btn btn-primary btn-sm" @onclick="SubmitAsync" disabled="@_isSubmitting">
+                        @(_isSubmitting ? "Submitting..." : "Submit Issue")
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback<bool> IsOpenChanged { get; set; }
+    [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
+    [Parameter] public string CurrentToastMessage { get; set; }
+
+    private bool _wasOpen;
+    private bool _isSubmitting;
+    private bool _copiedMarkdown;
+    private string _issueType = "Bug Report";
+    private string _title = string.Empty;
+    private string _description = string.Empty;
+    private bool _includeCrtScreenshot = true;
+    private string _contextId;
+    private IssueDiagnosticsSnapshot _snapshot;
+    private IssueReportBuildResult _previewReport;
+    private List<ClientAttachmentMeta> _attachments = new();
+    private List<string> _validationErrors = new();
+    private GitHubIssueSubmissionResult _submissionResult;
+    private DotNetObjectReference<IssueReportModal> _selfRef;
+
+    private double BudgetPct => _previewReport != null && _previewReport.MaxBodyBytes > 0
+        ? _previewReport.BodyUtf8Bytes * 100.0 / _previewReport.MaxBodyBytes
+        : 0;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _wasOpen = true;
+            await OpenAndRefreshAsync();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+            try { await JS.InvokeVoidAsync("qbasicStudio.detachIssuePasteListener"); } catch { }
+        }
+    }
+
+    private async Task OpenAndRefreshAsync()
+    {
+        _validationErrors.Clear();
+        _submissionResult = null;
+        _copiedMarkdown = false;
+
+        try
+        {
+            var draft = await JS.InvokeAsync<DraftDto>("qbasicStudio.loadIssueDraft");
+            if (draft != null)
+            {
+                if (!string.IsNullOrWhiteSpace(draft.IssueType)) _issueType = draft.IssueType;
+                _title = draft.Title ?? string.Empty;
+                _description = draft.Description ?? string.Empty;
+                _includeCrtScreenshot = draft.IncludeCrtScreenshot ?? true;
+            }
+        }
+        catch { }
+
+        try
+        {
+            var metas = await JS.InvokeAsync<List<ClientAttachmentMeta>>("qbasicStudio.getIssueAttachmentsMeta");
+            _attachments = metas ?? new();
+        }
+        catch { }
+
+        BrowserDiagnostics browser = new();
+        try
+        {
+            browser = await JS.InvokeAsync<BrowserDiagnostics>("qbasicStudio.collectBrowserInfo") ?? new BrowserDiagnostics();
+        }
+        catch { }
+
+        string crtDataUrl = null;
+        try
+        {
+            crtDataUrl = await JS.InvokeAsync<string>("qbasicStudio.captureCrtNoScanlines");
+        }
+        catch { }
+
+        // Always refresh auto-collected diagnostics every time modal opens.
+        _snapshot = IssueReportBuilder.CollectSnapshot(Session, browser, CurrentToastMessage, crtDataUrl, includeCrtScreenshot: true);
+        _contextId = ContextStore.Save(new PendingIssueContext
+        {
+            Snapshot = _snapshot,
+            SourceZipBytes = Session.HasSourceZip ? Session.ActiveCatalogEntry?.SourceZipBytes : null,
+            LogErrorCallback = msg => Session.LogError(msg)
+        });
+
+        RebuildPreview();
+
+        try
+        {
+            _selfRef ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("qbasicStudio.attachIssuePasteListener", "issue-report-modal", _selfRef);
+        }
+        catch { }
+
+        StateHasChanged();
+    }
+
+    private void RebuildPreview()
+    {
+        if (_snapshot == null) return;
+        var effectiveSnapshot = _includeCrtScreenshot
+            ? _snapshot
+            : new IssueDiagnosticsSnapshot
+            {
+                CapturedUtc = _snapshot.CapturedUtc,
+                Browser = _snapshot.Browser,
+                Sections = _snapshot.Sections,
+                HasSourceZip = _snapshot.HasSourceZip,
+                SourceZipFileName = _snapshot.SourceZipFileName,
+                SourceZipByteLength = _snapshot.SourceZipByteLength,
+                AttachSourceZipBytes = _snapshot.AttachSourceZipBytes,
+                SourceZipSummary = _snapshot.SourceZipSummary
+            };
+
+        var metas = _attachments.Select(a => new IssueAttachmentMeta
+        {
+            FileName = a.FileName,
+            ContentType = a.ContentType,
+            ByteLength = a.ByteLength,
+            IsImage = a.IsImage,
+            IsClipboardPaste = a.IsClipboardPaste
+        }).ToList();
+
+        _previewReport = IssueReportBuilder.BuildReport(new IssueUserInput
+        {
+            IssueType = _issueType,
+            Title = _title,
+            Description = _description
+        }, effectiveSnapshot, metas);
+    }
+
+    private async Task OnUserDraftChangedAsync()
+    {
+        await SaveDraftAsync();
+        RebuildPreview();
+    }
+
+    private async Task OnIncludeCrtChangedAsync()
+    {
+        await SaveDraftAsync();
+        RebuildPreview();
+    }
+
+    private async Task SaveDraftAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("qbasicStudio.saveIssueDraft", new DraftDto
+            {
+                IssueType = _issueType,
+                Title = _title,
+                Description = _description,
+                IncludeCrtScreenshot = _includeCrtScreenshot
+            });
+        }
+        catch { }
+    }
+
+    private async Task OnFilesSelectedAsync()
+    {
+        _validationErrors.Clear();
+        try
+        {
+            var res = await JS.InvokeAsync<AddFilesResponse>("qbasicStudio.addIssueFilesFromInput", "issue-file-input");
+            _attachments = res?.Attachments ?? new();
+            if (res?.Errors?.Count > 0)
+            {
+                _validationErrors.AddRange(res.Errors);
+                foreach (var err in res.Errors) Session.LogError($"Issue attachment error: {err}");
+            }
+            RebuildPreview();
+        }
+        catch (Exception ex)
+        {
+            _validationErrors.Add($"Could not read selected file: {ex.Message}");
+            Session.LogError($"Issue attachment read error: {ex.Message}");
+        }
+    }
+
+    [JSInvokable]
+    public void OnClipboardAttachmentsChanged(List<ClientAttachmentMeta> attachments, List<string> errors)
+    {
+        _validationErrors.Clear();
+        _attachments = attachments ?? new();
+        if (errors?.Count > 0)
+        {
+            _validationErrors.AddRange(errors);
+            foreach (var err in errors) Session.LogError($"Issue paste error: {err}");
+        }
+        RebuildPreview();
+        StateHasChanged();
+    }
+
+    private async Task RemoveAttachmentAsync(int index)
+    {
+        try
+        {
+            var metas = await JS.InvokeAsync<List<ClientAttachmentMeta>>("qbasicStudio.removeIssueAttachment", index);
+            _attachments = metas ?? new();
+            RebuildPreview();
+        }
+        catch { }
+    }
+
+    private async Task ClearDraftAsync()
+    {
+        _issueType = "Bug Report";
+        _title = string.Empty;
+        _description = string.Empty;
+        _includeCrtScreenshot = true;
+        _attachments.Clear();
+        _validationErrors.Clear();
+        _submissionResult = null;
+        _copiedMarkdown = false;
+        try { await JS.InvokeVoidAsync("qbasicStudio.clearIssueDraft"); } catch { }
+        RebuildPreview();
+    }
+
+    private async Task CloseCancel()
+    {
+        await SaveDraftAsync();
+        IsOpen = false;
+        _wasOpen = false;
+        try { await JS.InvokeVoidAsync("qbasicStudio.detachIssuePasteListener"); } catch { }
+        await IsOpenChanged.InvokeAsync(false);
+    }
+
+    private async Task SubmitAsync()
+    {
+        _validationErrors.Clear();
+        _submissionResult = null;
+
+        if (string.IsNullOrWhiteSpace(_title))
+            _validationErrors.Add("Please enter a title for the issue or suggestion.");
+        if (string.IsNullOrWhiteSpace(_description))
+            _validationErrors.Add("Please enter a description.");
+        if (_previewReport?.UserContentExceededLimit == true)
+            _validationErrors.Add("Your text exceeds GitHub's 64 KB limit. Please shorten your description before submitting.");
+
+        if (_validationErrors.Count > 0) return;
+
+        _isSubmitting = true;
+        try
+        {
+            var resp = await JS.InvokeAsync<SubmitIssueResponse>(
+                "qbasicStudio.submitIssueMultipart",
+                _contextId,
+                _issueType,
+                _title,
+                _description,
+                _includeCrtScreenshot);
+
+            if (resp == null || !resp.Ok)
+            {
+                string errMsg = resp?.Error ?? "Submission failed.";
+                _validationErrors.Add(errMsg);
+                Session.LogError($"Issue submission error: {errMsg}");
+                return;
+            }
+
+            _submissionResult = resp.Result;
+            if (_submissionResult?.SubmittedOnline == true)
+            {
+                Session.LogEvent($"Submitted GitHub Issue #{_submissionResult.IssueNumber}: {_submissionResult.IssueUrl}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _validationErrors.Add($"Submission error: {ex.Message}");
+            Session.LogError($"Issue submission error: {ex.Message}");
+        }
+        finally
+        {
+            _isSubmitting = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CopyReportMarkdownAsync()
+    {
+        string md = _submissionResult?.MarkdownBody ?? _previewReport?.MarkdownBody ?? string.Empty;
+        try
+        {
+            _copiedMarkdown = await JS.InvokeAsync<bool>("qbasicStudio.copyTextToClipboard", md);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _selfRef?.Dispose();
+    }
+
+    private sealed class DraftDto
+    {
+        public string IssueType { get; set; }
+        public string Title { get; set; }
+        public string Description { get; set; }
+        public bool? IncludeCrtScreenshot { get; set; }
+    }
+
+    public sealed class ClientAttachmentMeta
+    {
+        public int Index { get; set; }
+        public string FileName { get; set; }
+        public string ContentType { get; set; }
+        public long ByteLength { get; set; }
+        public bool IsImage { get; set; }
+        public bool IsClipboardPaste { get; set; }
+        public string PreviewUrl { get; set; }
+    }
+
+    private sealed class AddFilesResponse
+    {
+        public List<ClientAttachmentMeta> Attachments { get; set; }
+        public List<string> Errors { get; set; }
+    }
+
+    private sealed class SubmitIssueResponse
+    {
+        public bool Ok { get; set; }
+        public string Error { get; set; }
+        public GitHubIssueSubmissionResult Result { get; set; }
+    }
+}

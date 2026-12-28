@@ -18,6 +18,7 @@
     <ProjectReference Include="..\stoves3.basInt.csharp.basFuncs\stoves3.basInt.csharp.basFuncs.csproj" />
     <ProjectReference Include="..\stoves3.basInt.csharp.conversion\stoves3.basInt.csharp.conversion.csproj" />
     <ProjectReference Include="..\stoves3.basInt.sourceSample\stoves3.basInt.sourceSample.csproj" />
+    <ProjectReference Include="..\stoves3.basInt.web\stoves3.basInt.web.csproj" />
   </ItemGroup>
 
 </Project>

@@ -187,12 +187,29 @@
             </div>
         }
     </main>
+
+    <button type="button"
+            id="btn-report-issue"
+            class="issue-fab"
+            @onclick="() => _showIssueModal = true"
+            title="Submit an issue or suggestion to stoves3/csharpBasInt on GitHub">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"/>
+            <path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z"/>
+        </svg>
+        <span>Report Issue</span>
+    </button>
+
+    <IssueReportModal @bind-IsOpen="_showIssueModal"
+                      Session="Session"
+                      CurrentToastMessage="@_toastMessage" />
 </div>
 
 @code {
     private MachineTelemetrySnapshot _telemetry;
     private bool _showInternals = true;
     private bool _showCodePanel = true;
+    private bool _showIssueModal;
     private bool _isUploading;
     private ImportProgressReport _activeProgress;
     private string _toastMessage;
@@ -444,6 +461,7 @@
                 IsComplete = true
             };
             _toastMessage = $"Upload error: {ex.Message}";
+            Session.LogError(_toastMessage);
         }
         finally
         {
@@ -454,36 +472,63 @@
 
     private async Task OnDownloadBasAsync()
     {
-        string url = Session.CreateOriginalBasDownloadUrl();
-        if (!string.IsNullOrEmpty(url))
+        try
         {
-            string fileName = Path.GetFileName(Session.ActiveCatalogEntry?.FileName ?? "PROGRAM.BAS");
-            await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url, fileName);
-            _toastMessage = $"Downloaded original QBasic source file: {fileName}.";
+            string url = Session.CreateOriginalBasDownloadUrl();
+            if (!string.IsNullOrEmpty(url))
+            {
+                string fileName = Path.GetFileName(Session.ActiveCatalogEntry?.FileName ?? "PROGRAM.BAS");
+                await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url, fileName);
+                _toastMessage = $"Downloaded original QBasic source file: {fileName}.";
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            _toastMessage = $"Download error: {ex.Message}";
+            Session.LogError(_toastMessage);
             StateHasChanged();
         }
     }
 
     private async Task OnDownloadZipAsync()
     {
-        string url = Session.CreateSourceZipDownloadUrl();
-        if (!string.IsNullOrEmpty(url))
+        try
         {
-            string fileName = Session.SourceZipFileName ?? "package.zip";
-            await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url, fileName);
-            _toastMessage = $"Downloaded original uploaded ZIP archive: {fileName}.";
+            string url = Session.CreateSourceZipDownloadUrl();
+            if (!string.IsNullOrEmpty(url))
+            {
+                string fileName = Session.SourceZipFileName ?? "package.zip";
+                await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url, fileName);
+                _toastMessage = $"Downloaded original uploaded ZIP archive: {fileName}.";
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            _toastMessage = $"Download error: {ex.Message}";
+            Session.LogError(_toastMessage);
             StateHasChanged();
         }
     }
 
     private async Task OnExportConsoleAppAsync()
     {
-        string url = Session.CreateConsoleAppExportUrl();
-        if (!string.IsNullOrEmpty(url))
+        try
         {
-            await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url);
-            string targetLabel = Session.HasSourceZip ? Session.SourceZipFileName : Session.CurrentProgram?.Name;
-            _toastMessage = $"Downloaded standalone .NET 8 Console App package for {targetLabel}. Extract and run 'dotnet run' (or 'dotnet run -- --list').";
+            string url = Session.CreateConsoleAppExportUrl();
+            if (!string.IsNullOrEmpty(url))
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url);
+                string targetLabel = Session.HasSourceZip ? Session.SourceZipFileName : Session.CurrentProgram?.Name;
+                _toastMessage = $"Downloaded standalone .NET 8 Console App package for {targetLabel}. Extract and run 'dotnet run' (or 'dotnet run -- --list').";
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            _toastMessage = $"Export error: {ex.Message}";
+            Session.LogError(_toastMessage);
             StateHasChanged();
         }
     }

@@ -25,10 +25,10 @@
                     <span class="speaker-pill" title="Last PC Speaker tone">SPK @(Session.Speaker.LastTone.FrequencyHz.ToString("F0"))Hz</span>
                 }
                 <div class="crt-scale-group" role="group" aria-label="CRT Display Scale">
-                    <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => _crtScale = 1" title="1x compact CRT scale">1x</button>
-                    <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => _crtScale = 2" title="2x standard CRT scale">2x</button>
-                    <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => _crtScale = 3" title="3x large CRT scale (fits available view)">3x</button>
-                    <button type="button" id="btn-crt-scale-full" class="crt-scale-btn @(_crtScale == 0 ? "active" : "")" @onclick="() => _crtScale = 0" title="Fill available panel while keeping 4:3 aspect ratio">Full</button>
+                    <button type="button" id="btn-crt-scale-1" class="crt-scale-btn @(_crtScale == 1 ? "active" : "")" @onclick="() => SetScale(1)" title="1x compact CRT scale">1x</button>
+                    <button type="button" id="btn-crt-scale-2" class="crt-scale-btn @(_crtScale == 2 ? "active" : "")" @onclick="() => SetScale(2)" title="2x standard CRT scale">2x</button>
+                    <button type="button" id="btn-crt-scale-3" class="crt-scale-btn @(_crtScale == 3 ? "active" : "")" @onclick="() => SetScale(3)" title="3x large CRT scale (fits available view)">3x</button>
+                    <button type="button" id="btn-crt-scale-full" class="crt-scale-btn @(_crtScale == 0 ? "active" : "")" @onclick="() => SetScale(0)" title="Fill available panel while keeping 4:3 aspect ratio">Full</button>
                 </div>
             </div>
         </div>
@@ -151,6 +151,12 @@
     private string _lineInputBox = string.Empty;
     private int _crtScale = 2;
     private string ScaleClass => _crtScale == 0 ? "full" : _crtScale.ToString();
+
+    private void SetScale(int scale)
+    {
+        _crtScale = scale;
+        Session.ActiveCrtScaleLabel = scale == 0 ? "Full" : $"{scale}x";
+    }
     private long _lastRenderedPixelVersion = -1;
     private long _lastRenderedPaletteVersion = -1;
     private int _lastRenderedScreenMode = -1;
