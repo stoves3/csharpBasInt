@@ -99,7 +99,7 @@
                     </div>
                 </div>
 
-                <div class="issue-field">
+                <div class="issue-field issue-field-desc">
                     <div class="issue-label-row">
                         <label for="issue-desc-input">Description <span class="req">*</span></label>
                         <span class="mono issue-char-count">@_description.Length.ToString("N0") chars</span>
@@ -437,14 +437,22 @@
 
     private async Task ClearDraftAsync()
     {
+        await ResetFormFieldsAsync(clearSubmissionResult: true);
+    }
+
+    private async Task ResetFormFieldsAsync(bool clearSubmissionResult)
+    {
         _issueType = "Bug Report";
         _title = string.Empty;
         _description = string.Empty;
         _includeCrtScreenshot = true;
         _attachments.Clear();
         _validationErrors.Clear();
-        _submissionResult = null;
-        _copiedMarkdown = false;
+        if (clearSubmissionResult)
+        {
+            _submissionResult = null;
+            _copiedMarkdown = false;
+        }
         try { await JS.InvokeVoidAsync("qbasicStudio.clearIssueDraft"); } catch { }
         RebuildPreview();
     }
@@ -495,6 +503,7 @@
             if (_submissionResult?.SubmittedOnline == true)
             {
                 Session.LogEvent($"Submitted GitHub Issue #{_submissionResult.IssueNumber}: {_submissionResult.IssueUrl}");
+                await ResetFormFieldsAsync(clearSubmissionResult: false);
             }
         }
         catch (Exception ex)

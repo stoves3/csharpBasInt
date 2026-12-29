@@ -694,6 +694,10 @@ window.qbasicStudio = {
             localStorage.removeItem(this._issueDraftKey);
         } catch { }
         this._issueAttachments = [];
+        try {
+            const fileEl = document.getElementById('issue-file-input');
+            if (fileEl) fileEl.value = '';
+        } catch { }
     },
 
     getIssueAttachmentsMeta: function () {

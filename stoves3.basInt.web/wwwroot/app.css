@@ -2818,7 +2818,7 @@ html, body {
     transform: translateY(-1px);
 }
 
-/* Centered Issue Report Modal */
+/* Centered Issue Report Modal (fills most of viewport with small margins) */
 .issue-modal-backdrop {
     position: fixed;
     inset: 0;
@@ -2828,12 +2828,15 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: 12px;
 }
 
 .issue-modal {
-    width: min(820px, 96vw);
-    max-height: min(88vh, 860px);
+    width: calc(100vw - 24px);
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
+    max-width: none;
+    max-height: none;
     background: #11161f;
     border: 1px solid #2b384e;
     border-radius: 10px;
@@ -2848,22 +2851,23 @@ html, body {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px;
+    gap: 14px;
+    padding: 14px 20px;
     background: #161d29;
     border-bottom: 1px solid #263144;
+    flex-shrink: 0;
 }
 
 .issue-modal-title {
     margin: 0;
-    font-size: 15px;
+    font-size: 18px;
     font-weight: 700;
     color: #f1f5f9;
 }
 
 .issue-modal-sub {
-    margin: 2px 0 0 0;
-    font-size: 11.5px;
+    margin: 3px 0 0 0;
+    font-size: 13px;
     color: var(--text-muted);
 }
 
@@ -2880,10 +2884,10 @@ html, body {
     background: transparent;
     border: 0;
     color: #94a3b8;
-    font-size: 20px;
+    font-size: 24px;
     line-height: 1;
     cursor: pointer;
-    padding: 2px 6px;
+    padding: 2px 8px;
     border-radius: 4px;
 }
 
@@ -2893,46 +2897,58 @@ html, body {
 }
 
 .issue-modal-body {
-    padding: 14px 16px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 16px 20px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
 }
 
 .issue-modal-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 10px 16px;
+    gap: 12px;
+    padding: 12px 20px;
     background: #161d29;
     border-top: 1px solid #263144;
+    flex-shrink: 0;
+}
+
+.issue-modal-footer .btn,
+.issue-result-actions .btn,
+.issue-upload-btn.btn {
+    font-size: 13px;
+    padding: 6px 14px;
 }
 
 .issue-footer-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
 }
 
 .issue-form-row {
     display: flex;
-    gap: 10px;
+    gap: 12px;
     flex-wrap: wrap;
 }
 
 .issue-field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
 }
 
-.issue-field-type { width: 170px; flex-shrink: 0; }
-.issue-field-title { flex: 1 1 260px; min-width: 0; }
+.issue-field-type { width: 200px; flex-shrink: 0; }
+.issue-field-type .hw-select { font-size: 13.5px; padding: 8px 10px; height: auto; }
+.issue-field-title { flex: 1 1 280px; min-width: 0; }
+.issue-field-desc { flex: 1 1 200px; min-height: 160px; }
 
 .issue-field label {
-    font-size: 11.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--text-secondary);
 }
@@ -2943,13 +2959,13 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
 }
 
 .issue-char-count,
 .issue-limit-hint {
-    font-size: 10.5px;
+    font-size: 12px;
     color: var(--text-muted);
 }
 
@@ -2961,15 +2977,16 @@ html, body {
     color: #e2e8f0;
     border: 1px solid #2c3a52;
     border-radius: 6px;
-    padding: 7px 10px;
-    font-size: 12.5px;
+    padding: 9px 12px;
+    font-size: 14px;
     font-family: inherit;
 }
 
 .issue-textarea {
     resize: vertical;
-    min-height: 92px;
-    line-height: 1.4;
+    flex: 1 1 auto;
+    min-height: 140px;
+    line-height: 1.5;
 }
 
 .issue-input:focus,
@@ -2982,20 +2999,20 @@ html, body {
 .issue-attach-bar {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     flex-wrap: wrap;
 }
 
 .issue-upload-btn { cursor: pointer; }
 
 .issue-paste-hint {
-    font-size: 11px;
+    font-size: 12.5px;
     color: var(--text-muted);
 }
 
 .issue-paste-hint kbd {
-    padding: 1px 4px;
-    font-size: 10px;
+    padding: 1px 5px;
+    font-size: 11px;
     border-radius: 3px;
     border: 1px solid #3c4b66;
     background: #1a2333;
@@ -3005,15 +3022,15 @@ html, body {
 .issue-attachments-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 10px;
     margin-top: 4px;
 }
 
 .issue-att-chip {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 8px;
+    gap: 10px;
+    padding: 6px 10px;
     background: #162032;
     border: 1px solid #2b3b57;
     border-radius: 6px;
@@ -3021,8 +3038,8 @@ html, body {
 }
 
 .issue-att-thumb {
-    width: 34px;
-    height: 34px;
+    width: 42px;
+    height: 42px;
     object-fit: cover;
     border-radius: 3px;
     border: 1px solid #384966;
@@ -3036,16 +3053,16 @@ html, body {
 }
 
 .issue-att-name {
-    font-size: 11px;
+    font-size: 12.5px;
     color: #e2e8f0;
-    max-width: 180px;
+    max-width: 240px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .issue-att-sub {
-    font-size: 10px;
+    font-size: 11.5px;
     color: var(--text-muted);
 }
 
@@ -3053,9 +3070,9 @@ html, body {
     background: transparent;
     border: 0;
     color: #94a3b8;
-    font-size: 15px;
+    font-size: 17px;
     cursor: pointer;
-    padding: 0 3px;
+    padding: 0 4px;
 }
 
 .issue-att-remove:hover { color: #f87171; }
@@ -3064,21 +3081,21 @@ html, body {
     background: #0d121a;
     border: 1px solid #233044;
     border-radius: 7px;
-    padding: 10px 12px;
+    padding: 12px 16px;
 }
 
 .issue-diag-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    font-size: 11.5px;
+    gap: 10px;
+    font-size: 13px;
     color: #cbd5e1;
 }
 
 .issue-budget-badge {
-    font-size: 11px;
-    padding: 1px 6px;
+    font-size: 12px;
+    padding: 2px 7px;
     border-radius: 4px;
     background: rgba(54, 194, 128, 0.16);
     color: #7be8b3;
@@ -3093,7 +3110,7 @@ html, body {
 
 .issue-diag-content {
     display: flex;
-    gap: 12px;
+    gap: 16px;
     align-items: flex-start;
     flex-wrap: wrap;
 }
@@ -3108,15 +3125,15 @@ html, body {
     padding: 0;
     list-style: none;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 4px 10px;
-    font-size: 11px;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 6px 14px;
+    font-size: 12.5px;
 }
 
 .issue-summary-item {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     color: #cbd5e1;
     min-width: 0;
 }
@@ -3129,9 +3146,9 @@ html, body {
 
 .issue-status-pill {
     font-family: var(--font-mono);
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 700;
-    padding: 1px 5px;
+    padding: 2px 6px;
     border-radius: 3px;
     text-transform: uppercase;
     flex-shrink: 0;
@@ -3146,16 +3163,17 @@ html, body {
 .issue-status-pill.st-none { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
 
 .issue-crt-preview-col {
-    width: 168px;
+    width: 220px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
+    font-size: 12px;
 }
 
 .issue-crt-thumb {
     width: 100%;
-    max-height: 112px;
+    max-height: 140px;
     object-fit: contain;
     border-radius: 4px;
     border: 1px solid #2f3f58;
@@ -3163,9 +3181,10 @@ html, body {
 }
 
 .issue-alert {
-    padding: 9px 11px;
+    padding: 11px 14px;
     border-radius: 6px;
-    font-size: 12px;
+    font-size: 13.5px;
+    flex-shrink: 0;
 }
 
 .issue-alert-err { background: rgba(229, 72, 77, 0.14); border: 1px solid rgba(229, 72, 77, 0.45); color: #fecaca; }
@@ -3181,14 +3200,24 @@ html, body {
 .issue-warnings-list {
     margin: 8px 0 0 18px;
     padding: 0;
-    font-size: 11px;
+    font-size: 12.5px;
     opacity: 0.9;
 }
 
 @media (max-width: 640px) {
     .issue-fab { right: 10px; bottom: 10px; padding: 6px 10px; font-size: 11.5px; }
+    .issue-modal-backdrop,
+    .vfs-modal-backdrop { padding: 6px; }
+    .issue-modal,
+    .vfs-text-modal { width: calc(100vw - 12px); height: calc(100vh - 12px); height: calc(100dvh - 12px); }
+    .issue-modal-header,
+    .issue-modal-body,
+    .issue-modal-footer,
+    .vfs-text-modal-header,
+    .vfs-text-modal-footer { padding-left: 12px; padding-right: 12px; }
     .issue-field-type { width: 100%; }
     .issue-crt-preview-col { width: 100%; }
+    .vfs-text-modal-body { font-size: 12.5px; }
 }
 
 /* Mounted VFS File Previews (Image Hover Popover & Text Preview Modal) */
@@ -3249,12 +3278,15 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: 12px;
 }
 
 .vfs-text-modal {
-    width: min(880px, 95vw);
-    max-height: min(86vh, 780px);
+    width: calc(100vw - 24px);
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
+    max-width: none;
+    max-height: none;
     background: #10151e;
     border: 1px solid #2b384e;
     border-radius: 10px;
@@ -3270,10 +3302,11 @@ html, body {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
-    padding: 11px 16px;
+    gap: 14px;
+    padding: 13px 20px;
     background: #161d29;
     border-bottom: 1px solid #263144;
+    flex-shrink: 0;
 }
 
 .vfs-text-modal-title-wrap {
@@ -3282,7 +3315,7 @@ html, body {
 
 .vfs-text-modal-title {
     margin: 0;
-    font-size: 14px;
+    font-size: 17px;
     font-weight: 700;
     color: #f1f5f9;
     overflow: hidden;
@@ -3291,8 +3324,8 @@ html, body {
 }
 
 .vfs-text-modal-sub {
-    margin: 2px 0 0 0;
-    font-size: 11px;
+    margin: 3px 0 0 0;
+    font-size: 12.5px;
     color: var(--text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3302,21 +3335,22 @@ html, body {
 .vfs-text-modal-head-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     flex-shrink: 0;
 }
 
 .vfs-wrap-toggle {
-    font-size: 11.5px;
+    font-size: 13px;
     color: var(--text-secondary);
 }
 
 .vfs-truncation-banner {
-    padding: 6px 14px;
+    padding: 8px 20px;
     background: rgba(242, 184, 75, 0.14);
     border-bottom: 1px solid rgba(242, 184, 75, 0.35);
     color: #fde68a;
-    font-size: 11.5px;
+    font-size: 13px;
+    flex-shrink: 0;
 }
 
 .vfs-text-modal-body {
@@ -3325,16 +3359,16 @@ html, body {
     overflow: auto;
     background: #0b0f16;
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.5;
-    padding: 6px 0;
+    font-size: 14px;
+    line-height: 1.55;
+    padding: 8px 0;
 }
 
 .vfs-text-line {
     display: flex;
     align-items: stretch;
     min-width: max-content;
-    padding-right: 14px;
+    padding-right: 18px;
 }
 
 .vfs-text-modal-body.is-wrapped .vfs-text-line {
@@ -3342,14 +3376,14 @@ html, body {
 }
 
 .vfs-ln {
-    width: 48px;
-    padding: 0 10px 0 8px;
+    width: 58px;
+    padding: 0 12px 0 8px;
     text-align: right;
     color: #64748b;
     user-select: none;
     flex-shrink: 0;
     border-right: 1px solid #1e293b;
-    margin-right: 10px;
+    margin-right: 14px;
 }
 
 .vfs-code {
@@ -3368,16 +3402,22 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 9px 16px;
+    gap: 12px;
+    padding: 11px 20px;
     background: #161d29;
     border-top: 1px solid #263144;
+    flex-shrink: 0;
+}
+
+.vfs-text-modal-footer .btn {
+    font-size: 13px;
+    padding: 6px 14px;
 }
 
 .vfs-text-modal-footer-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
 }
 
 
