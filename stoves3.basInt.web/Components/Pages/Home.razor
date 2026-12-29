@@ -352,7 +352,7 @@
     private async Task OnRunClick()
     {
         await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
-        Session.StartRun();
+        await Session.StartRunAsync();
         RefreshSnapshot();
         await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
     }
@@ -369,11 +369,11 @@
         RefreshSnapshot();
     }
 
-    private void OnResetClick()
+    private async Task OnResetClick()
     {
         if (Session.ActiveCatalogEntry != null)
         {
-            Session.ActivateCatalogEntry(Session.ActiveCatalogEntry, mountToDrive: false);
+            await Session.ActivateCatalogEntryAsync(Session.ActiveCatalogEntry, mountToDrive: false);
             RefreshSnapshot();
         }
     }

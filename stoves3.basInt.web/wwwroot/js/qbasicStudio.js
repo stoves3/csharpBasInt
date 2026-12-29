@@ -252,29 +252,37 @@ window.qbasicStudio = {
     renderIndexedFrame: function (canvasId, width, height, pixels, paletteRgb) {
         try {
             const canvas = document.getElementById(canvasId);
-            if (!canvas || !pixels || pixels.length === 0) return;
+            if (!canvas || !pixels || pixels.length === 0) return false;
             if (canvas.width !== width) canvas.width = width;
             if (canvas.height !== height) canvas.height = height;
             let cache = this._gfxCache[canvasId];
             if (!cache || cache.canvas !== canvas || cache.width !== width || cache.height !== height) {
                 const ctx = canvas.getContext('2d');
-                if (!ctx) return;
+                if (!ctx) return false;
                 cache = { canvas, ctx, width, height, imgData: ctx.createImageData(width, height), pixels: null, palette: null };
                 this._gfxCache[canvasId] = cache;
             }
             cache.pixels = pixels;
             if (paletteRgb && paletteRgb.length >= 768) cache.palette = paletteRgb;
+            if (!cache.palette) return false;
             this._flushIndexedToCanvas(canvasId);
-        } catch (e) { }
+            return true;
+        } catch (e) {
+            return false;
+        }
     },
 
     updatePalette: function (canvasId, paletteRgb) {
         try {
+            const canvas = document.getElementById(canvasId);
             const cache = this._gfxCache[canvasId];
-            if (!cache || !paletteRgb || paletteRgb.length < 768) return;
+            if (!canvas || !cache || cache.canvas !== canvas || !cache.pixels || !paletteRgb || paletteRgb.length < 768) return false;
             cache.palette = paletteRgb;
             this._flushIndexedToCanvas(canvasId);
-        } catch (e) { }
+            return true;
+        } catch (e) {
+            return false;
+        }
     },
 
     renderPixelBuffer: function (canvasId, width, height, rgbaBytes) {

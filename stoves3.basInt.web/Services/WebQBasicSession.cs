@@ -147,7 +147,18 @@ namespace stoves3.basInt.web.Services
         {
             if (entry == null) return;
             StopExecution();
+            ActivateCatalogEntryCore(entry, mountToDrive);
+        }
 
+        public async Task ActivateCatalogEntryAsync(ConvertedProgramEntry entry, bool mountToDrive = false)
+        {
+            if (entry == null) return;
+            await StopExecutionAsync();
+            ActivateCatalogEntryCore(entry, mountToDrive);
+        }
+
+        private void ActivateCatalogEntryCore(ConvertedProgramEntry entry, bool mountToDrive)
+        {
             if (mountToDrive && !string.IsNullOrEmpty(entry.SourceCode))
             {
                 string targetPath = !string.IsNullOrEmpty(entry.DosPath)
@@ -156,12 +167,18 @@ namespace stoves3.basInt.web.Services
                 FileSystem.WriteTextFile(targetPath, entry.SourceCode, "Program");
             }
 
+            if (Interpreter != null)
+            {
+                Interpreter.StateChanged -= NotifyChanged;
+            }
+
             ActiveCatalogEntry = entry;
             CurrentProgram = entry.Program ?? QBasicParser.Parse(entry.SourceCode, entry.FileName, new VfsBasSourceResolver(FileSystem));
             CurrentTranspile = entry.Transpiled ?? QBasicToCSharpTranspiler.Transpile(CurrentProgram);
             DetectedQuickKeys = InkeyInputAnalyzer.Analyze(CurrentProgram);
-            Interpreter = new QBasicInterpreter(CurrentProgram, this, CurrentTranspile.BasToCSharpLineMap);
-            Interpreter.StateChanged += NotifyChanged;
+            var interp = new QBasicInterpreter(CurrentProgram, this, CurrentTranspile.BasToCSharpLineMap);
+            interp.StateChanged += NotifyChanged;
+            Interpreter = interp;
 
             Screen.SetScreenMode(0, forceReset: true);
             Screen.SetColor(11, 0);
@@ -348,6 +365,8 @@ namespace stoves3.basInt.web.Services
             }
         }
 
+        private long _runGeneration;
+
         public void StartRun()
         {
             if (Interpreter == null) return;
@@ -360,17 +379,77 @@ namespace stoves3.basInt.web.Services
                 return;
             }
 
-            StopExecution();
-            while (_keyQueue.TryDequeue(out _)) { }
-            _runCts = new CancellationTokenSource();
-            var ct = _runCts.Token;
+            var prevTask = StopExecutionInternal(notify: false);
+            LaunchInterpreterRun(prevTask, startPaused: false);
+        }
 
-            LogEvent($"Running {CurrentProgram.Name} on {Config.ActiveCpu.Name} ({Config.ActiveMonitor.Adapter})...");
+        public async Task StartRunAsync()
+        {
+            if (Interpreter == null) return;
+
+            if (Interpreter.Status == ExecutionStatus.Paused)
+            {
+                Interpreter.Resume();
+                LogEvent("Execution resumed.");
+                NotifyChanged();
+                return;
+            }
+
+            await StopExecutionAsync();
+            LaunchInterpreterRun(_runTask, startPaused: false);
+        }
+
+        private void LaunchInterpreterRun(Task prevTask, bool startPaused)
+        {
+            var interpreter = Interpreter;
+            var programName = CurrentProgram?.Name ?? "PROGRAM.BAS";
+            if (interpreter == null) return;
+
+            while (_keyQueue.TryDequeue(out _)) { }
+            var cts = new CancellationTokenSource();
+            var ct = cts.Token;
+            long runGen = Interlocked.Increment(ref _runGeneration);
+            _runCts = cts;
+
+            if (startPaused)
+            {
+                interpreter.Pause();
+            }
+            else
+            {
+                LogEvent($"Running {programName} on {Config.ActiveCpu.Name} ({Config.ActiveMonitor.Adapter})...");
+            }
+
             _runTask = Task.Run(async () =>
             {
-                await Interpreter.RunAsync(ct);
-                NotifyChanged();
-            }, ct);
+                if (prevTask != null)
+                {
+                    try { await prevTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+                }
+
+                if (ct.IsCancellationRequested || runGen != Volatile.Read(ref _runGeneration))
+                {
+                    try { cts.Dispose(); } catch { }
+                    return;
+                }
+
+                try
+                {
+                    await interpreter.RunAsync(ct);
+                }
+                finally
+                {
+                    if (ReferenceEquals(_runCts, cts))
+                    {
+                        _runCts = null;
+                    }
+                    try { cts.Dispose(); } catch { }
+                    if (runGen == Volatile.Read(ref _runGeneration))
+                    {
+                        NotifyChanged();
+                    }
+                }
+            }, CancellationToken.None);
             NotifyChanged();
         }
 
@@ -387,16 +466,8 @@ namespace stoves3.basInt.web.Services
             if (Interpreter == null) return;
             if (Interpreter.Status == ExecutionStatus.Ready || Interpreter.Status == ExecutionStatus.Completed || Interpreter.Status == ExecutionStatus.Error)
             {
-                StopExecution();
-                _runCts = new CancellationTokenSource();
-                var ct = _runCts.Token;
-                Interpreter.Pause();
-                _runTask = Task.Run(async () =>
-                {
-                    await Interpreter.RunAsync(ct);
-                    NotifyChanged();
-                }, ct);
-                NotifyChanged();
+                var prevTask = StopExecutionInternal(notify: false);
+                LaunchInterpreterRun(prevTask, startPaused: true);
                 return;
             }
 
@@ -406,9 +477,29 @@ namespace stoves3.basInt.web.Services
 
         public void StopExecution()
         {
+            StopExecutionInternal(notify: true);
+        }
+
+        public async Task StopExecutionAsync(int timeoutMs = 1000)
+        {
+            var prevTask = StopExecutionInternal(notify: false);
+            if (prevTask != null && !prevTask.IsCompleted)
+            {
+                try { await prevTask.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)); } catch { }
+            }
+            NotifyChanged();
+        }
+
+        private Task StopExecutionInternal(bool notify)
+        {
+            Interlocked.Increment(ref _runGeneration);
+            var oldTask = _runTask;
+            var oldCts = _runCts;
+            _runCts = null;
+
             try
             {
-                _runCts?.Cancel();
+                oldCts?.Cancel();
                 lock (_inputLock)
                 {
                     _pendingLineTcs?.TrySetCanceled();
@@ -421,12 +512,14 @@ namespace stoves3.basInt.web.Services
                 StopPcm();
             }
             catch { }
-            finally
+
+            if (oldCts != null && (oldTask == null || oldTask.IsCompleted))
             {
-                _runCts?.Dispose();
-                _runCts = null;
+                try { oldCts.Dispose(); } catch { }
             }
-            NotifyChanged();
+
+            if (notify) NotifyChanged();
+            return oldTask;
         }
 
         private volatile int _shiftFlags;

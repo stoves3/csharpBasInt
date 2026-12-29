@@ -159,8 +159,11 @@
     }
     private long _lastRenderedPixelVersion = -1;
     private long _lastRenderedPaletteVersion = -1;
+    private long _lastRenderedResetVersion = -1;
     private int _lastRenderedScreenMode = -1;
     private MonitorProfileId _lastMonitorProfile;
+    private bool _isRenderingGfx;
+    private bool _gfxRetryNeeded;
     private bool _wasWaitingForLineInput;
     private DotNetObjectReference<CrtViewer> _dotNetRef;
 
@@ -184,58 +187,123 @@
             catch { }
         }
 
-        if (Session.Screen.IsGraphicsMode)
+        if (_isRenderingGfx)
         {
-            long pv = Session.Screen.PixelVersion;
-            long palV = Session.Screen.PaletteVersion;
-            int mode = Session.Screen.ScreenModeNumber;
-            var mon = Session.Config.MonitorProfileId;
+            _gfxRetryNeeded = true;
+            return;
+        }
 
-            bool modeChanged = mode != _lastRenderedScreenMode;
-            bool palChanged = palV != _lastRenderedPaletteVersion || mon != _lastMonitorProfile;
-            long nonPalDelta = (pv - _lastRenderedPixelVersion) - (palV - _lastRenderedPaletteVersion);
-            bool pixelsChanged = modeChanged || _lastRenderedPixelVersion < 0 || nonPalDelta != 0;
-
-            if (pixelsChanged)
+        _isRenderingGfx = true;
+        try
+        {
+            var meta = Session.Screen.SnapshotGraphicsFrame(Session.Config, includePixels: false, includePalette: false);
+            if (meta.IsGraphicsMode)
             {
-                _lastRenderedPixelVersion = pv;
-                _lastRenderedPaletteVersion = palV;
-                _lastRenderedScreenMode = mode;
-                _lastMonitorProfile = mon;
-                byte[] pixels = Session.Screen.SnapshotIndexedPixels();
-                byte[] pal = Session.Screen.SnapshotPaletteRgb(Session.Config);
-                if (pixels.Length > 0)
+                var mon = Session.Config.MonitorProfileId;
+                bool modeChanged = meta.ScreenMode != _lastRenderedScreenMode;
+                bool resetChanged = meta.ResetVersion != _lastRenderedResetVersion;
+                bool palChanged = meta.PaletteVersion != _lastRenderedPaletteVersion || mon != _lastMonitorProfile;
+                long nonPalDelta = (meta.PixelVersion - _lastRenderedPixelVersion) - (meta.PaletteVersion - _lastRenderedPaletteVersion);
+                bool pixelsChanged = modeChanged || resetChanged || _lastRenderedPixelVersion < 0 || nonPalDelta != 0;
+
+                if (pixelsChanged)
                 {
+                    var snap = Session.Screen.SnapshotGraphicsFrame(Session.Config, includePixels: true, includePalette: true);
+                    if (snap.IsGraphicsMode && snap.Pixels.Length > 0)
+                    {
+                        bool painted = false;
+                        try
+                        {
+                            painted = await JS.InvokeAsync<bool>("qbasicStudio.renderIndexedFrame",
+                                "qbasic-gfx-canvas",
+                                snap.Width,
+                                snap.Height,
+                                snap.Pixels,
+                                snap.PaletteRgb);
+                        }
+                        catch { }
+
+                        if (painted)
+                        {
+                            _lastRenderedPixelVersion = snap.PixelVersion;
+                            _lastRenderedPaletteVersion = snap.PaletteVersion;
+                            _lastRenderedResetVersion = snap.ResetVersion;
+                            _lastRenderedScreenMode = snap.ScreenMode;
+                            _lastMonitorProfile = mon;
+                        }
+                        else
+                        {
+                            _gfxRetryNeeded = true;
+                        }
+                    }
+                }
+                else if (palChanged)
+                {
+                    var snap = Session.Screen.SnapshotGraphicsFrame(Session.Config, includePixels: false, includePalette: true);
+                    bool updated = false;
                     try
                     {
-                        await JS.InvokeVoidAsync("qbasicStudio.renderIndexedFrame",
-                            "qbasic-gfx-canvas",
-                            Session.Screen.PixelWidth,
-                            Session.Screen.PixelHeight,
-                            pixels,
-                            pal);
+                        updated = await JS.InvokeAsync<bool>("qbasicStudio.updatePalette", "qbasic-gfx-canvas", snap.PaletteRgb);
                     }
                     catch { }
+
+                    if (updated)
+                    {
+                        _lastRenderedPixelVersion = snap.PixelVersion;
+                        _lastRenderedPaletteVersion = snap.PaletteVersion;
+                        _lastRenderedResetVersion = snap.ResetVersion;
+                        _lastMonitorProfile = mon;
+                    }
+                    else
+                    {
+                        // Canvas was likely recreated during a rapid mode switch; force full frame resend.
+                        var full = Session.Screen.SnapshotGraphicsFrame(Session.Config, includePixels: true, includePalette: true);
+                        bool painted = false;
+                        if (full.IsGraphicsMode && full.Pixels.Length > 0)
+                        {
+                            try
+                            {
+                                painted = await JS.InvokeAsync<bool>("qbasicStudio.renderIndexedFrame",
+                                    "qbasic-gfx-canvas",
+                                    full.Width,
+                                    full.Height,
+                                    full.Pixels,
+                                    full.PaletteRgb);
+                            }
+                            catch { }
+                        }
+                        if (painted)
+                        {
+                            _lastRenderedPixelVersion = full.PixelVersion;
+                            _lastRenderedPaletteVersion = full.PaletteVersion;
+                            _lastRenderedResetVersion = full.ResetVersion;
+                            _lastRenderedScreenMode = full.ScreenMode;
+                            _lastMonitorProfile = mon;
+                        }
+                        else
+                        {
+                            _gfxRetryNeeded = true;
+                        }
+                    }
                 }
             }
-            else if (palChanged)
+            else if (_lastRenderedPixelVersion != -1 || _lastRenderedScreenMode != meta.ScreenMode)
             {
-                _lastRenderedPixelVersion = pv;
-                _lastRenderedPaletteVersion = palV;
-                _lastMonitorProfile = mon;
-                byte[] pal = Session.Screen.SnapshotPaletteRgb(Session.Config);
-                try
-                {
-                    await JS.InvokeVoidAsync("qbasicStudio.updatePalette", "qbasic-gfx-canvas", pal);
-                }
-                catch { }
+                _lastRenderedPixelVersion = -1;
+                _lastRenderedPaletteVersion = -1;
+                _lastRenderedResetVersion = meta.ResetVersion;
+                _lastRenderedScreenMode = meta.ScreenMode;
+                try { await JS.InvokeVoidAsync("qbasicStudio.clearPixelBuffer", "qbasic-gfx-canvas"); } catch { }
             }
         }
-        else if (_lastRenderedPixelVersion != -1)
+        finally
         {
-            _lastRenderedPixelVersion = -1;
-            _lastRenderedPaletteVersion = -1;
-            _lastRenderedScreenMode = Session.Screen.ScreenModeNumber;
+            _isRenderingGfx = false;
+            if (_gfxRetryNeeded)
+            {
+                _gfxRetryNeeded = false;
+                _ = InvokeAsync(StateHasChanged);
+            }
         }
     }
 

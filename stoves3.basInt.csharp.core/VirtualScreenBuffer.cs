@@ -269,6 +269,7 @@ namespace stoves3.basInt.csharp.core
         public long Version { get; private set; }
         public long PixelVersion { get; private set; }
         public long PaletteVersion { get; private set; }
+        public long ResetVersion { get; private set; }
         public int GraphicsOperationsCount { get { lock (_lock) return _graphicsOpsCount; } }
         public List<GraphicsDrawCommand> GraphicsCommands { get; } = new List<GraphicsDrawCommand>();
 
@@ -542,6 +543,7 @@ namespace stoves3.basInt.csharp.core
                     InitDefaultPalette();
                     GraphicsCommands.Clear();
                     AllocateAllPagesInternal(spec.IsGraphics);
+                    ResetVersion++;
                     PixelVersion++;
                     Version++;
                     notify = true;
@@ -1660,6 +1662,85 @@ namespace stoves3.basInt.csharp.core
                     }
                 }
                 return pal;
+            }
+        }
+
+        public sealed record GraphicsFrameSnapshot(
+            bool IsGraphicsMode,
+            int ScreenMode,
+            int Width,
+            int Height,
+            long PixelVersion,
+            long PaletteVersion,
+            long ResetVersion,
+            byte[] Pixels,
+            byte[] PaletteRgb);
+
+        /// <summary>
+        /// Captures graphics mode metadata (and optionally pixel/palette copies) atomically under a single lock
+        /// so UI renderers never observe torn PixelVersion / PaletteVersion / mode transitions.
+        /// </summary>
+        public GraphicsFrameSnapshot SnapshotGraphicsFrame(SystemConfig config, bool includePixels, bool includePalette)
+        {
+            lock (_lock)
+            {
+                bool isGfx = IsGraphicsMode;
+                byte[] pixels = Array.Empty<byte>();
+                if (includePixels && isGfx)
+                {
+                    var vis = VisualPixels;
+                    if (vis.Length > 0)
+                    {
+                        pixels = new byte[vis.Length];
+                        System.Buffer.BlockCopy(vis, 0, pixels, 0, vis.Length);
+                    }
+                }
+
+                byte[] pal = Array.Empty<byte>();
+                if (includePalette && isGfx)
+                {
+                    pal = new byte[256 * 3];
+                    var mon = config?.ActiveMonitor;
+                    bool isGreen = mon?.Id == MonitorProfileId.HerculesGreen;
+                    bool isAmber = mon?.Id == MonitorProfileId.MdaAmber;
+                    if (!isGreen && !isAmber)
+                    {
+                        System.Buffer.BlockCopy(_paletteRgb, 0, pal, 0, pal.Length);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < 256; i++)
+                        {
+                            int o = i * 3;
+                            byte r = _paletteRgb[o], g = _paletteRgb[o + 1], b = _paletteRgb[o + 2];
+                            int lum = (r * 30 + g * 59 + b * 11) / 100;
+                            if (lum == 0) continue;
+                            if (isGreen)
+                            {
+                                pal[o] = (byte)(lum / 4);
+                                pal[o + 1] = (byte)Math.Min(255, Math.Max(80, lum));
+                                pal[o + 2] = (byte)(lum / 3);
+                            }
+                            else
+                            {
+                                pal[o] = (byte)Math.Min(255, Math.Max(90, lum));
+                                pal[o + 1] = (byte)(lum * 0.68);
+                                pal[o + 2] = (byte)(lum * 0.08);
+                            }
+                        }
+                    }
+                }
+
+                return new GraphicsFrameSnapshot(
+                    isGfx,
+                    ScreenModeNumber,
+                    PixelWidth,
+                    PixelHeight,
+                    PixelVersion,
+                    PaletteVersion,
+                    ResetVersion,
+                    pixels,
+                    pal);
             }
         }
 
