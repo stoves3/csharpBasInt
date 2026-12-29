@@ -236,6 +236,8 @@ namespace stoves3.basInt.web.Services
                 OriginalSourceBytes = ActiveCatalogEntry.OriginalSourceBytes,
                 SourceZipFileName = ActiveCatalogEntry.SourceZipFileName,
                 SourceZipBytes = ActiveCatalogEntry.SourceZipBytes,
+                WasDecodedFromBinary = ActiveCatalogEntry.WasDecodedFromBinary,
+                BinaryFormatLabel = ActiveCatalogEntry.BinaryFormatLabel,
                 Program = parsed,
                 Transpiled = transpiled
             };
@@ -292,6 +294,10 @@ namespace stoves3.basInt.web.Services
                 foreach (var imported in result.ImportedPrograms)
                 {
                     RegisterOrUpdateCatalogEntry(imported);
+                    if (imported.WasDecodedFromBinary)
+                    {
+                        LogEvent($"Decoded {imported.FileName} from {imported.BinaryFormatLabel} to readable QBasic text.");
+                    }
                 }
 
                 if (result.PrimaryProgram != null)
@@ -634,15 +640,27 @@ namespace stoves3.basInt.web.Services
         public string CreateOriginalBasDownloadUrl()
         {
             if (ActiveCatalogEntry == null) return null;
-            byte[] bytes = ActiveCatalogEntry.OriginalSourceBytes;
-            if (bytes == null || bytes.Length == 0)
+            byte[] bytes;
+            string label;
+            if (ActiveCatalogEntry.WasDecodedFromBinary)
             {
-                string src = ActiveCatalogEntry.SourceCode ?? string.Empty;
-                bytes = Encoding.UTF8.GetBytes(src);
+                bytes = Encoding.UTF8.GetBytes(ActiveCatalogEntry.SourceCode ?? string.Empty);
+                label = "decoded";
+            }
+            else
+            {
+                bytes = ActiveCatalogEntry.OriginalSourceBytes;
+                if (bytes == null || bytes.Length == 0)
+                {
+                    string src = ActiveCatalogEntry.SourceCode ?? string.Empty;
+                    bytes = Encoding.UTF8.GetBytes(src);
+                }
+                label = "original";
             }
             string fileName = string.IsNullOrWhiteSpace(ActiveCatalogEntry.FileName) ? "PROGRAM.BAS" : Path.GetFileName(ActiveCatalogEntry.FileName);
-            string id = _exportStore.Store(fileName, bytes, "application/octet-stream");
-            LogEvent($"Prepared original BAS download ({fileName}, {bytes.Length:N0} bytes).");
+            string contentType = ActiveCatalogEntry.WasDecodedFromBinary ? "text/plain; charset=utf-8" : "application/octet-stream";
+            string id = _exportStore.Store(fileName, bytes, contentType);
+            LogEvent($"Prepared {label} BAS download ({fileName}, {bytes.Length:N0} bytes).");
             return $"/api/export/{id}";
         }
 

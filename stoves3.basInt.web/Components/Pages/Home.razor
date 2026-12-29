@@ -68,7 +68,7 @@
             <button type="button" id="btn-download-bas" class="btn btn-secondary"
                     @onclick="OnDownloadBasAsync"
                     disabled="@(Session.ActiveCatalogEntry == null)"
-                    title="Download original QBasic source (@(Session.ActiveCatalogEntry?.FileName ?? ".BAS"))">
+                    title="@(Session.ActiveCatalogEntry?.WasDecodedFromBinary == true ? $"Download decoded QBasic source ({Session.ActiveCatalogEntry.FileName})" : $"Download original QBasic source ({Session.ActiveCatalogEntry?.FileName ?? ".BAS"})")">
                 <svg class="btn-dl-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10"/></svg>.BAS
             </button>
 
@@ -495,7 +495,10 @@
             {
                 string fileName = Path.GetFileName(Session.ActiveCatalogEntry?.FileName ?? "PROGRAM.BAS");
                 await JS.InvokeVoidAsync("qbasicStudio.triggerDownload", url, fileName);
-                _toastMessage = $"Downloaded original QBasic source file: {fileName}.";
+                bool wasDecoded = Session.ActiveCatalogEntry?.WasDecodedFromBinary == true;
+                _toastMessage = wasDecoded
+                    ? $"Downloaded decoded QBasic source file: {fileName}."
+                    : $"Downloaded original QBasic source file: {fileName}.";
                 StateHasChanged();
             }
         }

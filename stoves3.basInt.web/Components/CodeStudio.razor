@@ -179,6 +179,13 @@
                     <span>@Session.CurrentProgram?.Name @(_pendingEditCount > 0 ? "(Modified)" : "")</span>
                     <span>@displayLines.Length lines · @(Session.CurrentProgram?.Procedures.Count ?? 0) SUB/FUNCTIONs</span>
                 </div>
+                @if (Session.ActiveCatalogEntry?.WasDecodedFromBinary == true)
+                {
+                    <div class="decoded-bas-banner" id="decoded-bas-banner" role="status">
+                        <span class="decoded-bas-badge">DECODED</span>
+                        <span>Decoded from binary token format (<strong>@Session.ActiveCatalogEntry.BinaryFormatLabel</strong>) to readable QBasic text. Downloading <code>.BAS</code> exports this decoded text@(Session.HasSourceZip ? " (ZIP download stays original)." : ".")</span>
+                    </div>
+                }
                 <div class="code-scroll" id="bas-code-scroll">
                     @if (Session.CurrentProgram != null)
                     {

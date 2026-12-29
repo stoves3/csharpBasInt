@@ -105,10 +105,22 @@ namespace stoves3.basInt.csharp.core
         }
 
         /// <summary>
-        /// Decodes uploaded or disk .BAS bytes cleanly into normalized Unicode source text
-        /// with CP437 box-drawing characters preserved.
+        /// Decodes uploaded or disk .BAS bytes cleanly into normalized Unicode source text.
+        /// Automatically detects and decodes compressed binary token formats (QuickBASIC 4.0/4.5,
+        /// BASIC 7.0/7.1 PDS, and GW-BASIC/BASICA tokenized or protected files) as well as plain-text
+        /// UTF-8 and CP437 files with box-drawing characters preserved.
         /// </summary>
         public static string DecodeBasBytes(byte[] rawBytes)
+        {
+            if (rawBytes == null || rawBytes.Length == 0) return string.Empty;
+
+            if (BinaryBasDecoder.TryDecodeBinary(rawBytes, out var binaryResult))
+                return binaryResult.Text;
+
+            return DecodePlainTextBasBytes(rawBytes);
+        }
+
+        internal static string DecodePlainTextBasBytes(byte[] rawBytes)
         {
             if (rawBytes == null || rawBytes.Length == 0) return string.Empty;
 

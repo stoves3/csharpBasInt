@@ -39,6 +39,8 @@ namespace stoves3.basInt.csharp.conversion
         public byte[] OriginalSourceBytes { get; init; }
         public string SourceZipFileName { get; init; }
         public byte[] SourceZipBytes { get; init; }
+        public bool WasDecodedFromBinary { get; init; }
+        public string BinaryFormatLabel { get; init; }
         public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
     }
 
@@ -226,14 +228,31 @@ namespace stoves3.basInt.csharp.conversion
                 string upperName = bas.FileName.ToUpperInvariant();
 
                 int parsePct = 65 + (int)(15.0 * (bIdx + 1) / basItems.Count);
-                await ReportAsync(parsePct, "Parsing QBasic source", $"Decoding CP437 & building AST for {upperName}...", bIdx + 1, basItems.Count);
-
-                var (decodedSource, parsed) = await Task.Run(() =>
+                string detectedBinaryFormat = BinaryBasDecoder.DetectBinaryFormatLabel(bas.Bytes);
+                if (!string.IsNullOrEmpty(detectedBinaryFormat))
                 {
-                    string dec = Cp437.DecodeBasBytes(bas.Bytes);
-                    var prog = QBasicParser.Parse(dec, upperName, new VfsBasSourceResolver(vfs));
-                    return (dec, prog);
+                    await ReportAsync(parsePct, "Decoding binary BAS tokens", $"Detected {detectedBinaryFormat} in {upperName} — decoding binary tokens to QBasic text...", bIdx + 1, basItems.Count);
+                }
+                else
+                {
+                    await ReportAsync(parsePct, "Parsing QBasic source", $"Decoding CP437 & building AST for {upperName}...", bIdx + 1, basItems.Count);
+                }
+
+                var (decodeRes, parsed) = await Task.Run(() =>
+                {
+                    var decRes = BinaryBasDecoder.DecodeBas(bas.Bytes);
+                    var prog = QBasicParser.Parse(decRes.Text, upperName, new VfsBasSourceResolver(vfs));
+                    return (decRes, prog);
                 }, cancellationToken);
+
+                if (decodeRes.WasDecodedFromBinary)
+                {
+                    await ReportAsync(parsePct + 1, "Decoding binary BAS tokens", $"Decoded {upperName} from {decodeRes.FormatLabel} ({bas.Bytes.Length:N0} B → {parsed.SourceLines.Length} text lines).", bIdx + 1, basItems.Count);
+                    foreach (var w in decodeRes.Warnings)
+                    {
+                        result.Warnings.Add($"{upperName}: {w}");
+                    }
+                }
 
                 int transpilePct = 82 + (int)(15.0 * (bIdx + 1) / basItems.Count);
                 await ReportAsync(transpilePct, "Transpiling to .NET 8 C#", $"Generating C# implementation & line map for {upperName} ({parsed.SourceLines.Length} BAS lines)...", bIdx + 1, basItems.Count);
@@ -250,13 +269,15 @@ namespace stoves3.basInt.csharp.conversion
                     Title = title,
                     SourceOrigin = bas.Origin,
                     DosPath = mountedPathsByItem[bas],
-                    SourceCode = decodedSource,
+                    SourceCode = decodeRes.Text,
                     Program = parsed,
                     Transpiled = transpiled,
                     MountedAssetPaths = result.MountedAssetPaths.ToList(),
                     OriginalSourceBytes = bas.Bytes,
                     SourceZipFileName = bas.SourceZipFileName,
-                    SourceZipBytes = bas.SourceZipBytes
+                    SourceZipBytes = bas.SourceZipBytes,
+                    WasDecodedFromBinary = decodeRes.WasDecodedFromBinary,
+                    BinaryFormatLabel = decodeRes.FormatLabel
                 };
 
                 result.ImportedPrograms.Add(converted);
