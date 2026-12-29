@@ -1,5 +1,6 @@
 @inject IJSRuntime JS
 @inject PendingIssueContextStore ContextStore
+@inject GitHubIssueService IssueService
 @implements IDisposable
 
 @if (IsOpen)
@@ -45,6 +46,12 @@
                             {
                                 <a class="btn btn-primary btn-sm" href="@_submissionResult.FallbackNewIssueUrl" target="_blank" rel="noopener noreferrer">
                                     Open Pre-Filled GitHub Issue Form
+                                </a>
+                            }
+                            @if (_submissionResult.SubmittedOnline && _submissionResult.UploadedAttachmentsCount > 0 && !string.IsNullOrEmpty(_submissionResult.AttachmentsBranchUrl))
+                            {
+                                <a class="btn btn-secondary btn-sm" href="@_submissionResult.AttachmentsBranchUrl" target="_blank" rel="noopener noreferrer">
+                                    View Attachments (@_submissionResult.UploadedAttachmentsCount)
                                 </a>
                             }
                             @if (!string.IsNullOrEmpty(_submissionResult.BundleDownloadUrl))
@@ -154,6 +161,12 @@
                     <div class="progress-track" style="height:4px;margin:4px 0 8px 0;">
                         <div class="progress-fill @(BudgetPct >= 95 ? "is-warn" : "")" style="width:@(Math.Min(100, BudgetPct).ToString("F1", System.Globalization.CultureInfo.InvariantCulture))%;"></div>
                     </div>
+                    @if (IssueService.CanUploadAttachmentsDirect)
+                    {
+                        <p class="issue-limit-hint" style="margin:0 0 6px 0;">
+                            Direct upload enabled: images &amp; files are pushed to branch <code>@IssueReportBuilder.AttachmentsBranch</code> and embedded/linked automatically. The primary <code>.BAS</code> file is attached as a link instead of pasted inline to maximize the 64 KB body budget.
+                        </p>
+                    }
 
                     <div class="issue-diag-content">
                         <div class="issue-diag-bullets-col">
@@ -325,7 +338,9 @@
                 SourceZipFileName = _snapshot.SourceZipFileName,
                 SourceZipByteLength = _snapshot.SourceZipByteLength,
                 AttachSourceZipBytes = _snapshot.AttachSourceZipBytes,
-                SourceZipSummary = _snapshot.SourceZipSummary
+                SourceZipSummary = _snapshot.SourceZipSummary,
+                OriginalBasFileName = _snapshot.OriginalBasFileName,
+                OriginalBasSource = _snapshot.OriginalBasSource
             };
 
         var metas = _attachments.Select(a => new IssueAttachmentMeta
@@ -337,12 +352,14 @@
             IsClipboardPaste = a.IsClipboardPaste
         }).ToList();
 
+        bool omitBasInPreview = IssueService.CanUploadAttachmentsDirect && !string.IsNullOrEmpty(effectiveSnapshot.OriginalBasSource);
+
         _previewReport = IssueReportBuilder.BuildReport(new IssueUserInput
         {
             IssueType = _issueType,
             Title = _title,
             Description = _description
-        }, effectiveSnapshot, metas);
+        }, effectiveSnapshot, metas, omitBasCodeInBody: omitBasInPreview);
     }
 
     private async Task OnUserDraftChangedAsync()

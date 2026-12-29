@@ -210,5 +210,148 @@ namespace stoves3.basInt.tests
             Assert.NotNull(zip.GetEntry("HUGE.BAS"));
             Assert.NotNull(zip.GetEntry("issue-report-full.md"));
         }
+
+        [Fact]
+        public void BuildAttachmentUrls_EscapePathSegmentsAndUseRawQuery()
+        {
+            string repoPath = "issues/20261228-120000-abcd1234/my screen #1.png";
+            string blobUrl = IssueReportBuilder.BuildAttachmentBlobUrl(repoPath);
+            string rawUrl = IssueReportBuilder.BuildAttachmentRawUrl(repoPath);
+
+            Assert.Equal(
+                "https://github.com/stoves3/csharpBasInt/blob/issue-attachments/issues/20261228-120000-abcd1234/my%20screen%20%231.png",
+                blobUrl);
+            Assert.Equal(blobUrl + "?raw=true", rawUrl);
+        }
+
+        [Fact]
+        public void BuildReport_WhenPrimaryBasIsAttached_OmitsBasCodeAndEmbedsImagesAndLinks()
+        {
+            string hugeBas = string.Join("\n", Enumerable.Range(1, 1500).Select(i => $"PRINT \"LINE {i:D4} PAYLOAD TO FILL 64KB BUDGET\""));
+            string logLine = "[12:00:00] [WARN] Diagnostic log that fits because BAS code was omitted";
+            var snap = new IssueDiagnosticsSnapshot
+            {
+                OriginalBasFileName = "BIGGAME.BAS",
+                OriginalBasSource = hugeBas,
+                CrtScreenshotBytes = new byte[] { 1, 2, 3, 4 },
+                CrtScreenshotMimeType = "image/png",
+                HasSourceZip = true,
+                SourceZipFileName = "BIGGAME.ZIP",
+                SourceZipByteLength = 4096,
+                AttachSourceZipBytes = true,
+                Sections = new List<IssueSectionItem>
+                {
+                    new() { Priority = 1, Label = "Browser", Heading = "Browser Environment", MarkdownContent = "- **Browser:** Chrome" },
+                    new() { Priority = 5, Key = "crt", Label = "CRT Screenshot", Heading = "CRT Screen Snapshot (No Scanlines)", MarkdownContent = "Included in the submission attachments bundle.", HasContent = true },
+                    new() { Priority = 7, Label = "Log", Heading = "Virtual PC Runtime Log", MarkdownContent = "```text\n" + logLine + "\n```", HasContent = true },
+                    new() { Priority = 10, Key = "bas", Label = "Original BAS Code", Heading = "Original BAS Source (`BIGGAME.BAS`)", MarkdownContent = "```basic\n" + hugeBas + "\n```", HasContent = true },
+                    new() { Priority = 11, Key = "zip", Label = "Original ZIP", Heading = "Uploaded ZIP Package", MarkdownContent = "- **Attachment:** Original ZIP is ≤ 25 MB and included in the submission attachments bundle.", HasContent = true },
+                    new() { Priority = 15, Label = "Active Color Palette", Heading = "Active Color Palette", MarkdownContent = "- Color 0: #000000", HasContent = true }
+                }
+            };
+
+            string prefix = "issues/20261228-120000-11223344";
+            var uploaded = new List<UploadedIssueAttachment>
+            {
+                new()
+                {
+                    FileName = "repro.png",
+                    RepoPath = $"{prefix}/repro.png",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/repro.png"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/repro.png"),
+                    ByteLength = 2048,
+                    IsImage = true,
+                    IsClipboardPaste = true
+                },
+                new()
+                {
+                    FileName = "notes.txt",
+                    RepoPath = $"{prefix}/notes.txt",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/notes.txt"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/notes.txt"),
+                    ByteLength = 512,
+                    IsImage = false
+                },
+                new()
+                {
+                    FileName = "crt-snapshot.png",
+                    RepoPath = $"{prefix}/crt-snapshot.png",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/crt-snapshot.png"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/crt-snapshot.png"),
+                    ByteLength = 4,
+                    IsImage = true,
+                    IsCrtScreenshot = true
+                },
+                new()
+                {
+                    FileName = "BIGGAME.BAS",
+                    RepoPath = $"{prefix}/BIGGAME.BAS",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/BIGGAME.BAS"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/BIGGAME.BAS"),
+                    ByteLength = Encoding.UTF8.GetByteCount(hugeBas),
+                    IsPrimaryBas = true
+                },
+                new()
+                {
+                    FileName = "BIGGAME.ZIP",
+                    RepoPath = $"{prefix}/BIGGAME.ZIP",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/BIGGAME.ZIP"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/BIGGAME.ZIP"),
+                    ByteLength = 4096,
+                    IsSourceZip = true
+                }
+            };
+
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput { IssueType = "Bug Report", Title = "Direct upload test", Description = "Checking inline embeds." },
+                snap,
+                userAttachments: null,
+                omitBasCodeInBody: true,
+                uploadedAttachments: uploaded);
+
+            Assert.True(report.BasOmittedFromBody);
+            Assert.True(report.BodyUtf8Bytes <= IssueReportBuilder.MaxBodyBytes);
+
+            // Inline BAS code must NOT be in the body
+            Assert.DoesNotContain("PAYLOAD TO FILL 64KB BUDGET", report.MarkdownBody);
+            Assert.DoesNotContain("```basic", report.MarkdownBody);
+
+            // Compact link to primary BAS file IS in the body and marked Attached
+            Assert.Contains("#### Primary BAS File", report.MarkdownBody);
+            Assert.Contains($"[`BIGGAME.BAS`]({IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/BIGGAME.BAS")})", report.MarkdownBody);
+            Assert.Contains(report.SummaryBullets, b => b.Label.StartsWith("Primary BAS File") && b.Status == "Attached");
+
+            // Embedded user image, non-image link, CRT screenshot embed, and ZIP link
+            Assert.Contains($"![repro.png]({IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/repro.png")})", report.MarkdownBody);
+            Assert.Contains($"[`notes.txt`]({IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/notes.txt")})", report.MarkdownBody);
+            Assert.Contains($"![CRT Screenshot (crt-snapshot.png)]({IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/crt-snapshot.png")})", report.MarkdownBody);
+            Assert.Contains($"attached at [`BIGGAME.ZIP`]({IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/BIGGAME.ZIP")})", report.MarkdownBody);
+
+            // Lower-priority diagnostics fit cleanly because BAS code was omitted
+            Assert.Contains(logLine, report.MarkdownBody);
+            Assert.Contains("Color 0: #000000", report.MarkdownBody);
+            Assert.Equal("Included", report.SummaryBullets.First(b => b.Label == "Active Color Palette").Status);
+        }
+
+        [Fact]
+        public void BuildReport_WhenOmitBasRequestedWithoutActiveSource_SkipsEmptyBasBullet()
+        {
+            var snap = new IssueDiagnosticsSnapshot
+            {
+                Sections = new List<IssueSectionItem>
+                {
+                    new() { Priority = 1, Key = "browser", Label = "Browser", Heading = "Browser Environment", MarkdownContent = "Chrome" },
+                    new() { Priority = 10, Key = "bas", Label = "Original BAS Code (0 B)", Heading = "Original BAS Source (`none`)", MarkdownContent = "No active BAS source.", HasContent = false }
+                }
+            };
+
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput { IssueType = "Suggestion", Title = "No BAS", Description = "Just a suggestion." },
+                snap,
+                omitBasCodeInBody: true);
+
+            Assert.DoesNotContain(report.SummaryBullets, b => b.Label.StartsWith("Primary BAS File"));
+            Assert.DoesNotContain("#### Primary BAS File", report.MarkdownBody);
+        }
     }
 }

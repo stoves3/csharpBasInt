@@ -54,6 +54,7 @@ namespace stoves3.basInt.web.Services
     public sealed class IssueSectionItem
     {
         public int Priority { get; init; }
+        public string Key { get; init; }
         public string Label { get; init; } = string.Empty;
         public string Heading { get; init; } = string.Empty;
         public string MarkdownContent { get; init; } = string.Empty;
@@ -84,6 +85,20 @@ namespace stoves3.basInt.web.Services
         public string OriginalBasSource { get; init; }
     }
 
+    public sealed class UploadedIssueAttachment
+    {
+        public string FileName { get; init; } = string.Empty;
+        public string RepoPath { get; init; } = string.Empty;
+        public string BlobUrl { get; init; } = string.Empty;
+        public string RawUrl { get; init; } = string.Empty;
+        public long ByteLength { get; init; }
+        public bool IsImage { get; init; }
+        public bool IsClipboardPaste { get; init; }
+        public bool IsPrimaryBas { get; init; }
+        public bool IsCrtScreenshot { get; init; }
+        public bool IsSourceZip { get; init; }
+    }
+
     public sealed class IssueReportBuildResult
     {
         public string Title { get; init; } = string.Empty;
@@ -93,6 +108,7 @@ namespace stoves3.basInt.web.Services
         public int BodyUtf8Bytes { get; init; }
         public int MaxBodyBytes { get; init; } = IssueReportBuilder.MaxBodyBytes;
         public bool UserContentExceededLimit { get; init; }
+        public bool BasOmittedFromBody { get; init; }
         public List<IssueSummaryBullet> SummaryBullets { get; init; } = new();
         public List<string> Warnings { get; init; } = new();
         public bool IncludeSourceZipInBundle { get; init; }
@@ -108,9 +124,35 @@ namespace stoves3.basInt.web.Services
     public static class IssueReportBuilder
     {
         public const string RepositorySlug = "stoves3/csharpBasInt";
+        public const string AttachmentsBranch = "issue-attachments";
         public const long MaxImageBytes = 10L * 1024 * 1024;      // 10 MB per image
         public const long MaxOtherFileBytes = 25L * 1024 * 1024;  // 25 MB per zip/.gz/.tgz/other file
         public const int MaxBodyBytes = 64 * 1024;                // 64 KB UTF-8 body text
+
+        public static string BuildAttachmentBlobUrl(string repoPath)
+        {
+            string escaped = EscapeRepoPath(repoPath);
+            return $"https://github.com/{RepositorySlug}/blob/{AttachmentsBranch}/{escaped}";
+        }
+
+        public static string BuildAttachmentRawUrl(string repoPath)
+        {
+            // ?raw=true works for both public and private repositories when rendered in GitHub Issues Markdown
+            return BuildAttachmentBlobUrl(repoPath) + "?raw=true";
+        }
+
+        private static string EscapeRepoPath(string repoPath)
+        {
+            var parts = (repoPath ?? string.Empty).Replace('\\', '/').Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            return string.Join("/", parts.Select(Uri.EscapeDataString));
+        }
+
+        private static bool IsSection(IssueSectionItem sec, string expectedKey, int legacyPriority)
+        {
+            if (!string.IsNullOrEmpty(sec.Key))
+                return string.Equals(sec.Key, expectedKey, StringComparison.OrdinalIgnoreCase);
+            return sec.Priority == legacyPriority;
+        }
 
         private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -275,6 +317,7 @@ namespace stoves3.basInt.web.Services
             sections.Add(new IssueSectionItem
             {
                 Priority = p++,
+                Key = "error",
                 Label = errParts.Count > 0 ? "Top Toast / Runtime Error Banner" : "Top Toast / Error Banner (none active)",
                 Heading = "Displayed Error / Toast Message",
                 MarkdownContent = errParts.Count > 0 ? string.Join("\n", errParts) : "None currently displayed.",
@@ -302,6 +345,7 @@ namespace stoves3.basInt.web.Services
             sections.Add(new IssueSectionItem
             {
                 Priority = p++,
+                Key = "crt",
                 Label = crtBytes != null ? $"CRT Screenshot (no scanlines, {FormatBytes(crtBytes.Length)})" : "CRT Screenshot (no scanlines)",
                 Heading = "CRT Screen Snapshot (No Scanlines)",
                 MarkdownContent = crtBytes != null
@@ -429,6 +473,7 @@ namespace stoves3.basInt.web.Services
             sections.Add(new IssueSectionItem
             {
                 Priority = p++,
+                Key = "bas",
                 Label = $"Original BAS Code ({FormatBytes(Encoding.UTF8.GetByteCount(basSource))})",
                 Heading = $"Original BAS Source (`{progName}`)",
                 MarkdownContent = string.IsNullOrEmpty(basSource)
@@ -463,6 +508,7 @@ namespace stoves3.basInt.web.Services
                 sections.Add(new IssueSectionItem
                 {
                     Priority = p++,
+                    Key = "zip",
                     Label = attachZip
                         ? $"Original ZIP (`{zipSummary.FileName}`, {FormatBytes(zipSummary.ByteLength)}, bundle)"
                         : $"Original ZIP Summary + SHA-256 (`{zipSummary.FileName}`, >25 MB)",
@@ -620,7 +666,9 @@ namespace stoves3.basInt.web.Services
         public static IssueReportBuildResult BuildReport(
             IssueUserInput userInput,
             IssueDiagnosticsSnapshot diagnostics,
-            IReadOnlyList<IssueAttachmentMeta> userAttachments = null)
+            IReadOnlyList<IssueAttachmentMeta> userAttachments = null,
+            bool omitBasCodeInBody = false,
+            IReadOnlyList<UploadedIssueAttachment> uploadedAttachments = null)
         {
             userInput ??= new IssueUserInput();
             diagnostics ??= new IssueDiagnosticsSnapshot();
@@ -639,6 +687,11 @@ namespace stoves3.basInt.web.Services
             else
                 labels.Add("bug");
 
+            var uploadedBas = uploadedAttachments?.FirstOrDefault(a => a.IsPrimaryBas);
+            var uploadedCrt = uploadedAttachments?.FirstOrDefault(a => a.IsCrtScreenshot);
+            var uploadedZip = uploadedAttachments?.FirstOrDefault(a => a.IsSourceZip);
+            var uploadedUserItems = uploadedAttachments?.Where(a => !a.IsPrimaryBas && !a.IsCrtScreenshot && !a.IsSourceZip).ToList();
+
             var userSb = new StringBuilder();
             userSb.AppendLine($"### {typeLabel}");
             userSb.AppendLine();
@@ -646,7 +699,26 @@ namespace stoves3.basInt.web.Services
                 ? "_(No description provided)_"
                 : userInput.Description.Trim());
 
-            if (userAttachments.Count > 0)
+            if (uploadedUserItems is { Count: > 0 })
+            {
+                userSb.AppendLine();
+                userSb.AppendLine("#### User Attachments");
+                foreach (var a in uploadedUserItems)
+                {
+                    string kind = a.IsImage ? (a.IsClipboardPaste ? "pasted image" : "image") : "file";
+                    if (a.IsImage)
+                    {
+                        userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ({kind}, {FormatBytes(a.ByteLength)})");
+                        userSb.AppendLine();
+                        userSb.AppendLine($"![{a.FileName}]({a.RawUrl})");
+                    }
+                    else
+                    {
+                        userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ([raw]({a.RawUrl}), {kind}, {FormatBytes(a.ByteLength)})");
+                    }
+                }
+            }
+            else if (userAttachments.Count > 0)
             {
                 userSb.AppendLine();
                 userSb.AppendLine("#### User Attachments");
@@ -674,13 +746,50 @@ namespace stoves3.basInt.web.Services
 
             int remaining = MaxBodyBytes - Encoding.UTF8.GetByteCount(bodySb.ToString()) - footerBytes;
             bool wroteDiagHeader = false;
+            bool effectiveOmitBas = omitBasCodeInBody || uploadedBas != null;
 
             foreach (var sec in diagnostics.Sections.OrderBy(s => s.Priority))
             {
-                if (!sec.HasContent && sec.Priority != 3)
+                bool isErrorSec = IsSection(sec, "error", 3);
+                bool isCrtSec = IsSection(sec, "crt", 5);
+                bool isBasSec = IsSection(sec, "bas", 10);
+                bool isZipSec = IsSection(sec, "zip", 11);
+
+                // When the primary BAS file is attached as a file, omit the raw BAS code block from the body
+                // so the 64 KB budget goes to user content and diagnostics.
+                if (isBasSec && effectiveOmitBas)
+                {
+                    if (!sec.HasContent && uploadedBas == null)
+                    {
+                        continue;
+                    }
+                    if (uploadedBas != null && !userExceeded)
+                    {
+                        string basLinkChunk = !wroteDiagHeader
+                            ? $"\n\n---\n### Automatically Collected Diagnostics\n_Captured {diagnostics.CapturedUtc:yyyy-MM-dd HH:mm:ss} UTC_\n\n#### Primary BAS File\n- [`{uploadedBas.FileName}`]({uploadedBas.BlobUrl}) ([raw]({uploadedBas.RawUrl}), {FormatBytes(uploadedBas.ByteLength)}) — _attached; code omitted from body to preserve 64 KB budget._"
+                            : $"\n\n#### Primary BAS File\n- [`{uploadedBas.FileName}`]({uploadedBas.BlobUrl}) ([raw]({uploadedBas.RawUrl}), {FormatBytes(uploadedBas.ByteLength)}) — _attached; code omitted from body to preserve 64 KB budget._";
+                        int lb = Encoding.UTF8.GetByteCount(basLinkChunk);
+                        if (lb <= remaining)
+                        {
+                            bodySb.Append(basLinkChunk);
+                            remaining -= lb;
+                            wroteDiagHeader = true;
+                        }
+                    }
+                    long basByteLen = uploadedBas?.ByteLength ?? Encoding.UTF8.GetByteCount(diagnostics.OriginalBasSource ?? string.Empty);
+                    bullets.Add(new IssueSummaryBullet
+                    {
+                        Label = $"Primary BAS File ({FormatBytes(basByteLen)})",
+                        Status = "Attached",
+                        Detail = "Attached as file link; code omitted from body to save 64 KB budget"
+                    });
+                    continue;
+                }
+
+                if (!sec.HasContent && !isErrorSec)
                 {
                     // Still note optional empty items only if meaningful (CRT screenshot excluded/missing already shows cleanly).
-                    if (sec.Priority == 5)
+                    if (isCrtSec)
                     {
                         bullets.Add(new IssueSummaryBullet { Label = sec.Label, Status = "None", Detail = sec.MarkdownContent });
                     }
@@ -693,12 +802,23 @@ namespace stoves3.basInt.web.Services
                     continue;
                 }
 
+                string content = sec.MarkdownContent ?? string.Empty;
+                if (isCrtSec && uploadedCrt != null)
+                {
+                    content = $"![CRT Screenshot ({uploadedCrt.FileName})]({uploadedCrt.RawUrl})\n\n[`{uploadedCrt.FileName}`]({uploadedCrt.BlobUrl}) ({FormatBytes(uploadedCrt.ByteLength)}, no scanlines)";
+                }
+                else if (isZipSec && uploadedZip != null)
+                {
+                    content = content.Replace(
+                        "included in the submission attachments bundle.",
+                        $"attached at [`{uploadedZip.FileName}`]({uploadedZip.BlobUrl}) ([raw]({uploadedZip.RawUrl})).");
+                }
+
                 string headerChunk = !wroteDiagHeader
                     ? $"\n\n---\n### Automatically Collected Diagnostics\n_Captured {diagnostics.CapturedUtc:yyyy-MM-dd HH:mm:ss} UTC_\n\n#### {sec.Heading}\n"
                     : $"\n\n#### {sec.Heading}\n";
 
                 int headerBytes = Encoding.UTF8.GetByteCount(headerChunk);
-                string content = sec.MarkdownContent ?? string.Empty;
                 int contentBytes = Encoding.UTF8.GetByteCount(content);
 
                 if (headerBytes + contentBytes <= remaining)
@@ -707,11 +827,11 @@ namespace stoves3.basInt.web.Services
                     bodySb.Append(content);
                     remaining -= (headerBytes + contentBytes);
                     wroteDiagHeader = true;
-                    string status = sec.Priority == 5 && diagnostics.CrtScreenshotBytes != null
+                    string status = isCrtSec && (uploadedCrt != null || diagnostics.CrtScreenshotBytes != null)
                         ? "Attached"
-                        : (sec.Priority == 11 && diagnostics.AttachSourceZipBytes
+                        : (isZipSec && (uploadedZip != null || diagnostics.AttachSourceZipBytes)
                             ? "Attached"
-                            : (sec.Priority == 11 && diagnostics.HasSourceZip && !diagnostics.AttachSourceZipBytes
+                            : (isZipSec && diagnostics.HasSourceZip && !diagnostics.AttachSourceZipBytes
                                 ? "Summarized"
                                 : "Included"));
                     bullets.Add(new IssueSummaryBullet { Label = sec.Label, Status = status });
@@ -759,6 +879,7 @@ namespace stoves3.basInt.web.Services
                 BodyUtf8Bytes = finalBytes,
                 MaxBodyBytes = MaxBodyBytes,
                 UserContentExceededLimit = userExceeded,
+                BasOmittedFromBody = effectiveOmitBas,
                 SummaryBullets = bullets,
                 Warnings = warnings,
                 IncludeSourceZipInBundle = diagnostics.AttachSourceZipBytes,
