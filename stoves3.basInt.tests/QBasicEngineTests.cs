@@ -3793,6 +3793,100 @@ DEF SEG
             Assert.Equal("Used at line 2", fix12Help.RuntimeHint);
         }
 
+        [Fact]
+        public void ParseGetAndPut_OptionalHash_DisambiguatesFileAndGraphics()
+        {
+            const string bas = @"
+GET 1, 29, BYTE
+GET #1, 31, BYTE
+GET (1), 19, byte2
+GET (10, 20)-(30, 40), sprite
+GET STEP (0, 0)-(15, 15), sprite2
+PUT 1, 1, BYTE
+PUT #1, 2, BYTE
+PUT (10, 20), sprite, PSET
+PUT STEP (5, 5), sprite2, XOR
+";
+            var prog = QBasicParser.Parse(bas);
+            Assert.Equal(9, prog.MainStatements.Count);
+            Assert.IsType<GetFileStmt>(prog.MainStatements[0]);
+            Assert.IsType<GetFileStmt>(prog.MainStatements[1]);
+            Assert.IsType<GetFileStmt>(prog.MainStatements[2]);
+            Assert.IsType<GetGraphicsStmt>(prog.MainStatements[3]);
+            Assert.IsType<GetGraphicsStmt>(prog.MainStatements[4]);
+            Assert.IsType<PutFileStmt>(prog.MainStatements[5]);
+            Assert.IsType<PutFileStmt>(prog.MainStatements[6]);
+            Assert.IsType<PutGraphicsStmt>(prog.MainStatements[7]);
+            Assert.IsType<PutGraphicsStmt>(prog.MainStatements[8]);
+        }
+
+        [Fact]
+        public async Task BinaryGetPut_WithoutHash_ReadsBmpHeaderAndPixels()
+        {
+            // Minimal valid 8-bit uncompressed 100x50 BMP matching FRONT.BMP header offsets (data starts at 1078, 1-based 1079)
+            byte[] bmp = new byte[1078 + 50 * 100];
+            bmp[0] = (byte)'B';
+            bmp[1] = (byte)'M';
+            BitConverter.GetBytes(bmp.Length).CopyTo(bmp, 2);
+            BitConverter.GetBytes(1078).CopyTo(bmp, 10);
+            BitConverter.GetBytes(40).CopyTo(bmp, 14);
+            BitConverter.GetBytes(100).CopyTo(bmp, 18);
+            BitConverter.GetBytes(50).CopyTo(bmp, 22);
+            BitConverter.GetBytes((short)1).CopyTo(bmp, 26);
+            BitConverter.GetBytes((short)8).CopyTo(bmp, 28);   // byte 29 (1-based) = 8 bpp
+            BitConverter.GetBytes(0).CopyTo(bmp, 30);          // byte 31 (1-based) = 0 (uncompressed)
+            // First palette entry (BGR at offset 54 / 1-based 55): bright cyan
+            bmp[54] = 255; bmp[55] = 200; bmp[56] = 10;
+            // First pixel of bottom row (1-based 1079) = color index 3
+            bmp[1078] = 3;
+            // Second pixel = color index 1
+            bmp[1079] = 1;
+
+            var host = new ScriptedTestHost();
+            host.FileSystem.SetWorkingLocation('C', "\\QBASIC");
+            host.FileSystem.WriteFile("C:\\QBASIC\\FRONT.BMP", bmp, "Data");
+
+            const string bas = @"
+SCREEN 13
+DIM BYTE AS STRING * 1
+DIM byte2 AS STRING * 2
+DIM rgb AS STRING * 3
+DIM biggo AS STRING * 320
+OPEN ""FRONT.BMP"" FOR BINARY AS 1
+GET 1, 29, BYTE
+IF ASC(BYTE) <> 8 THEN PRINT ""Not an 8 bit image"": END
+GET 1, 31, BYTE
+IF ASC(BYTE) > 0 THEN PRINT ""This is a compressed BMP"": END
+GET 1, 19, byte2
+xsize = CVI(byte2)
+GET 1, 23, byte2
+ysize = CVI(byte2)
+GET #1, 55, rgb
+GET 1, 1079, biggo
+p0 = ASC(MID$(biggo, 1, 1))
+p1 = ASC(MID$(biggo, 2, 1))
+CLOSE 1
+OPEN ""OUT.BIN"" FOR BINARY AS 2
+BYTE = CHR$(66)
+PUT 2, 1, BYTE
+BYTE = "" ""
+GET 2, 1, BYTE
+outb = ASC(BYTE)
+CLOSE 2
+PRINT ""OK:"" + LTRIM$(STR$(xsize)) + ""x"" + LTRIM$(STR$(ysize)) + "" P="" + LTRIM$(STR$(p0)) + "","" + LTRIM$(STR$(p1)) + "" RGB="" + LTRIM$(STR$(ASC(MID$(rgb, 3, 1)))) + "" OUT="" + LTRIM$(STR$(outb))
+";
+            var prog = QBasicParser.Parse(bas);
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            string screen = host.Screen.SnapshotPlainText();
+            Assert.DoesNotContain("Not an 8 bit image", screen);
+            Assert.DoesNotContain("compressed BMP", screen);
+            Assert.Contains("OK:100x50 P=3,1 RGB=10 OUT=66", screen);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;

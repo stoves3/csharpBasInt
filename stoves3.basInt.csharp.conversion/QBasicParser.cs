@@ -1158,10 +1158,44 @@ namespace stoves3.basInt.csharp.conversion
             return new NoOpStmt { Note = "ON", SourceLine = line, SourcePreview = preview };
         }
 
+        private bool IsGraphicsGetOrPut()
+        {
+            if (CheckKeyword("STEP"))
+                return true;
+
+            if (Current.Kind != QBasicTokenKind.LParen)
+                return false;
+
+            // Graphics GET/PUT coordinates always have a comma at depth 1: (x, y).
+            // A parenthesized file handle like (1) or (h%) has no top-level comma.
+            int depth = 0;
+            for (int i = _pos; i < _tokens.Count; i++)
+            {
+                var tok = _tokens[i];
+                if (tok.Kind == QBasicTokenKind.NewLine || tok.Kind == QBasicTokenKind.EndOfFile || tok.Kind == QBasicTokenKind.Colon)
+                    break;
+                if (tok.Kind == QBasicTokenKind.LParen)
+                {
+                    depth++;
+                }
+                else if (tok.Kind == QBasicTokenKind.Comma && depth == 1)
+                {
+                    return true;
+                }
+                else if (tok.Kind == QBasicTokenKind.RParen)
+                {
+                    depth--;
+                    if (depth == 0)
+                        return false;
+                }
+            }
+            return false;
+        }
+
         private BasStatement ParseGetStmt(int line, string preview)
         {
             Advance(); // GET
-            if (MatchKind(QBasicTokenKind.Hash))
+            if (MatchKind(QBasicTokenKind.Hash) || (!IsStatementBoundary && !CheckKeyword("ELSE") && !IsGraphicsGetOrPut()))
             {
                 var handle = ParseExpression();
                 BasExpr recPos = null;
@@ -1219,7 +1253,7 @@ namespace stoves3.basInt.csharp.conversion
         private BasStatement ParsePutStmt(int line, string preview)
         {
             Advance(); // PUT
-            if (MatchKind(QBasicTokenKind.Hash))
+            if (MatchKind(QBasicTokenKind.Hash) || (!IsStatementBoundary && !CheckKeyword("ELSE") && !IsGraphicsGetOrPut()))
             {
                 var handle = ParseExpression();
                 BasExpr recPos = null;
