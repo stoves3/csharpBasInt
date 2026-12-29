@@ -518,6 +518,7 @@ namespace stoves3.basInt.web.Services
                             var uploaded = staged.Select(s => new UploadedIssueAttachment
                             {
                                 FileName = s.SafeName,
+                                OriginalFileName = s.Item.RawFileName,
                                 RepoPath = s.RepoPath,
                                 BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl(s.RepoPath),
                                 RawUrl = IssueReportBuilder.BuildAttachmentRawUrl(s.RepoPath),

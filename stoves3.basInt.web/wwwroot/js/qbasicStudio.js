@@ -712,30 +712,66 @@ window.qbasicStudio = {
         }));
     },
 
+    _makeUniquePastedImageName: function (origName, mime) {
+        const allowedExts = ['.png', '.gif', '.jpg', '.jpeg', '.svg', '.bmp', '.tif', '.tiff'];
+        const extFromMime = {
+            'image/png': '.png',
+            'image/gif': '.gif',
+            'image/jpeg': '.jpg',
+            'image/jpg': '.jpg',
+            'image/svg+xml': '.svg',
+            'image/bmp': '.bmp',
+            'image/x-ms-bmp': '.bmp',
+            'image/tiff': '.tiff'
+        };
+        let ext = '';
+        if (origName && origName.includes('.')) {
+            const candidate = origName.slice(origName.lastIndexOf('.')).toLowerCase();
+            if (allowedExts.includes(candidate)) ext = candidate;
+        }
+        if (!ext) {
+            ext = extFromMime[(mime || '').toLowerCase()] || '.png';
+        }
+        const existing = new Set((this._issueAttachments || []).map(a => (a.file?.name || '').toLowerCase()));
+        let seq = (this._issuePasteSeq || 0) + 1;
+        while (existing.has(`pasted-image-${seq}${ext}`.toLowerCase())) {
+            seq++;
+        }
+        this._issuePasteSeq = seq;
+        return `pasted-image-${seq}${ext}`;
+    },
+
     _validateAndAddIssueFile: function (file, isClipboardPaste) {
         if (!file) return { ok: false, error: 'Empty file.' };
         const allowedExts = ['.png', '.gif', '.jpg', '.jpeg', '.svg', '.bmp', '.tif', '.tiff'];
         const allowedMimes = ['image/png', 'image/gif', 'image/jpeg', 'image/jpg', 'image/svg+xml', 'image/bmp', 'image/x-ms-bmp', 'image/tiff'];
-        const name = file.name || (isClipboardPaste ? `pasted-image-${Date.now()}.png` : 'attachment.bin');
-        const dotIdx = name.lastIndexOf('.');
-        const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : '';
         const mime = (file.type || '').toLowerCase();
+        const rawName = file.name || (isClipboardPaste ? 'pasted-image.png' : 'attachment.bin');
+        const dotIdx = rawName.lastIndexOf('.');
+        const ext = dotIdx >= 0 ? rawName.slice(dotIdx).toLowerCase() : '';
         const looksLikeImage = mime.startsWith('image/') || allowedExts.includes(ext);
 
         if (looksLikeImage) {
             if (!allowedExts.includes(ext) && !allowedMimes.includes(mime)) {
-                return { ok: false, error: `Unsupported image format '${name}'. Allowed: PNG, GIF, JPEG, SVG, BMP, TIFF.` };
+                return { ok: false, error: `Unsupported image format '${rawName}'. Allowed: PNG, GIF, JPEG, SVG, BMP, TIFF.` };
             }
             if (file.size > 10 * 1024 * 1024) {
-                return { ok: false, error: `Image '${name}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 10 MB limit.` };
+                return { ok: false, error: `Image '${rawName}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 10 MB limit.` };
             }
         } else {
             if (file.size > 25 * 1024 * 1024) {
-                return { ok: false, error: `File '${name}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 25 MB limit.` };
+                return { ok: false, error: `File '${rawName}' (${(file.size / 1048576).toFixed(1)} MB) exceeds GitHub's 25 MB limit.` };
             }
         }
 
-        const safeFile = file.name ? file : new File([file], name, { type: file.type || 'image/png' });
+        // Always give clipboard-pasted images unique names so multiple pasted images never collide in inline Markdown.
+        const finalName = (isClipboardPaste && looksLikeImage)
+            ? this._makeUniquePastedImageName(file.name, mime)
+            : rawName;
+        const safeFile = (file.name === finalName)
+            ? file
+            : new File([file], finalName, { type: file.type || (looksLikeImage ? 'image/png' : 'application/octet-stream') });
+
         let previewUrl = null;
         if (looksLikeImage && file.size <= 10 * 1024 * 1024) {
             try { previewUrl = URL.createObjectURL(safeFile); } catch { }
@@ -747,7 +783,7 @@ window.qbasicStudio = {
             isClipboardPaste: !!isClipboardPaste,
             previewUrl: previewUrl
         });
-        return { ok: true };
+        return { ok: true, fileName: safeFile.name, isImage: looksLikeImage };
     },
 
     addIssueFilesFromInput: function (inputId) {
@@ -767,39 +803,150 @@ window.qbasicStudio = {
     },
 
     removeIssueAttachment: function (idx) {
+        let removedFileName = null;
         if (idx >= 0 && idx < this._issueAttachments.length) {
             const removed = this._issueAttachments.splice(idx, 1)[0];
-            if (removed && removed.previewUrl) {
-                try { URL.revokeObjectURL(removed.previewUrl); } catch { }
+            if (removed) {
+                removedFileName = removed.file ? removed.file.name : null;
+                if (removed.previewUrl) {
+                    try { URL.revokeObjectURL(removed.previewUrl); } catch { }
+                }
             }
         }
-        return this.getIssueAttachmentsMeta();
+        return {
+            attachments: this.getIssueAttachmentsMeta(),
+            removedFileName: removedFileName
+        };
+    },
+
+    _insertTextAtTextareaCursor: function (textarea, insertText) {
+        const val = textarea.value || '';
+        const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : val.length;
+        const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+        const before = val.slice(0, start);
+        const after = val.slice(end);
+
+        const prefix = before.length === 0 ? '' : (before.endsWith('\n\n') ? '' : (before.endsWith('\n') ? '\n' : '\n\n'));
+        const suffix = after.length === 0 ? '' : (after.startsWith('\n\n') ? '' : (after.startsWith('\n') ? '\n' : '\n\n'));
+
+        const nextVal = before + prefix + insertText + suffix + after;
+        const nextCaret = before.length + prefix.length + insertText.length + suffix.length;
+        textarea.value = nextVal;
+        try { textarea.setSelectionRange(nextCaret, nextCaret); } catch { }
+        return nextVal;
     },
 
     attachIssuePasteListener: function (modalId, dotNetRef) {
         this.detachIssuePasteListener();
         this._issueDotNetRef = dotNetRef;
+        this._issueModalId = modalId;
+        this._issueDragDepth = 0;
+
         this._issuePasteHandler = (e) => {
             const modal = document.getElementById(modalId);
             if (!modal || !e.clipboardData || !e.clipboardData.items) return;
+            const descEl = document.getElementById('issue-desc-input');
+            const pastedIntoDesc = !!(descEl && document.activeElement === descEl);
             const errors = [];
+            const insertedPlaceholders = [];
             let added = false;
             for (const item of e.clipboardData.items) {
                 if (item.kind === 'file') {
                     const f = item.getAsFile();
                     if (f) {
                         const res = this._validateAndAddIssueFile(f, true);
-                        if (res.ok) added = true;
-                        else errors.push(res.error);
+                        if (res.ok) {
+                            added = true;
+                            if (pastedIntoDesc && res.isImage && res.fileName) {
+                                insertedPlaceholders.push(`![${res.fileName}](attachment:${res.fileName})`);
+                            }
+                        } else {
+                            errors.push(res.error);
+                        }
                     }
                 }
             }
             if ((added || errors.length > 0) && this._issueDotNetRef) {
                 e.preventDefault();
-                this._issueDotNetRef.invokeMethodAsync('OnClipboardAttachmentsChanged', this.getIssueAttachmentsMeta(), errors).catch(() => { });
+                let updatedDescription = null;
+                if (pastedIntoDesc && insertedPlaceholders.length > 0 && descEl) {
+                    updatedDescription = this._insertTextAtTextareaCursor(descEl, insertedPlaceholders.join('\n\n'));
+                }
+                this._issueDotNetRef.invokeMethodAsync(
+                    'OnClipboardAttachmentsChanged',
+                    this.getIssueAttachmentsMeta(),
+                    errors,
+                    updatedDescription
+                ).catch(() => { });
             }
         };
+
+        const setDragHighlight = (active) => {
+            const modal = document.getElementById(modalId);
+            if (modal) modal.classList.toggle('is-dragover', active);
+            const zone = document.getElementById('issue-drop-zone');
+            if (zone) zone.classList.toggle('is-dragover', active);
+        };
+
+        const hasFiles = (e) => {
+            const types = e.dataTransfer && e.dataTransfer.types;
+            return !!(types && Array.from(types).includes('Files'));
+        };
+
+        this._issueDragEnterHandler = (e) => {
+            const modal = document.getElementById(modalId);
+            if (!modal || !hasFiles(e)) return;
+            e.preventDefault();
+            this._issueDragDepth++;
+            setDragHighlight(true);
+        };
+
+        this._issueDragOverHandler = (e) => {
+            const modal = document.getElementById(modalId);
+            if (!modal || !hasFiles(e)) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            setDragHighlight(true);
+        };
+
+        this._issueDragLeaveHandler = (e) => {
+            if (!hasFiles(e)) return;
+            this._issueDragDepth = Math.max(0, this._issueDragDepth - 1);
+            if (this._issueDragDepth === 0) setDragHighlight(false);
+        };
+
+        this._issueDropHandler = (e) => {
+            const modal = document.getElementById(modalId);
+            if (!modal || !hasFiles(e)) return;
+            e.preventDefault();
+            this._issueDragDepth = 0;
+            setDragHighlight(false);
+
+            const files = e.dataTransfer && e.dataTransfer.files;
+            if (!files || files.length === 0) return;
+
+            const errors = [];
+            let added = false;
+            for (const f of files) {
+                const res = this._validateAndAddIssueFile(f, false);
+                if (res.ok) added = true;
+                else errors.push(res.error);
+            }
+            if ((added || errors.length > 0) && this._issueDotNetRef) {
+                this._issueDotNetRef.invokeMethodAsync(
+                    'OnClipboardAttachmentsChanged',
+                    this.getIssueAttachmentsMeta(),
+                    errors,
+                    null
+                ).catch(() => { });
+            }
+        };
+
         document.addEventListener('paste', this._issuePasteHandler);
+        document.addEventListener('dragenter', this._issueDragEnterHandler);
+        document.addEventListener('dragover', this._issueDragOverHandler);
+        document.addEventListener('dragleave', this._issueDragLeaveHandler);
+        document.addEventListener('drop', this._issueDropHandler);
     },
 
     detachIssuePasteListener: function () {
@@ -807,6 +954,30 @@ window.qbasicStudio = {
             document.removeEventListener('paste', this._issuePasteHandler);
             this._issuePasteHandler = null;
         }
+        if (this._issueDragEnterHandler) {
+            document.removeEventListener('dragenter', this._issueDragEnterHandler);
+            this._issueDragEnterHandler = null;
+        }
+        if (this._issueDragOverHandler) {
+            document.removeEventListener('dragover', this._issueDragOverHandler);
+            this._issueDragOverHandler = null;
+        }
+        if (this._issueDragLeaveHandler) {
+            document.removeEventListener('dragleave', this._issueDragLeaveHandler);
+            this._issueDragLeaveHandler = null;
+        }
+        if (this._issueDropHandler) {
+            document.removeEventListener('drop', this._issueDropHandler);
+            this._issueDropHandler = null;
+        }
+        if (this._issueModalId) {
+            const modal = document.getElementById(this._issueModalId);
+            if (modal) modal.classList.remove('is-dragover');
+            const zone = document.getElementById('issue-drop-zone');
+            if (zone) zone.classList.remove('is-dragover');
+            this._issueModalId = null;
+        }
+        this._issueDragDepth = 0;
         this._issueDotNetRef = null;
     },
 

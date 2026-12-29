@@ -107,7 +107,7 @@
                     <textarea id="issue-desc-input"
                               class="issue-textarea"
                               rows="5"
-                              placeholder="Describe what happened, what you expected, or your suggestion. You can also paste screenshots directly (Ctrl+V)."
+                              placeholder="Describe what happened, what you expected, or your suggestion. Paste screenshots here (Ctrl+V) to place them inline, or drag & drop files anywhere in this modal."
                               @bind="_description"
                               @bind:event="oninput"
                               @bind:after="OnUserDraftChangedAsync"></textarea>
@@ -115,19 +115,21 @@
 
                 <div class="issue-field">
                     <div class="issue-label-row">
-                        <label for="issue-file-input">Attachments (Upload or Paste Image with Ctrl+V)</label>
+                        <label for="issue-file-input">Attachments (Drag &amp; Drop, Upload, or Paste Image with Ctrl+V)</label>
                         <span class="issue-limit-hint">Images ≤ 10 MB (PNG/GIF/JPEG/SVG/BMP/TIFF) · Other files ≤ 25 MB</span>
                     </div>
-                    <div class="issue-attach-bar">
-                        <label class="btn btn-secondary btn-sm issue-upload-btn" for="issue-file-input">
-                            + Attach Files / Images
-                            <input id="issue-file-input"
-                                   type="file"
-                                   multiple
-                                   style="display:none;"
-                                   @onchange="OnFilesSelectedAsync" />
-                        </label>
-                        <span class="issue-paste-hint">Tip: Press <kbd>Ctrl+V</kbd> anywhere in this modal to paste a screenshot.</span>
+                    <div id="issue-drop-zone" class="issue-drop-zone">
+                        <div class="issue-attach-bar">
+                            <label class="btn btn-secondary btn-sm issue-upload-btn" for="issue-file-input">
+                                + Attach Files / Images
+                                <input id="issue-file-input"
+                                       type="file"
+                                       multiple
+                                       style="display:none;"
+                                       @onchange="OnFilesSelectedAsync" />
+                            </label>
+                            <span class="issue-paste-hint">Drag &amp; drop files/images anywhere here, or press <kbd>Ctrl+V</kbd> in Description to insert an image inline.</span>
+                        </div>
                     </div>
 
                     @if (_attachments.Count > 0)
@@ -411,10 +413,18 @@
     }
 
     [JSInvokable]
-    public void OnClipboardAttachmentsChanged(List<ClientAttachmentMeta> attachments, List<string> errors)
+    public async Task OnClipboardAttachmentsChanged(
+        List<ClientAttachmentMeta> attachments,
+        List<string> errors,
+        string updatedDescription = null)
     {
         _validationErrors.Clear();
         _attachments = attachments ?? new();
+        if (updatedDescription != null)
+        {
+            _description = updatedDescription;
+            await SaveDraftAsync();
+        }
         if (errors?.Count > 0)
         {
             _validationErrors.AddRange(errors);
@@ -428,8 +438,22 @@
     {
         try
         {
-            var metas = await JS.InvokeAsync<List<ClientAttachmentMeta>>("qbasicStudio.removeIssueAttachment", index);
-            _attachments = metas ?? new();
+            var res = await JS.InvokeAsync<RemoveAttachmentResponse>("qbasicStudio.removeIssueAttachment", index);
+            _attachments = res?.Attachments ?? new();
+            if (!string.IsNullOrEmpty(res?.RemovedFileName) && !string.IsNullOrEmpty(_description))
+            {
+                string escaped = System.Text.RegularExpressions.Regex.Escape(res.RemovedFileName);
+                string cleaned = System.Text.RegularExpressions.Regex.Replace(
+                    _description,
+                    $@"(?:\r?\n){{0,2}}!\[[^\]]*\]\(attachment:{escaped}\)(?:\r?\n){{0,2}}",
+                    "\n\n");
+                cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"\n{3,}", "\n\n").Trim();
+                if (!string.Equals(cleaned, _description.Trim(), StringComparison.Ordinal))
+                {
+                    _description = cleaned;
+                    await SaveDraftAsync();
+                }
+            }
             RebuildPreview();
         }
         catch { }
@@ -556,6 +580,12 @@
     {
         public List<ClientAttachmentMeta> Attachments { get; set; }
         public List<string> Errors { get; set; }
+    }
+
+    private sealed class RemoveAttachmentResponse
+    {
+        public List<ClientAttachmentMeta> Attachments { get; set; }
+        public string RemovedFileName { get; set; }
     }
 
     private sealed class SubmitIssueResponse

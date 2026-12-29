@@ -353,5 +353,73 @@ namespace stoves3.basInt.tests
             Assert.DoesNotContain(report.SummaryBullets, b => b.Label.StartsWith("Primary BAS File"));
             Assert.DoesNotContain("#### Primary BAS File", report.MarkdownBody);
         }
+
+        [Fact]
+        public void BuildReport_InlinePastedImagesRenderAtCursorLocationWithoutDuplicating()
+        {
+            string prefix = "issues/20261229-050000-aabbccdd";
+            var uploaded = new List<UploadedIssueAttachment>
+            {
+                new()
+                {
+                    FileName = "pasted-image-1.png",
+                    OriginalFileName = "pasted-image-1.png",
+                    RepoPath = $"{prefix}/pasted-image-1.png",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/pasted-image-1.png"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/pasted-image-1.png"),
+                    ByteLength = 1024,
+                    IsImage = true,
+                    IsClipboardPaste = true
+                },
+                new()
+                {
+                    FileName = "extra.png",
+                    OriginalFileName = "extra.png",
+                    RepoPath = $"{prefix}/extra.png",
+                    BlobUrl = IssueReportBuilder.BuildAttachmentBlobUrl($"{prefix}/extra.png"),
+                    RawUrl = IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/extra.png"),
+                    ByteLength = 2048,
+                    IsImage = true,
+                    IsClipboardPaste = false
+                }
+            };
+
+            string description = "Before screenshot.\n\n![pasted-image-1.png](attachment:pasted-image-1.png)\n\nAfter screenshot.";
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput { IssueType = "Bug Report", Title = "Inline image", Description = description },
+                new IssueDiagnosticsSnapshot(),
+                uploadedAttachments: uploaded);
+
+            string expectedInline = $"Before screenshot.\n\n![pasted-image-1.png]({IssueReportBuilder.BuildAttachmentRawUrl($"{prefix}/pasted-image-1.png")})\n\nAfter screenshot.";
+            Assert.Contains(expectedInline, report.MarkdownBody);
+            Assert.DoesNotContain("attachment:pasted-image-1.png", report.MarkdownBody);
+
+            // Only non-inline extra.png should appear under User Attachments (pasted-image-1.png must not be duplicated)
+            Assert.Contains("#### User Attachments", report.MarkdownBody);
+            Assert.Contains("extra.png", report.MarkdownBody);
+            int userAttIdx = report.MarkdownBody.IndexOf("#### User Attachments", StringComparison.Ordinal);
+            Assert.DoesNotContain("pasted-image-1.png", report.MarkdownBody.Substring(userAttIdx));
+        }
+
+        [Fact]
+        public void BuildReport_InlinePlaceholderWithoutUploadShowsReadableFallbackNote()
+        {
+            var metas = new List<IssueAttachmentMeta>
+            {
+                new() { FileName = "pasted-image-1.png", ContentType = "image/png", ByteLength = 1024, IsImage = true, IsClipboardPaste = true }
+            };
+            var report = IssueReportBuilder.BuildReport(
+                new IssueUserInput
+                {
+                    IssueType = "Bug Report",
+                    Title = "Fallback inline",
+                    Description = "Top text\n\n![pasted-image-1.png](attachment:pasted-image-1.png)\n\nBottom text"
+                },
+                new IssueDiagnosticsSnapshot(),
+                userAttachments: metas);
+
+            Assert.DoesNotContain("attachment:pasted-image-1.png", report.MarkdownBody);
+            Assert.Contains("_[Attached image: `pasted-image-1.png` — drag from bundle to display here]_", report.MarkdownBody);
+        }
     }
 }

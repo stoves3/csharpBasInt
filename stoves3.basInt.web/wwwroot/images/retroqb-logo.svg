@@ -9,45 +9,23 @@
     <!-- Classic QBasic deep DOS blue editor field -->
     <rect x="0" y="0" width="32" height="32" fill="#0000A8" />
 
-    <!-- Top gray menu bar (File Edit View ... Help) -->
+    <!-- Clean top gray menu bar -->
     <rect x="0" y="0" width="32" height="5" fill="#B8BCC0" />
-    <rect x="2" y="1.9" width="3.5" height="1.2" rx="0.25" fill="#111111" />
-    <rect x="7" y="1.9" width="3.5" height="1.2" rx="0.25" fill="#111111" />
-    <rect x="12" y="1.9" width="4" height="1.2" rx="0.25" fill="#111111" />
-    <rect x="26" y="1.9" width="3.5" height="1.2" rx="0.25" fill="#111111" />
 
-    <!-- Inner window frame & title tab -->
-    <rect x="2" y="6.5" width="28" height="18.6" fill="none" stroke="#9EA4AA" stroke-width="0.9" />
-    <rect x="10.5" y="5.5" width="11" height="2" fill="#B8BCC0" />
+    <!-- Clean inner window frame (no scrollbar) -->
+    <rect x="2.2" y="6.8" width="27.6" height="20.7" fill="none" stroke="#9EA4AA" stroke-width="0.9" />
 
-    <!-- Right scrollbar strip & thumb -->
-    <rect x="28.4" y="7" width="2" height="17.6" fill="#9EA4AA" />
-    <rect x="28.65" y="8" width="1.5" height="2.6" fill="#111111" />
-
-    <!-- Immediate window divider hint -->
-    <line x1="2" y1="22.8" x2="28.4" y2="22.8" stroke="#7A86C8" stroke-width="0.7" />
-
-    <!-- Welcome dialog hard black offset drop shadow -->
-    <rect x="7.4" y="10.4" width="19" height="11.6" fill="#000000" />
-
-    <!-- Centered welcome dialog box -->
-    <rect x="5.4" y="8.8" width="19" height="11.6" fill="#BFC3C7" stroke="#111111" stroke-width="0.8" />
-    <rect x="6.7" y="10.1" width="16.4" height="9" fill="none" stroke="#5A5F66" stroke-width="0.5" />
-
-    <!-- Crisp QB monogram inside the dialog -->
-    <text x="14.9" y="17.4"
+    <!-- Crisp white QB letters centered directly on the blue screen -->
+    <text x="16" y="21.4"
           text-anchor="middle"
           font-family="Consolas, 'Courier New', monospace"
           font-weight="700"
-          font-size="8.8"
-          letter-spacing="-0.2"
-          fill="#000080">QB</text>
+          font-size="13.5"
+          letter-spacing="0.2"
+          fill="#FFFFFF">QB</text>
 
-    <!-- Bottom cyan status bar (F1=Help  Enter=Execute ...) -->
-    <rect x="0" y="27" width="32" height="5" fill="#00AAAA" />
-    <rect x="2.5" y="28.9" width="5" height="1.2" rx="0.25" fill="#062222" />
-    <rect x="9.5" y="28.9" width="7" height="1.2" rx="0.25" fill="#062222" />
-    <rect x="18.5" y="28.9" width="6" height="1.2" rx="0.25" fill="#062222" />
+    <!-- Slim bottom cyan status bar (half thickness) -->
+    <rect x="0" y="29.5" width="32" height="2.5" fill="#00AAAA" />
   </g>
 
   <!-- Subtle outer frame so edges stay crisp on the dark top bar -->

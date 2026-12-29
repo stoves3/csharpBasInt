@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using stoves3.basInt.csharp.core;
 
 namespace stoves3.basInt.web.Services
@@ -88,6 +89,7 @@ namespace stoves3.basInt.web.Services
     public sealed class UploadedIssueAttachment
     {
         public string FileName { get; init; } = string.Empty;
+        public string OriginalFileName { get; init; }
         public string RepoPath { get; init; } = string.Empty;
         public string BlobUrl { get; init; } = string.Empty;
         public string RawUrl { get; init; } = string.Empty;
@@ -692,29 +694,75 @@ namespace stoves3.basInt.web.Services
             var uploadedZip = uploadedAttachments?.FirstOrDefault(a => a.IsSourceZip);
             var uploadedUserItems = uploadedAttachments?.Where(a => !a.IsPrimaryBas && !a.IsCrtScreenshot && !a.IsSourceZip).ToList();
 
+            string descriptionText = string.IsNullOrWhiteSpace(userInput.Description)
+                ? "_(No description provided)_"
+                : userInput.Description.Trim();
+
+            var inlineEmbeddedUploads = new HashSet<UploadedIssueAttachment>();
+            if (!string.IsNullOrWhiteSpace(userInput.Description))
+            {
+                if (uploadedUserItems is { Count: > 0 })
+                {
+                    descriptionText = Regex.Replace(
+                        descriptionText,
+                        @"!\[(?<alt>[^\]]*)\]\(attachment:(?<name>[^)\r\n]+)\)",
+                        match =>
+                        {
+                            string alt = match.Groups["alt"].Value;
+                            string targetName = match.Groups["name"].Value.Trim();
+                            var matched = uploadedUserItems.FirstOrDefault(a =>
+                                a.IsImage &&
+                                (string.Equals(a.FileName, targetName, StringComparison.OrdinalIgnoreCase) ||
+                                 (!string.IsNullOrEmpty(a.OriginalFileName) && string.Equals(a.OriginalFileName, targetName, StringComparison.OrdinalIgnoreCase))));
+                            if (matched == null) return match.Value;
+                            inlineEmbeddedUploads.Add(matched);
+                            string label = string.IsNullOrWhiteSpace(alt) ? matched.FileName : alt;
+                            return $"![{label}]({matched.RawUrl})";
+                        },
+                        RegexOptions.CultureInvariant);
+                }
+                else
+                {
+                    descriptionText = Regex.Replace(
+                        descriptionText,
+                        @"!\[(?<alt>[^\]]*)\]\(attachment:(?<name>[^)\r\n]+)\)",
+                        match =>
+                        {
+                            string targetName = match.Groups["name"].Value.Trim();
+                            bool existsInUserAttachments = userAttachments.Any(a =>
+                                a.IsImage && string.Equals(a.FileName, targetName, StringComparison.OrdinalIgnoreCase));
+                            if (!existsInUserAttachments) return match.Value;
+                            return $"_[Attached image: `{targetName}` — drag from bundle to display here]_";
+                        },
+                        RegexOptions.CultureInvariant);
+                }
+            }
+
             var userSb = new StringBuilder();
             userSb.AppendLine($"### {typeLabel}");
             userSb.AppendLine();
-            userSb.AppendLine(string.IsNullOrWhiteSpace(userInput.Description)
-                ? "_(No description provided)_"
-                : userInput.Description.Trim());
+            userSb.AppendLine(descriptionText);
 
             if (uploadedUserItems is { Count: > 0 })
             {
-                userSb.AppendLine();
-                userSb.AppendLine("#### User Attachments");
-                foreach (var a in uploadedUserItems)
+                var remainingUserItems = uploadedUserItems.Where(a => !inlineEmbeddedUploads.Contains(a)).ToList();
+                if (remainingUserItems.Count > 0)
                 {
-                    string kind = a.IsImage ? (a.IsClipboardPaste ? "pasted image" : "image") : "file";
-                    if (a.IsImage)
+                    userSb.AppendLine();
+                    userSb.AppendLine("#### User Attachments");
+                    foreach (var a in remainingUserItems)
                     {
-                        userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ({kind}, {FormatBytes(a.ByteLength)})");
-                        userSb.AppendLine();
-                        userSb.AppendLine($"![{a.FileName}]({a.RawUrl})");
-                    }
-                    else
-                    {
-                        userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ([raw]({a.RawUrl}), {kind}, {FormatBytes(a.ByteLength)})");
+                        string kind = a.IsImage ? (a.IsClipboardPaste ? "pasted image" : "image") : "file";
+                        if (a.IsImage)
+                        {
+                            userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ({kind}, {FormatBytes(a.ByteLength)})");
+                            userSb.AppendLine();
+                            userSb.AppendLine($"![{a.FileName}]({a.RawUrl})");
+                        }
+                        else
+                        {
+                            userSb.AppendLine($"- [`{a.FileName}`]({a.BlobUrl}) ([raw]({a.RawUrl}), {kind}, {FormatBytes(a.ByteLength)})");
+                        }
                     }
                 }
             }

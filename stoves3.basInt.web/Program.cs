@@ -87,7 +87,9 @@ app.MapPost("/api/github-issue", async (
             SourceZipFileName = snapshot.SourceZipFileName,
             SourceZipByteLength = snapshot.SourceZipByteLength,
             AttachSourceZipBytes = snapshot.AttachSourceZipBytes,
-            SourceZipSummary = snapshot.SourceZipSummary
+            SourceZipSummary = snapshot.SourceZipSummary,
+            OriginalBasFileName = snapshot.OriginalBasFileName,
+            OriginalBasSource = snapshot.OriginalBasSource
         };
     }
 
