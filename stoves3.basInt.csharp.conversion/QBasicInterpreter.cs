@@ -2317,14 +2317,24 @@ namespace stoves3.basInt.csharp.conversion
 
         private void ExecuteBload(string fileName, int offset)
         {
+            bool hasErrorHandler = !string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0";
             if (!_host.FileSystem.TryGetFile(fileName, out var entry))
             {
-                if (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0")
+                if (!hasErrorHandler && _host.FileSystem.TryFindFileByName(fileName, out var fallbackEntry))
                 {
-                    throw new FileNotFoundException($"BSAVE/BLOAD file not found: {fileName}");
+                    entry = fallbackEntry;
+                    _host.LogEvent($"BLOAD fallback: '{fileName}' not found; loaded '{fallbackEntry.FullDosPath}' instead.");
                 }
-                _host.LogEvent($"BLOAD notice: '{fileName}' not found on virtual disk (using blank tile).");
-                return;
+                else
+                {
+                    if (hasErrorHandler)
+                    {
+                        throw new FileNotFoundException($"BSAVE/BLOAD file not found: {fileName}");
+                    }
+                    string bareName = Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/'));
+                    _host.LogEvent($"BLOAD notice: '{fileName}' not found on virtual disk (upload/mount '{bareName}' to {_host.FileSystem.CurrentDrive}:{_host.FileSystem.CurrentDirectory}; using blank buffer).");
+                    return;
+                }
             }
 
             byte[] raw = entry.Content ?? Array.Empty<byte>();

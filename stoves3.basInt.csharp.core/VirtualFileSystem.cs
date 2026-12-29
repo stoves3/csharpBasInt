@@ -328,6 +328,30 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        /// <summary>
+        /// Searches mounted files by bare filename (current drive first, then any drive).
+        /// Intended for forgiving BLOAD asset fallback when no ON ERROR handler is installed,
+        /// without relaxing strict explicit-drive checks in <see cref="TryGetFile"/>.
+        /// </summary>
+        public bool TryFindFileByName(string dosPathOrName, out VirtualFileEntry entry)
+        {
+            entry = null;
+            string cleaned = (dosPathOrName ?? string.Empty).Trim().Replace('/', '\\');
+            int slash = cleaned.LastIndexOf('\\');
+            string bareName = slash >= 0 ? cleaned.Substring(slash + 1) : cleaned;
+            int colon = bareName.LastIndexOf(':');
+            if (colon >= 0) bareName = bareName.Substring(colon + 1);
+            if (string.IsNullOrWhiteSpace(bareName)) return false;
+
+            lock (_lock)
+            {
+                entry = _files.Values.FirstOrDefault(f =>
+                    f.DriveLetter == CurrentDrive && f.FileName.Equals(bareName, StringComparison.OrdinalIgnoreCase))
+                    ?? _files.Values.FirstOrDefault(f => f.FileName.Equals(bareName, StringComparison.OrdinalIgnoreCase));
+                return entry != null;
+            }
+        }
+
         public bool DeleteFile(string dosPath)
         {
             var (drive, dir, name) = ParseDosPath(dosPath);

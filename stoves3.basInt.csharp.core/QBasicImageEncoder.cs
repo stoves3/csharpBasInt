@@ -28,11 +28,24 @@ namespace stoves3.basInt.csharp.core
 
             // Raw 320x200 Mode 13h screen capture or full 64 KB sprite sheet (BLOAD/BSAVE to &HA000 or EMS page, with optional 7-byte BSAVE header).
             // Also accepts 63,999-byte payloads produced by the common QBasic off-by-one idiom: BSAVE file$, 0, 319 + (199 * 320).
+            // Do NOT swallow in-memory GET/PUT buffers (e.g. REDIM Buffer(32001) = 64,004 B with 4-byte header 2560x187 = 320x187).
             if (data.Length >= 63999 && data.Length <= 65543)
             {
-                int off = (data.Length >= 7 && data[0] == 0xFD) ? 7 : 0;
+                bool hasBsaveHeader = data.Length >= 7 && data[0] == 0xFD;
+                int off = hasBsaveHeader ? 7 : 0;
                 int availPageBytes = data.Length - off;
-                if (availPageBytes >= 63999)
+                bool looksLikeMode13GetHeader = false;
+                if (!hasBsaveHeader && data.Length != 64000 && data.Length != 63999 && (screenMode == 13 || bitDepthBpp >= 8))
+                {
+                    int hdrRawW = data[0] | (data[1] << 8);
+                    int hdrH = data[2] | (data[3] << 8);
+                    if (hdrRawW >= 8 && (hdrRawW % 8 == 0))
+                    {
+                        int hdrW = hdrRawW / 8;
+                        looksLikeMode13GetHeader = hdrW > 0 && hdrW <= 512 && hdrH > 0 && hdrH < 200 && (4 + (long)hdrW * hdrH) <= data.Length;
+                    }
+                }
+                if (!looksLikeMode13GetHeader && availPageBytes >= 63999)
                 {
                     width = 320;
                     height = 200;

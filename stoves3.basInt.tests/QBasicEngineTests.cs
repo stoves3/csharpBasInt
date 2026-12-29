@@ -3887,6 +3887,104 @@ PRINT ""OK:"" + LTRIM$(STR$(xsize)) + ""x"" + LTRIM$(STR$(ysize)) + "" P="" + LT
             Assert.Contains("OK:100x50 P=3,1 RGB=10 OUT=66", screen);
         }
 
+        [Fact]
+        public async Task MarblesPipeline_BloadFallbackAndBufferPut_DrawsMarblePixels()
+        {
+            // Build a BSAVE-formatted Marbles.PIC (7-byte header + 8 marbles * 62 INTEGERs = 992 bytes)
+            byte[] payload = new byte[992];
+            for (int m = 0; m < 8; m++)
+            {
+                int baseOff = m * 124;
+                // 4-byte GET header: 12px * 8bpp = 96 bits, 10px high
+                payload[baseOff + 0] = 96;
+                payload[baseOff + 1] = 0;
+                payload[baseOff + 2] = 10;
+                payload[baseOff + 3] = 0;
+                byte color = (byte)(15 - m); // distinct non-zero color per marble
+                for (int i = 0; i < 120; i++)
+                    payload[baseOff + 4 + i] = color;
+            }
+            byte[] pic = new byte[7 + payload.Length];
+            pic[0] = 0xFD;
+            BitConverter.GetBytes((ushort)payload.Length).CopyTo(pic, 5);
+            System.Buffer.BlockCopy(payload, 0, pic, 7, payload.Length);
+
+            var host = new ScriptedTestHost();
+            host.FileSystem.SetWorkingLocation('C', "\\QBASIC");
+            // Uploaded directly to C:\QBASIC\ (NOT the hardcoded C:\Matt\QB\Projects\Marbles\ path)
+            host.FileSystem.WriteFile("C:\\QBASIC\\MARBLES.PIC", pic, "Data");
+
+            const string bas = @"
+DEFINT A-Z
+CONST bEpi = 62
+CONST White = 0, Red = 1
+Size& = (999 - 7) \ 2
+DIM SHARED Marble(Size&)
+DEF SEG = VARSEG(Marble(0))
+    BLOAD ""C:\Matt\QB\Projects\Marbles\Marbles.PIC"", 0
+DEF SEG
+SCREEN 13
+REDIM Buffer(32001)
+Buffer(0) = 2560
+Buffer(1) = 187
+Buffset& = VARPTR(Buffer(2))
+w.Offset& = VARPTR(Marble(White * bEpi)) + 4
+r.Offset& = VARPTR(Marble(Red * bEpi)) + 4
+w.X = 10: w.Y = 20
+r.X = 50: r.Y = 60
+FOR x = 0 TO 11
+    FOR y = 0 TO 9
+        DEF SEG = VARSEG(Marble(0))
+        w.Colr = PEEK((y * 12) + w.Offset& + x)
+        r.Colr = PEEK((y * 12) + r.Offset& + x)
+        DEF SEG = VARSEG(Buffer(0))
+        IF w.Colr > 0 THEN
+            POKE ((y + w.Y) * 320&) + Buffset& + (w.X + x), w.Colr
+            POKE ((y + r.Y) * 320&) + Buffset& + (r.X + x), r.Colr
+        END IF
+        DEF SEG
+    NEXT
+NEXT
+PUT (0, 0), Buffer, PSET
+ERASE Buffer
+END
+";
+            var prog = QBasicParser.Parse(bas);
+            var interp = new QBasicInterpreter(prog, host);
+            await interp.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interp.Status);
+            Assert.Null(interp.ErrorMessage);
+            Assert.Equal(15, host.Screen.GetVisualPixelColor(15, 25)); // White marble
+            Assert.Equal(14, host.Screen.GetVisualPixelColor(55, 65)); // Red marble
+            Assert.Equal(0, host.Screen.GetVisualPixelColor(0, 0));    // Background
+        }
+
+        [Fact]
+        public void ImageEncoder_PrefersGetHeaderOverRawPageFor64KbBuffer()
+        {
+            byte[] buf = new byte[64004];
+            // 2560 (320 * 8) width, 187 height
+            buf[0] = 0x00; buf[1] = 0x0A;
+            buf[2] = 0xBB; buf[3] = 0x00;
+            buf[4] = 15; // first pixel
+
+            bool ok = QBasicImageEncoder.TryDecodeSprite(buf, 13, 8, false, out int w, out int h, out string fmt, out byte[] px);
+            Assert.True(ok);
+            Assert.Equal(320, w);
+            Assert.Equal(187, h);
+            Assert.Contains("8bpp", fmt);
+            Assert.Equal(15, px[0]);
+
+            // Genuine raw 64,000-byte VGA Mode 13h page still decodes as 320x200
+            byte[] rawPage = new byte[64000];
+            rawPage[0] = 9;
+            Assert.True(QBasicImageEncoder.TryDecodeSprite(rawPage, 13, 8, false, out int rw, out int rh, out _, out byte[] rpx));
+            Assert.Equal(320, rw);
+            Assert.Equal(200, rh);
+            Assert.Equal(9, rpx[0]);
+        }
+
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
