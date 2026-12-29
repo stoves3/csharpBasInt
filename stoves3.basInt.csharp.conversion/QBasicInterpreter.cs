@@ -1451,6 +1451,7 @@ namespace stoves3.basInt.csharp.conversion
 
                 case OnErrorStmt onErr:
                     _errorHandlerLabel = onErr.TargetLabel;
+                    _inErrorHandler = false;
                     return FlowSignal.None;
 
                 case ResumeStmt res:

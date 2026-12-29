@@ -300,13 +300,27 @@ namespace stoves3.basInt.csharp.core
 
         public bool TryGetFile(string dosPath, out VirtualFileEntry entry)
         {
+            string trimmed = (dosPath ?? string.Empty).Trim().Replace('/', '\\');
+            bool hasExplicitDrive = trimmed.Length >= 2 && trimmed[1] == ':';
+            bool hasRootSlash = hasExplicitDrive
+                ? trimmed.Length >= 3 && trimmed[2] == '\\'
+                : trimmed.StartsWith("\\");
+
             var (drive, dir, name) = ParseDosPath(dosPath);
             string full = BuildFullPath(drive, dir, name);
             lock (_lock)
             {
                 if (_files.TryGetValue(full, out entry)) return true;
 
-                // Fallback: search by filename on current drive, then any drive (helpful for QBasic games with loose data files)
+                // Only fall back to loose filename search when the path did NOT specify an explicit drive or root folder.
+                // Drive-probing programs (e.g. SKETCH2.BAS: OPEN "A:POINTER", "B:POINTER", "C:\POINTER") rely on ERR 53
+                // when the file is absent from the requested drive/root.
+                if (hasExplicitDrive || hasRootSlash)
+                {
+                    entry = null;
+                    return false;
+                }
+
                 entry = _files.Values.FirstOrDefault(f =>
                     f.DriveLetter == CurrentDrive && f.FileName.Equals(name, StringComparison.OrdinalIgnoreCase))
                     ?? _files.Values.FirstOrDefault(f => f.FileName.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -567,6 +581,7 @@ namespace stoves3.basInt.csharp.core
                 p = p.Substring(2);
             }
 
+            string baseDir = drive == CurrentDrive ? CurrentDirectory : "\\";
             string dir;
             string name;
             int lastSlash = p.LastIndexOf('\\');
@@ -574,11 +589,11 @@ namespace stoves3.basInt.csharp.core
             {
                 string dirPart = p.Substring(0, lastSlash);
                 name = p.Substring(lastSlash + 1);
-                dir = p.StartsWith("\\") ? NormalizeDir(dirPart) : NormalizeDir(CurrentDirectory.TrimEnd('\\') + "\\" + dirPart);
+                dir = p.StartsWith("\\") ? NormalizeDir(dirPart) : NormalizeDir(baseDir.TrimEnd('\\') + "\\" + dirPart);
             }
             else
             {
-                dir = CurrentDirectory;
+                dir = baseDir;
                 name = p;
             }
 

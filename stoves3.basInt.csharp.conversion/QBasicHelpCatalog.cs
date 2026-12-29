@@ -560,21 +560,16 @@ namespace stoves3.basInt.csharp.conversion
                 };
             }
 
-            // Procedure call / declaration
-            if (program != null && program.Procedures.TryGetValue(token.UpperText, out var proc))
+            // Procedure call / declaration / definition
+            if (program != null && TryFindProcedure(program, token.UpperText, out var proc))
             {
+                bool isDeclLine = IsDeclareLine(program, token.Line);
+                bool isDefLine = token.Line > 0 && (token.Line == proc.StartLine || isDeclLine);
                 var refs = program.GetProcedureReferences(proc.Name);
-                string refNote = string.Empty;
-                if (refs.Count == 0)
-                {
-                    refNote = " Called 0 times.";
-                }
-                else if (refs.Count > 1)
-                {
-                    var shownLines = refs.Take(5).Select(l => $"line {l}").ToList();
-                    string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
-                    refNote = $" Called {refs.Count} times: {string.Join(", ", shownLines)}{extra}.";
-                }
+                string refNote = FormatUsageNote(refs, "Called", alwaysShowSingle: isDefLine);
+                string runtimeHint = isDefLine
+                    ? FormatUsageHint(refs, "Called", "Not called anywhere")
+                    : $"Jump to line {proc.StartLine}";
 
                 return new QBasicHelpEntry
                 {
@@ -584,7 +579,7 @@ namespace stoves3.basInt.csharp.conversion
                     Summary = $"User-defined QBasic {(proc.IsFunction ? "FUNCTION" : "SUB")} declared at lines {proc.StartLine}-{proc.EndLine} in {program.Name}.{refNote}",
                     DotNetMapping = $"Transpiled into private {(proc.IsFunction ? "double/string" : "void")} {proc.Name}() in C#.",
                     Example = $"CALL {proc.Name}",
-                    RuntimeHint = $"Jump to line {proc.StartLine}"
+                    RuntimeHint = runtimeHint
                 };
             }
 
@@ -594,18 +589,9 @@ namespace stoves3.basInt.csharp.conversion
                 int labelLine = program.FindLabelLine(token.UpperText, token.Line, out string scopeDesc);
                 if (labelLine > 0)
                 {
+                    bool isDefLine = token.Line > 0 && token.Line == labelLine;
                     var refs = program.GetLabelReferences(token.UpperText, labelLine);
-                    string refNote = string.Empty;
-                    if (refs.Count == 0)
-                    {
-                        refNote = " Referenced 0 times.";
-                    }
-                    else if (refs.Count > 1)
-                    {
-                        var shownLines = refs.Take(5).Select(l => $"line {l}").ToList();
-                        string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
-                        refNote = $" Referenced {refs.Count} times: {string.Join(", ", shownLines)}{extra}.";
-                    }
+                    string refNote = FormatUsageNote(refs, "Referenced", alwaysShowSingle: isDefLine);
 
                     string liveVarHint = null;
                     if (telemetry != null)
@@ -620,6 +606,10 @@ namespace stoves3.basInt.csharp.conversion
                         }
                     }
 
+                    string runtimeHint = liveVarHint ?? (isDefLine
+                        ? FormatUsageHint(refs, "Used", "Not referenced anywhere")
+                        : $"Jump to line {labelLine}");
+
                     return new QBasicHelpEntry
                     {
                         Term = $"Label: {token.Text}",
@@ -628,7 +618,7 @@ namespace stoves3.basInt.csharp.conversion
                         Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.{refNote}",
                         DotNetMapping = $"Maps to C# label LBL_{token.UpperText}: (goto target).",
                         Example = $"GOTO {token.Text}",
-                        RuntimeHint = liveVarHint ?? $"Jump to line {labelLine}"
+                        RuntimeHint = runtimeHint
                     };
                 }
             }
@@ -825,6 +815,53 @@ namespace stoves3.basInt.csharp.conversion
                 }
             }
             return null;
+        }
+
+        private static bool TryFindProcedure(QBasicProgram program, string tokenUpper, out BasProcedure proc)
+        {
+            proc = null;
+            if (program == null || string.IsNullOrWhiteSpace(tokenUpper)) return false;
+            if (program.Procedures.TryGetValue(tokenUpper, out proc)) return true;
+
+            string bare = tokenUpper.TrimEnd('$', '%', '&', '!', '#');
+            foreach (var kv in program.Procedures)
+            {
+                if (kv.Key.TrimEnd('$', '%', '&', '!', '#').Equals(bare, StringComparison.OrdinalIgnoreCase))
+                {
+                    proc = kv.Value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsDeclareLine(QBasicProgram program, int lineNo)
+        {
+            if (program?.SourceLines == null || lineNo < 1 || lineNo > program.SourceLines.Length) return false;
+            string lineText = (program.SourceLines[lineNo - 1] ?? string.Empty).TrimStart();
+            return lineText.StartsWith("DECLARE ", StringComparison.OrdinalIgnoreCase)
+                || lineText.StartsWith("DECLARE\t", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string FormatUsageNote(List<int> refs, string verb, bool alwaysShowSingle)
+        {
+            if (refs == null || refs.Count == 0)
+                return $" {verb} 0 times.";
+            if (refs.Count == 1)
+                return alwaysShowSingle ? $" {verb} 1 time: line {refs[0]}." : string.Empty;
+
+            var shownLines = refs.Take(5).Select(l => $"line {l}").ToList();
+            string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
+            return $" {verb} {refs.Count} times: {string.Join(", ", shownLines)}{extra}.";
+        }
+
+        private static string FormatUsageHint(List<int> refs, string verb, string emptyText)
+        {
+            if (refs == null || refs.Count == 0) return emptyText;
+            if (refs.Count == 1) return $"{verb} at line {refs[0]}";
+            var shown = refs.Take(5).Select(l => $"line {l}").ToList();
+            string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
+            return $"{verb} at: {string.Join(", ", shown)}{extra}";
         }
     }
 }

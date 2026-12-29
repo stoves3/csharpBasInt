@@ -2812,11 +2812,21 @@ DEF SEG
                 QBasicLexer.TokenizeLine("UNUSED:", 9).First(t => t.UpperText == "UNUSED"),
                 program);
             Assert.Contains("Referenced 0 times.", unusedHelp.Summary);
+            Assert.Equal("Not referenced anywhere", unusedHelp.RuntimeHint);
 
-            var onceHelp = QBasicHelpCatalog.DescribeToken(
+            // Clicking the definition line itself MUST show the usage site even when referenced once (Issue #3)
+            var onceDefHelp = QBasicHelpCatalog.DescribeToken(
                 QBasicLexer.TokenizeLine("ONCE:", 10).First(t => t.UpperText == "ONCE"),
                 program);
-            Assert.DoesNotContain("Referenced", onceHelp.Summary);
+            Assert.Contains("Referenced 1 time: line 1.", onceDefHelp.Summary);
+            Assert.Equal("Used at line 1", onceDefHelp.RuntimeHint);
+
+            // Clicking a reference line jumps to definition and keeps count omitted for a single ref
+            var onceRefHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("GOTO ONCE", 1).First(t => t.UpperText == "ONCE"),
+                program);
+            Assert.DoesNotContain("Referenced", onceRefHelp.Summary);
+            Assert.Equal("Jump to line 10", onceRefHelp.RuntimeHint);
 
             var manyHelp = QBasicHelpCatalog.DescribeToken(
                 QBasicLexer.TokenizeLine("MANY:", 11).First(t => t.UpperText == "MANY"),
@@ -2887,12 +2897,21 @@ DEF SEG
                 QBasicLexer.TokenizeLine("SUB RealUnused", 12).First(t => t.UpperText == "REALUNUSED"),
                 program);
             Assert.Contains("Called 0 times.", unusedHelp.Summary);
-            Assert.Equal("Jump to line 12", unusedHelp.RuntimeHint);
+            Assert.Equal("Not called anywhere", unusedHelp.RuntimeHint);
 
-            var onceHelp = QBasicHelpCatalog.DescribeToken(
+            // Clicking the SUB definition line MUST show its call site even when called once (Issue #3)
+            var onceDefHelp = QBasicHelpCatalog.DescribeToken(
                 QBasicLexer.TokenizeLine("SUB OnceSub", 14).First(t => t.UpperText == "ONCESUB"),
                 program);
-            Assert.DoesNotContain("Called ", onceHelp.Summary);
+            Assert.Contains("Called 1 time: line 2.", onceDefHelp.Summary);
+            Assert.Equal("Called at line 2", onceDefHelp.RuntimeHint);
+
+            // Clicking a call site jumps to the SUB definition and keeps count omitted for a single call
+            var onceCallHelp = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("OnceSub", 2).First(t => t.UpperText == "ONCESUB"),
+                program);
+            Assert.DoesNotContain("Called ", onceCallHelp.Summary);
+            Assert.Equal("Jump to line 14", onceCallHelp.RuntimeHint);
 
             var manyHelp = QBasicHelpCatalog.DescribeToken(
                 QBasicLexer.TokenizeLine("SUB ManySub", 16).First(t => t.UpperText == "MANYSUB"),
@@ -3696,6 +3715,82 @@ DEF SEG
             Assert.Equal(14, host2.Screen.GetPixelColor(0, 100));   // X=-10 => left edge
             Assert.Equal(11, host2.Screen.GetPixelColor(319, 100)); // STEP(+20,0) => right edge
             Assert.Equal(9, host2.Screen.GetPixelColor(5, 5));      // After WINDOW reset => raw pixel (5,5)
+        }
+
+        [Fact]
+        public async Task Sketch2_ChainedOnErrorAndDriveProbing_DetectsMissingFilesAndSetsErr53()
+        {
+            // Issue #3: SKETCH2.BAS chains ON ERROR GOTO handlers across drives A:, B:, C:\, D:
+            const string bas = """
+            BEGIN:
+              ON ERROR GOTO FIX12
+            DD$ = "A"
+            OPEN DD$ + ":POINTER" FOR INPUT AS #1
+            CLOSE #1
+            GOTO FOUND
+            FIX12:
+              ON ERROR GOTO FIX22
+            DD$ = "B"
+            OPEN DD$ + ":POINTER" FOR INPUT AS #1
+            CLOSE #1
+            GOTO FOUND
+            FIX22:
+              ON ERROR GOTO FIX32
+            DD$ = "C:\"
+            OPEN DD$ + "POINTER" FOR INPUT AS #1
+            CLOSE #1
+            GOTO FOUND
+            FIX32:
+              ON ERROR GOTO BIGOOPS2
+            DD$ = "D"
+            OPEN DD$ + ":POINTER" FOR INPUT AS #1
+            CLOSE #1
+            GOTO FOUND
+            BIGOOPS2:
+            IF ERR = 53 THEN
+                PRINT "NO DATA FILES!"
+            END IF
+            PRINT "ERR="; ERR
+            END
+            FOUND:
+            PRINT "FOUND:"; DD$
+            END
+            """;
+
+            // Case 1: POINTER exists in C:\QBASIC\POINTER, NOT on A:, B:, C:\, or D:
+            // Must NOT match C:\QBASIC\POINTER via loose fallback when explicit drives/roots are probed!
+            var hostMissing = new ScriptedTestHost();
+            hostMissing.FileSystem.SetWorkingLocation('C', "\\QBASIC");
+            hostMissing.FileSystem.WriteTextFile("C:\\QBASIC\\POINTER", "dummy");
+
+            var prog = QBasicParser.Parse(bas, "SKETCH2_PROBE.BAS");
+            var interpMissing = new QBasicInterpreter(prog, hostMissing);
+            await interpMissing.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interpMissing.Status);
+            Assert.Null(interpMissing.ErrorMessage);
+            string missingScreen = hostMissing.Screen.SnapshotPlainText();
+            Assert.Contains("NO DATA FILES!", missingScreen);
+            Assert.Contains("ERR= 53", missingScreen);
+
+            // Case 2: POINTER exists at C:\POINTER (missing on A: and B:) -> chains FIX12 -> FIX22 -> FOUND:C:\
+            var hostFound = new ScriptedTestHost();
+            hostFound.FileSystem.SetWorkingLocation('C', "\\QBASIC");
+            hostFound.FileSystem.WriteTextFile("C:\\POINTER", "found!");
+
+            var interpFound = new QBasicInterpreter(prog, hostFound);
+            await interpFound.RunAsync(CancellationToken.None);
+
+            Assert.Equal(ExecutionStatus.Completed, interpFound.Status);
+            Assert.Null(interpFound.ErrorMessage);
+            Assert.Contains("FOUND:C:\\", hostFound.Screen.SnapshotPlainText());
+
+            // Also verify FIX12: definition line shows its 1 ON ERROR GOTO reference site
+            var fix12Help = QBasicHelpCatalog.DescribeToken(
+                QBasicLexer.TokenizeLine("FIX12:", 7).First(t => t.UpperText == "FIX12"),
+                prog);
+            Assert.Contains("Referenced 1 time: line 2.", fix12Help.Summary);
+            Assert.Equal("Used at line 2", fix12Help.RuntimeHint);
         }
 
         private static async Task<bool> WaitForScreenTextAsync(VirtualScreenBuffer screen, string expected, TimeSpan timeout)
