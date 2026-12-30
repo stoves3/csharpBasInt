@@ -548,7 +548,10 @@
                 <div class="files-column">
                     <div class="files-header">
                         <h3 class="int-heading">Mounted Program &amp; Dependency Files (@Session.FileSystem.GetAllFiles().Count)</h3>
-                        <label class="btn btn-secondary btn-xs upload-label" for="vfs-asset-upload">
+                        <label id="vfs-asset-upload-drop"
+                               class="btn btn-secondary btn-xs upload-label"
+                               for="vfs-asset-upload"
+                               title="Click or drag & drop .BAS, .ZIP, or asset files to mount into the virtual disk without switching the active program (.BAS files are added to the app dropdown)">
                             + Upload .BAS / .ZIP / Assets
                             <InputFile id="vfs-asset-upload"
                                        OnChange="HandleAssetUploadAsync"
@@ -966,6 +969,14 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_activeTab == "drives")
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.registerFileDropTarget", "vfs-asset-upload-drop", "vfs-asset-upload");
+            }
+            catch { }
+        }
         if (_needsPopoverPosition && (_pinnedImage != null || _hoveredImage != null))
         {
             _needsPopoverPosition = false;
@@ -1232,7 +1243,7 @@
         await Session.ImportUploadedFilesAsync(rawFiles, async report =>
         {
             await UploadProgressChanged.InvokeAsync(report);
-        });
+        }, activatePrimary: false);
 
         await ProgramLoaded.InvokeAsync();
     }

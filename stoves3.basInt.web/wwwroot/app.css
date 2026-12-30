@@ -160,6 +160,28 @@ html, body {
     pointer-events: none;
 }
 
+.upload-btn,
+.upload-label {
+    border: 1.5px dashed rgba(96, 165, 250, 0.55);
+    border-radius: 7px;
+    transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+    cursor: pointer;
+}
+
+.upload-btn:hover,
+.upload-label:hover {
+    border-color: rgba(125, 211, 252, 0.85);
+}
+
+.upload-btn.is-dragover,
+.upload-label.is-dragover {
+    border-style: dashed;
+    border-color: #60a5fa;
+    background: rgba(37, 99, 235, 0.25);
+    color: #e0f2fe;
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.32);
+}
+
 /* Top Bar */
 .topbar {
     display: flex;

@@ -1013,6 +1013,18 @@ namespace stoves3.basInt.csharp.conversion
                 return new NoOpStmt { Note = "TIMER", SourceLine = line, SourcePreview = preview };
             }
 
+            // Handle KEY OFF/ON/LIST, KEY(n) ON/OFF/STOP, and KEY n, str$ (without reserving KEY as a keyword)
+            if (Current.UpperText == "KEY" && Peek().Kind != QBasicTokenKind.Operator)
+            {
+                var nextTok = Peek();
+                if (nextTok.UpperText is "OFF" or "ON" or "LIST" ||
+                    nextTok.Kind == QBasicTokenKind.LParen ||
+                    nextTok.Kind == QBasicTokenKind.Number)
+                {
+                    return ParseKeyStmt(line, preview);
+                }
+            }
+
             if (Current.Kind == QBasicTokenKind.Identifier || Current.Kind == QBasicTokenKind.BuiltInFunction)
             {
                 return ParseAssignmentOrCall(line, preview);
@@ -1143,6 +1155,34 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private BasStatement ParseKeyStmt(int line, string preview)
+        {
+            Advance(); // KEY
+            if (Current.UpperText is "OFF" or "ON" or "LIST")
+            {
+                string mode = Advance().UpperText;
+                return new KeyStmt { Action = mode, SourceLine = line, SourcePreview = preview };
+            }
+            if (MatchKind(QBasicTokenKind.LParen))
+            {
+                var keyExpr = ParseExpression();
+                MatchKind(QBasicTokenKind.RParen);
+                string action = Current.UpperText switch
+                {
+                    "ON" => "TRAP_ON",
+                    "OFF" => "TRAP_OFF",
+                    "STOP" => "TRAP_STOP",
+                    _ => "TRAP_OFF"
+                };
+                if (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
+                return new KeyStmt { Action = action, KeyNumber = keyExpr, SourceLine = line, SourcePreview = preview };
+            }
+            var numExpr = ParseExpression();
+            MatchKind(QBasicTokenKind.Comma);
+            BasExpr valExpr = (!IsStatementBoundary && !CheckKeyword("ELSE")) ? ParseExpression() : null;
+            return new KeyStmt { Action = "DEFINE", KeyNumber = numExpr, ValueExpr = valExpr, SourceLine = line, SourcePreview = preview };
+        }
+
         private BasStatement ParseOnStmt(int line, string preview)
         {
             Advance(); // ON
@@ -1154,6 +1194,49 @@ namespace stoves3.basInt.csharp.conversion
                 string target = !IsStatementBoundary ? ReadLabelTarget() : "0";
                 return new OnErrorStmt { TargetLabel = target, SourceLine = line, SourcePreview = preview };
             }
+
+            if (Current.UpperText == "KEY" && Peek().Kind == QBasicTokenKind.LParen)
+            {
+                Advance(); // KEY
+                Advance(); // (
+                var keyExpr = ParseExpression();
+                MatchKind(QBasicTokenKind.RParen);
+                if (MatchKeyword("GOSUB"))
+                {
+                    string target = !IsStatementBoundary ? ReadLabelTarget() : "0";
+                    return new OnKeyStmt { KeyNumber = keyExpr, TargetLabel = target, SourceLine = line, SourcePreview = preview };
+                }
+                while (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
+                return new NoOpStmt { Note = "ON KEY", SourceLine = line, SourcePreview = preview };
+            }
+
+            // ON expr GOTO label1, label2, ...  /  ON expr GOSUB label1, label2, ...
+            if (!IsStatementBoundary && !CheckKeyword("ELSE"))
+            {
+                int saved = _pos;
+                var idxExpr = ParseExpression();
+                if (CheckKeyword("GOTO") || CheckKeyword("GOSUB"))
+                {
+                    bool isGosub = MatchKeyword("GOSUB");
+                    if (!isGosub) Advance(); // GOTO
+                    var branch = new OnBranchStmt
+                    {
+                        IndexExpr = idxExpr,
+                        IsGosub = isGosub,
+                        SourceLine = line,
+                        SourcePreview = preview
+                    };
+                    while (!IsStatementBoundary && !CheckKeyword("ELSE"))
+                    {
+                        string lbl = ReadLabelTarget();
+                        if (!string.IsNullOrEmpty(lbl)) branch.Targets.Add(lbl);
+                        if (!MatchKind(QBasicTokenKind.Comma)) break;
+                    }
+                    return branch;
+                }
+                _pos = saved;
+            }
+
             while (!IsStatementBoundary && !CheckKeyword("ELSE")) Advance();
             return new NoOpStmt { Note = "ON", SourceLine = line, SourcePreview = preview };
         }

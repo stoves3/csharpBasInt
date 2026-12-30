@@ -276,6 +276,7 @@ namespace stoves3.basInt.web.Services
         public async Task<PackageImportResult> ImportUploadedFilesAsync(
             IReadOnlyList<RawUploadedFile> uploads,
             Func<ImportProgressReport, Task> onProgressAsync = null,
+            bool activatePrimary = true,
             CancellationToken cancellationToken = default)
         {
             IsImporting = true;
@@ -317,9 +318,14 @@ namespace stoves3.basInt.web.Services
                     }
                 }
 
-                if (result.PrimaryProgram != null)
+                if (activatePrimary && result.PrimaryProgram != null)
                 {
                     ActivateCatalogEntry(result.PrimaryProgram, mountToDrive: false);
+                }
+                else if (!activatePrimary && (result.MountedAssetPaths.Count > 0 || result.ImportedPrograms.Count > 0))
+                {
+                    LogEvent($"Mounted {result.MountedAssetPaths.Count} file(s) to virtual disk" +
+                             (result.ImportedPrograms.Count > 0 ? $" and added {result.ImportedPrograms.Count} .BAS program(s) to the program list." : "."));
                 }
 
                 foreach (var warn in result.Warnings)

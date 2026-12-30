@@ -1024,5 +1024,65 @@ window.qbasicStudio = {
         } catch {
             return false;
         }
+    },
+
+    registerFileDropTarget: function (targetId, inputId) {
+        const target = document.getElementById(targetId);
+        const input = document.getElementById(inputId);
+        if (!target || !input) return false;
+        if (target.dataset.dropBound === '1') return true;
+        target.dataset.dropBound = '1';
+
+        let depth = 0;
+        const hasFiles = (e) => {
+            if (!e.dataTransfer || !e.dataTransfer.types) return false;
+            return Array.from(e.dataTransfer.types).includes('Files');
+        };
+        const setActive = (active) => {
+            target.classList.toggle('is-dragover', active);
+        };
+
+        target.addEventListener('dragenter', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            depth++;
+            setActive(true);
+        });
+        target.addEventListener('dragover', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            setActive(true);
+        });
+        target.addEventListener('dragleave', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) setActive(false);
+        });
+        target.addEventListener('drop', (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            depth = 0;
+            setActive(false);
+            const dropped = e.dataTransfer && e.dataTransfer.files;
+            if (!dropped || dropped.length === 0) return;
+
+            const currentInput = document.getElementById(inputId);
+            if (!currentInput) return;
+            try {
+                const dt = new DataTransfer();
+                for (let i = 0; i < dropped.length; i++) {
+                    dt.items.add(dropped[i]);
+                }
+                currentInput.files = dt.files;
+                currentInput.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch { }
+        });
+        return true;
     }
 };

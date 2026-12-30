@@ -54,9 +54,10 @@
         </div>
 
         <div class="topbar-actions">
-            <label class="btn btn-secondary upload-btn @(_isUploading ? "is-busy" : "")"
+            <label id="top-bas-upload-drop"
+                   class="btn btn-secondary upload-btn @(_isUploading ? "is-busy" : "")"
                    for="top-bas-upload"
-                   title="Upload a .BAS file, companion assets, or a .ZIP package containing source code and dependencies">
+                   title="Click or drag & drop a .BAS file, companion assets, or a .ZIP package to load and run">
                 @(_isUploading ? "Processing..." : "Upload .BAS / ZIP")
                 <InputFile id="top-bas-upload"
                            OnChange="OnTopUploadAsync"
@@ -266,6 +267,7 @@
             try
             {
                 await JS.InvokeVoidAsync("qbasicStudio.setSoundCardVolume", Session.Config.SoundCardVolume, Session.Config.SoundCardEnabled);
+                await JS.InvokeVoidAsync("qbasicStudio.registerFileDropTarget", "top-bas-upload-drop", "top-bas-upload");
             }
             catch { }
         }

@@ -141,6 +141,10 @@ namespace stoves3.basInt.csharp.conversion
                         case ReturnStmt rt: RecordRef(rt.TargetLabel, ln); break;
                         case RestoreStmt rs: RecordRef(rs.TargetLabel, ln); break;
                         case OnErrorStmt oe: RecordRef(oe.TargetLabel, ln); break;
+                        case OnKeyStmt ok: RecordRef(ok.TargetLabel, ln); break;
+                        case OnBranchStmt ob:
+                            foreach (var t in ob.Targets) RecordRef(t, ln);
+                            break;
                         case ResumeStmt rm: RecordRef(rm.TargetLabel, ln); break;
                         case CallStmt cs:
                             if (TryMatchProc(cs.ProcedureName, out var called))
@@ -872,6 +876,26 @@ namespace stoves3.basInt.csharp.conversion
     public class OnErrorStmt : BasStatement
     {
         public string TargetLabel { get; init; } // "0" disables error handler
+    }
+
+    public class KeyStmt : BasStatement
+    {
+        public string Action { get; init; } // OFF, ON, LIST, TRAP_ON, TRAP_OFF, TRAP_STOP, DEFINE
+        public BasExpr KeyNumber { get; init; }
+        public BasExpr ValueExpr { get; init; }
+    }
+
+    public class OnKeyStmt : BasStatement
+    {
+        public BasExpr KeyNumber { get; init; }
+        public string TargetLabel { get; init; }
+    }
+
+    public class OnBranchStmt : BasStatement
+    {
+        public BasExpr IndexExpr { get; init; }
+        public bool IsGosub { get; init; }
+        public List<string> Targets { get; } = new List<string>();
     }
 
     public class ResumeStmt : BasStatement

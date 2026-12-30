@@ -444,6 +444,12 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<(int Handle, int Page), string> _emsPageSourceLabels = new Dictionary<(int Handle, int Page), string>();
         private readonly Dictionary<(int Seg, int Off), string> _memRangeSources = new Dictionary<(int Seg, int Off), string>();
         private readonly Dictionary<int, int> _moduleDataPointers = new Dictionary<int, int>();
+        private readonly Dictionary<int, string> _onKeyHandlers = new Dictionary<int, string>();
+        private readonly Dictionary<int, int> _onKeyState = new Dictionary<int, int>(); // 0=OFF, 1=ON, 2=STOP
+        private readonly Dictionary<int, (int ShiftMask, int ScanCode)> _userKeyDefs = new Dictionary<int, (int, int)>();
+        private readonly Queue<int> _pendingKeyTraps = new Queue<int>();
+        private readonly HashSet<int> _activeKeyHandlers = new HashSet<int>();
+        private readonly Queue<string> _deferredKeys = new Queue<string>();
         private int GetModuleDataPtr(int line)
         {
             int m = _program.ModuleIndexForLine(line);
@@ -696,6 +702,12 @@ namespace stoves3.basInt.csharp.conversion
                 _lastErrorLine = 0;
                 _inErrorHandler = false;
                 _moduleDataPointers.Clear();
+                _onKeyHandlers.Clear();
+                _onKeyState.Clear();
+                _userKeyDefs.Clear();
+                _pendingKeyTraps.Clear();
+                _activeKeyHandlers.Clear();
+                _deferredKeys.Clear();
                 ResetMachineState();
                 _dosShell.Reset();
                 _instructionsExecuted = 0;
@@ -763,6 +775,12 @@ namespace stoves3.basInt.csharp.conversion
                 }
 
                 await BeforeStatementAsync(stmt, frame, ct);
+                if (_onKeyHandlers.Count > 0)
+                {
+                    var trapSig = await PumpKeyTrapsAsync(frame, stmt.SourceLine, ct);
+                    if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
+                        return trapSig;
+                }
 
                 FlowSignal sig;
                 try
@@ -957,6 +975,123 @@ namespace stoves3.basInt.csharp.conversion
             }
 
             await CheckCpuPacing(_instructionsExecuted, ct);
+        }
+
+        private async ValueTask<FlowSignal> PumpKeyTrapsAsync(ExecutionFrame frame, int currentLine, CancellationToken ct)
+        {
+            while (_host.HasPendingKey())
+            {
+                string key = _host.PollKey();
+                if (string.IsNullOrEmpty(key)) break;
+                int matched = MatchKeyTrap(key);
+                if (matched > 0 && _onKeyHandlers.TryGetValue(matched, out string lbl) && !string.IsNullOrEmpty(lbl) && lbl != "0")
+                {
+                    int state = _onKeyState.TryGetValue(matched, out int s) ? s : 0;
+                    if (state == 1 || state == 2)
+                    {
+                        _pendingKeyTraps.Enqueue(matched);
+                        continue;
+                    }
+                }
+                _deferredKeys.Enqueue(key);
+            }
+
+            if (_pendingKeyTraps.Count == 0 || frame.ProcedureLabelIndex == null || frame.ProcedureStatements == null)
+                return FlowSignal.None;
+
+            int count = _pendingKeyTraps.Count;
+            for (int i = 0; i < count; i++)
+            {
+                if (!_pendingKeyTraps.TryDequeue(out int k)) break;
+                if (!_onKeyHandlers.TryGetValue(k, out string target) || string.IsNullOrEmpty(target) || target == "0")
+                    continue;
+                int state = _onKeyState.TryGetValue(k, out int st) ? st : 0;
+                if (state == 2 || _activeKeyHandlers.Contains(k))
+                {
+                    _pendingKeyTraps.Enqueue(k);
+                    continue;
+                }
+                if (state != 1) continue;
+                if (!frame.ProcedureLabelIndex.TryGetValue(target, out int gsIdx)) continue;
+
+                _activeKeyHandlers.Add(k);
+                var gsFrame = new ExecutionFrame
+                {
+                    ProcedureName = target,
+                    Kind = "GOSUB",
+                    CurrentBasLine = currentLine,
+                    ReturnBasLine = currentLine
+                };
+                lock (_stateLock) _callStack.Push(gsFrame);
+                try
+                {
+                    var gsSig = await ExecuteStatementListAsync(frame.ProcedureStatements, frame, ct, startIp: gsIdx);
+                    if (gsSig.Kind == FlowSignalKind.EndProgram || gsSig.Kind == FlowSignalKind.RunProgram)
+                        return gsSig;
+                }
+                finally
+                {
+                    _activeKeyHandlers.Remove(k);
+                    lock (_stateLock)
+                    {
+                        if (_callStack.Count > 0 && _callStack.Peek() == gsFrame)
+                            _callStack.Pop();
+                    }
+                }
+            }
+            return FlowSignal.None;
+        }
+
+        private int MatchKeyTrap(string key)
+        {
+            if (key.Length == 2 && key[0] == '\0')
+            {
+                int ext = key[1];
+                int arrowTrap = ext switch
+                {
+                    72 => 11, // Up
+                    75 => 12, // Left
+                    77 => 13, // Right
+                    80 => 14, // Down
+                    _ => 0
+                };
+                if (arrowTrap > 0) return arrowTrap;
+                foreach (var kv in _userKeyDefs)
+                {
+                    if (kv.Value.ScanCode == ext) return kv.Key;
+                }
+                return 0;
+            }
+
+            if (key.Length == 1 && TryGetKeyScanCode(key[0], out int scan))
+            {
+                foreach (var kv in _userKeyDefs)
+                {
+                    if (kv.Value.ScanCode == scan) return kv.Key;
+                }
+            }
+            return 0;
+        }
+
+        private static bool TryGetKeyScanCode(char ch, out int scanCode)
+        {
+            scanCode = char.ToUpperInvariant(ch) switch
+            {
+                '\x1B' => 0x01, // ESC
+                '1' => 0x02, '2' => 0x03, '3' => 0x04, '4' => 0x05, '5' => 0x06,
+                '6' => 0x07, '7' => 0x08, '8' => 0x09, '9' => 0x0A, '0' => 0x0B,
+                '\b' => 0x0E, '\t' => 0x0F,
+                'Q' => 0x10, 'W' => 0x11, 'E' => 0x12, 'R' => 0x13, 'T' => 0x14,
+                'Y' => 0x15, 'U' => 0x16, 'I' => 0x17, 'O' => 0x18, 'P' => 0x19,
+                '\r' => 0x1C,
+                'A' => 0x1E, 'S' => 0x1F, 'D' => 0x20, 'F' => 0x21, 'G' => 0x22,
+                'H' => 0x23, 'J' => 0x24, 'K' => 0x25, 'L' => 0x26,
+                'Z' => 0x2C, 'X' => 0x2D, 'C' => 0x2E, 'V' => 0x2F, 'B' => 0x30,
+                'N' => 0x31, 'M' => 0x32,
+                ' ' => 0x39,
+                _ => 0
+            };
+            return scanCode != 0;
         }
 
         private async Task WaitWhilePausedAsync(CancellationToken ct)
@@ -1389,9 +1524,22 @@ namespace stoves3.basInt.csharp.conversion
                         if ((step >= 0 && cur > end + 1e-9) || (step < 0 && cur < end - 1e-9))
                             break;
 
-                        var sig = await ExecuteStatementListAsync(forStmt.Body, frame, ct);
-                        if (sig.Kind == FlowSignalKind.ExitFor) break;
-                        if (sig.Kind != FlowSignalKind.None) return sig;
+                        if (forStmt.Body.Count == 0)
+                        {
+                            await BeforeStatementAsync(forStmt, frame, ct);
+                            if (_onKeyHandlers.Count > 0)
+                            {
+                                var trapSig = await PumpKeyTrapsAsync(frame, forStmt.SourceLine, ct);
+                                if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
+                                    return trapSig;
+                            }
+                        }
+                        else
+                        {
+                            var sig = await ExecuteStatementListAsync(forStmt.Body, frame, ct);
+                            if (sig.Kind == FlowSignalKind.ExitFor) break;
+                            if (sig.Kind != FlowSignalKind.None) return sig;
+                        }
 
                         double updated = GetVariable(forStmt.LoopVar, frame).AsDouble() + step;
                         SetVariable(forStmt.LoopVar, QBasicValue.FromNumber(updated, varType), frame);
@@ -1403,8 +1551,21 @@ namespace stoves3.basInt.csharp.conversion
                     while (EvalExpr(whileStmt.Condition, frame).IsTruthy())
                     {
                         ct.ThrowIfCancellationRequested();
-                        var sig = await ExecuteStatementListAsync(whileStmt.Body, frame, ct);
-                        if (sig.Kind != FlowSignalKind.None) return sig;
+                        if (whileStmt.Body.Count == 0)
+                        {
+                            await BeforeStatementAsync(whileStmt, frame, ct);
+                            if (_onKeyHandlers.Count > 0)
+                            {
+                                var trapSig = await PumpKeyTrapsAsync(frame, whileStmt.SourceLine, ct);
+                                if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
+                                    return trapSig;
+                            }
+                        }
+                        else
+                        {
+                            var sig = await ExecuteStatementListAsync(whileStmt.Body, frame, ct);
+                            if (sig.Kind != FlowSignalKind.None) return sig;
+                        }
                     }
                     return FlowSignal.None;
 
@@ -1418,9 +1579,22 @@ namespace stoves3.basInt.csharp.conversion
                             if (doStmt.PreIsUntil ? cond : !cond) break;
                         }
 
-                        var sig = await ExecuteStatementListAsync(doStmt.Body, frame, ct);
-                        if (sig.Kind == FlowSignalKind.ExitDo) break;
-                        if (sig.Kind != FlowSignalKind.None) return sig;
+                        if (doStmt.Body.Count == 0)
+                        {
+                            await BeforeStatementAsync(doStmt, frame, ct);
+                            if (_onKeyHandlers.Count > 0)
+                            {
+                                var trapSig = await PumpKeyTrapsAsync(frame, doStmt.SourceLine, ct);
+                                if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
+                                    return trapSig;
+                            }
+                        }
+                        else
+                        {
+                            var sig = await ExecuteStatementListAsync(doStmt.Body, frame, ct);
+                            if (sig.Kind == FlowSignalKind.ExitDo) break;
+                            if (sig.Kind != FlowSignalKind.None) return sig;
+                        }
 
                         if (doStmt.PostCondition != null)
                         {
@@ -1453,6 +1627,101 @@ namespace stoves3.basInt.csharp.conversion
                     _errorHandlerLabel = onErr.TargetLabel;
                     _inErrorHandler = false;
                     return FlowSignal.None;
+
+                case KeyStmt keyStmt:
+                {
+                    switch (keyStmt.Action)
+                    {
+                        case "OFF":
+                        case "ON":
+                        case "LIST":
+                            return FlowSignal.None;
+                        case "TRAP_ON":
+                        {
+                            int k = EvalExpr(keyStmt.KeyNumber, frame).AsInt();
+                            _onKeyState[k] = 1;
+                            return FlowSignal.None;
+                        }
+                        case "TRAP_OFF":
+                        {
+                            int k = EvalExpr(keyStmt.KeyNumber, frame).AsInt();
+                            _onKeyState[k] = 0;
+                            return FlowSignal.None;
+                        }
+                        case "TRAP_STOP":
+                        {
+                            int k = EvalExpr(keyStmt.KeyNumber, frame).AsInt();
+                            _onKeyState[k] = 2;
+                            return FlowSignal.None;
+                        }
+                        case "DEFINE":
+                        {
+                            int k = EvalExpr(keyStmt.KeyNumber, frame).AsInt();
+                            if (k >= 15 && k <= 25 && keyStmt.ValueExpr != null)
+                            {
+                                string spec = EvalExpr(keyStmt.ValueExpr, frame).AsString();
+                                if (spec.Length >= 2)
+                                    _userKeyDefs[k] = (spec[0], spec[1]);
+                                else if (spec.Length == 1)
+                                    _userKeyDefs[k] = (0, spec[0]);
+                            }
+                            return FlowSignal.None;
+                        }
+                    }
+                    return FlowSignal.None;
+                }
+
+                case OnKeyStmt onKey:
+                {
+                    int k = EvalExpr(onKey.KeyNumber, frame).AsInt();
+                    if (string.IsNullOrEmpty(onKey.TargetLabel) || onKey.TargetLabel == "0")
+                        _onKeyHandlers.Remove(k);
+                    else
+                        _onKeyHandlers[k] = onKey.TargetLabel;
+                    return FlowSignal.None;
+                }
+
+                case OnBranchStmt onBranch:
+                {
+                    int idx = (int)Math.Round(EvalExpr(onBranch.IndexExpr, frame).AsDouble(), MidpointRounding.ToEven);
+                    if (idx < 1 || idx > onBranch.Targets.Count)
+                        return FlowSignal.None;
+                    string target = onBranch.Targets[idx - 1];
+                    if (!onBranch.IsGosub)
+                        return FlowSignal.Goto(target);
+
+                    if (frame.ProcedureLabelIndex != null && frame.ProcedureLabelIndex.TryGetValue(target, out int brIdx))
+                    {
+                        var gsFrame = new ExecutionFrame
+                        {
+                            ProcedureName = target,
+                            Kind = "GOSUB",
+                            CurrentBasLine = stmt.SourceLine,
+                            ReturnBasLine = stmt.SourceLine
+                        };
+                        lock (_stateLock) _callStack.Push(gsFrame);
+                        try
+                        {
+                            var gsSig = await ExecuteStatementListAsync(frame.ProcedureStatements, frame, ct, startIp: brIdx);
+                            if (gsSig.Kind == FlowSignalKind.GosubReturn)
+                            {
+                                return string.IsNullOrEmpty(gsSig.TargetLabel)
+                                    ? FlowSignal.None
+                                    : FlowSignal.Goto(gsSig.TargetLabel);
+                            }
+                            return gsSig;
+                        }
+                        finally
+                        {
+                            lock (_stateLock)
+                            {
+                                if (_callStack.Count > 0 && _callStack.Peek() == gsFrame)
+                                    _callStack.Pop();
+                            }
+                        }
+                    }
+                    throw new InvalidOperationException($"ON...GOSUB target label not found: {target}");
+                }
 
                 case ResumeStmt res:
                     if (res.IsNext) return FlowSignal.ResumeNext;
@@ -3314,7 +3583,9 @@ namespace stoves3.basInt.csharp.conversion
 
                     if (QBasicLibrary.IsBuiltInFunction(upper))
                     {
-                        var result = _lib.InvokeFunction(upper, argVals, _host, _fileManager);
+                        var result = (upper == "INKEY$" && _deferredKeys.Count > 0)
+                            ? QBasicValue.FromString(_deferredKeys.Dequeue())
+                            : _lib.InvokeFunction(upper, argVals, _host, _fileManager);
                         if (upper == "INKEY$")
                         {
                             if (string.IsNullOrEmpty(result.AsString()))
@@ -3423,7 +3694,7 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     var dt = ParseExplicitType(f.TypeName, f.Name);
                     inst.Fields[f.Name] = dt == QBasicDataType.String
-                        ? QBasicValue.FromString("")
+                        ? QBasicValue.FromString(f.FixedStringLength > 0 ? new string(' ', f.FixedStringLength) : "")
                         : QBasicValue.FromNumber(0, dt);
                 }
             }
@@ -3546,7 +3817,20 @@ namespace stoves3.basInt.csharp.conversion
                     dt = _program.ResolveDefaultType(fieldName);
                 }
             }
-            udt.Fields[targetField] = val.CoerceTo(dt);
+            var coerced = val.CoerceTo(dt);
+            if (dt == QBasicDataType.String && !string.IsNullOrEmpty(udt.TypeName) &&
+                _program.UserTypes.TryGetValue(udt.TypeName, out var typeDef))
+            {
+                var fieldDef = typeDef.Fields.FirstOrDefault(f => f.Name.Equals(targetField, StringComparison.OrdinalIgnoreCase));
+                if (fieldDef != null && fieldDef.FixedStringLength > 0)
+                {
+                    string raw = coerced.AsString();
+                    if (raw.Length > fieldDef.FixedStringLength) raw = raw.Substring(0, fieldDef.FixedStringLength);
+                    else if (raw.Length < fieldDef.FixedStringLength) raw = raw.PadRight(fieldDef.FixedStringLength, ' ');
+                    coerced = QBasicValue.FromString(raw);
+                }
+            }
+            udt.Fields[targetField] = coerced;
         }
 
         private bool IsGlobalScope(ExecutionFrame frame, string key) =>
