@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace stoves3.basInt.csharp.core
 {
@@ -19,6 +20,8 @@ namespace stoves3.basInt.csharp.core
         // General registers (stored as 16-bit values)
         public int AX, BX, CX, DX, SI, DI, BP, SP, IP, CS, DS, ES, SS, Flags = 0x0202;
 
+        /// <summary>Optional direct 1 MB RAM array for zero-delegate DGROUP (0x5000) and stack (0x8D00/0x8F00) reads/writes.</summary>
+        public byte[] DirectRam;
         public Func<int, int, byte> Read8 = (s, o) => 0;
         public Action<int, int, byte> Write8 = (s, o, v) => { };
         /// <summary>Optional bulk reader (segment, offset, dest, len) used by REP MOVS for speed.</summary>
@@ -39,6 +42,7 @@ namespace stoves3.basInt.csharp.core
         private bool _rep, _repZ;
 
         // ---------------------------------------------------------------- helpers
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int P16(int v) => v & 0xFFFF;
         public int Reg16(int i) => i switch { 0 => AX, 1 => CX, 2 => DX, 3 => BX, 4 => SP, 5 => BP, 6 => SI, _ => DI };
         public void SetReg16(int i, int v)
@@ -68,11 +72,36 @@ namespace stoves3.basInt.csharp.core
         private bool GetFlag(int f) => (Flags & f) != 0;
         private void SetFlag(int f, bool on) { if (on) Flags |= f; else Flags &= ~f; }
 
-        private int Fetch8() { int v = Read8(CS, IP); IP = P16(IP + 1); return v; }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int Fetch8() { int v = Rd8(CS, IP); IP = P16(IP + 1); return v; }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int Fetch16() { int lo = Fetch8(); int hi = Fetch8(); return lo | (hi << 8); }
-        private int Rd8(int seg, int off) => Read8(seg & 0xFFFF, off & 0xFFFF);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int Rd8(int seg, int off)
+        {
+            int s = seg & 0xFFFF;
+            int o = off & 0xFFFF;
+            var ram = DirectRam;
+            if (ram != null && (s == 0x5000 || s == 0x8F00 || s == 0x8D00))
+                return ram[(s << 4) + o];
+            return Read8(s, o);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int Rd16(int seg, int off) => Rd8(seg, off) | (Rd8(seg, off + 1) << 8);
-        private void Wr8(int seg, int off, int v) => Write8(seg & 0xFFFF, off & 0xFFFF, (byte)v);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void Wr8(int seg, int off, int v)
+        {
+            int s = seg & 0xFFFF;
+            int o = off & 0xFFFF;
+            var ram = DirectRam;
+            if (ram != null && (s == 0x5000 || s == 0x8F00 || s == 0x8D00))
+            {
+                ram[(s << 4) + o] = (byte)v;
+                return;
+            }
+            Write8(s, o, (byte)v);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Wr16(int seg, int off, int v) { Wr8(seg, off, v); Wr8(seg, off + 1, v >> 8); }
 
         public void Push(int v) { SP = P16(SP - 2); Wr16(SS, SP, v); }
@@ -118,6 +147,19 @@ namespace stoves3.basInt.csharp.core
         private int ReadReg(bool word) => word ? Reg16(_reg) : Reg8(_reg);
         private void WriteReg(bool word, int v) { if (word) SetReg16(_reg, v); else SetReg8(_reg, v); }
 
+        private static readonly bool[] ParityTable = BuildParityTable();
+        private static bool[] BuildParityTable()
+        {
+            var t = new bool[256];
+            for (int i = 0; i < 256; i++)
+            {
+                int v = i, bits = 0;
+                while (v != 0) { bits += v & 1; v >>= 1; }
+                t[i] = (bits & 1) == 0;
+            }
+            return t;
+        }
+
         // ---------------------------------------------------------------- ALU
         private void SetSzp(int r, bool word)
         {
@@ -125,8 +167,7 @@ namespace stoves3.basInt.csharp.core
             r &= mask;
             SetFlag(FlagZF, r == 0);
             SetFlag(FlagSF, (r & (word ? 0x8000 : 0x80)) != 0);
-            int low = r & 0xFF; int bits = 0; while (low != 0) { bits += low & 1; low >>= 1; }
-            SetFlag(FlagPF, (bits & 1) == 0);
+            SetFlag(FlagPF, ParityTable[r & 0xFF]);
         }
 
         private int Alu(int op, int a, int b, bool word)
@@ -208,12 +249,27 @@ namespace stoves3.basInt.csharp.core
             return (cc & 1) != 0 ? !r : r;
         }
 
+        /// <summary>Resets general registers and flags for clean reuse of a cached X86Cpu instance.</summary>
+        public void ResetState()
+        {
+            AX = BX = CX = DX = SI = DI = BP = SP = IP = CS = DS = ES = SS = 0;
+            Flags = 0x0202;
+            _segOverride = -1;
+            _rep = false;
+            _repZ = false;
+            LastError = null;
+        }
+
         // ---------------------------------------------------------------- control transfer entry points
         /// <summary>Calls <c>seg:off</c> as a far routine on the given stack with the supplied (left-to-right) word arguments pushed QuickBASIC-style, and runs until it returns.</summary>
-        public bool CallFar(int seg, int off, int stackSeg, int stackTop, int[] pushedWords)
+        public bool CallFar(int seg, int off, int stackSeg, int stackTop, int[] pushedWords) =>
+            CallFar(seg, off, stackSeg, stackTop, pushedWords, pushedWords?.Length ?? 0);
+
+        /// <summary>Zero-allocation CallFar overload taking an explicit argument count from a reusable buffer.</summary>
+        public bool CallFar(int seg, int off, int stackSeg, int stackTop, int[] pushedWords, int pushedCount)
         {
             SS = stackSeg & 0xFFFF; SP = stackTop & 0xFFFF;
-            foreach (int w in pushedWords) Push(w);
+            for (int i = 0; i < pushedCount; i++) Push(pushedWords[i]);
             Push(SentinelSegment); Push(0); // far return address: CS pushed first, IP last (RETF pops IP then CS)
             CS = seg & 0xFFFF; IP = off & 0xFFFF;
             return RunUntilSentinel();

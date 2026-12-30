@@ -155,7 +155,9 @@ namespace stoves3.basInt.csharp.core
     public class PcMemoryMap
     {
         private readonly object _lock = new object();
-        private readonly Dictionary<int, byte> _ram = new Dictionary<int, byte>();
+        private readonly byte[] _ram = new byte[0x100000];
+        /// <summary>Direct 1 MB conventional RAM backing array for high-speed DGROUP/stack access by X86Cpu.</summary>
+        public byte[] RawRam => _ram;
         private readonly Dictionary<int, int> _dosAllocations = new Dictionary<int, int>(); // segment -> paragraphs
         private readonly byte[] _scanCodesDown = new byte[129];
         private byte _keyboardLockFlags; // Bits 4..7 of 0040:0017h (Scroll/Num/Caps/Ins)
@@ -196,7 +198,7 @@ namespace stoves3.basInt.csharp.core
         {
             lock (_lock)
             {
-                _ram.Clear();
+                Array.Clear(_ram, 0, _ram.Length);
                 _dosAllocations.Clear();
                 // Physical keys currently held remain held across a program (re)start.
                 _keyboardLockFlags = 0x20; // Default IBM PC boot state: NumLock ON, CapsLock OFF
@@ -294,7 +296,27 @@ namespace stoves3.basInt.csharp.core
         private byte ReadPhysicalRaw(int phys)
         {
             if (VirtualEms.IsFrameAddress(phys)) return Ems.Read(phys);
-            lock (_lock) { return _ram.TryGetValue(phys, out byte v) ? v : (byte)0; }
+            return _ram[phys & 0xFFFFF];
+        }
+
+        /// <summary>Fast direct conventional RAM read (bypasses BIOS/VRAM hooks; caller knows address is plain RAM such as DGROUP or stack).</summary>
+        public byte ReadRamByteDirect(int phys) => _ram[phys & 0xFFFFF];
+
+        /// <summary>Fast bulk write into conventional RAM (DGROUP string bindings, etc.).</summary>
+        public void WriteRamBlock(int segment, int offset, byte[] data, int length)
+        {
+            if (data == null || length <= 0) return;
+            int phys = ToPhysicalAddress(segment, offset);
+            int count = Math.Min(length, data.Length);
+            if (phys + count <= _ram.Length)
+            {
+                System.Buffer.BlockCopy(data, 0, _ram, phys, count);
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                    _ram[(phys + i) & 0xFFFFF] = data[i];
+            }
         }
 
         /// <summary>Segment of a user-installed (not BIOS/HLE) INT 9 handler that was placed directly in the vector table, or -1.</summary>
@@ -331,8 +353,8 @@ namespace stoves3.basInt.csharp.core
         private (int, int) GetInterruptVectorUnlocked(byte n)
         {
             int a = n * 4;
-            int off = (_ram.TryGetValue(a, out byte b0) ? b0 : 0) | ((_ram.TryGetValue(a + 1, out byte b1) ? b1 : 0) << 8);
-            int seg = (_ram.TryGetValue(a + 2, out byte b2) ? b2 : 0) | ((_ram.TryGetValue(a + 3, out byte b3) ? b3 : 0) << 8);
+            int off = _ram[a] | (_ram[a + 1] << 8);
+            int seg = _ram[a + 2] | (_ram[a + 3] << 8);
             return (seg, off);
         }
 
@@ -354,10 +376,8 @@ namespace stoves3.basInt.csharp.core
             lock (_lock)
             {
                 int ivtAddr = intNum * 4;
-                int off = (_ram.TryGetValue(ivtAddr, out byte b0) ? b0 : 0) |
-                          ((_ram.TryGetValue(ivtAddr + 1, out byte b1) ? b1 : 0) << 8);
-                int seg = (_ram.TryGetValue(ivtAddr + 2, out byte b2) ? b2 : 0) |
-                          ((_ram.TryGetValue(ivtAddr + 3, out byte b3) ? b3 : 0) << 8);
+                int off = _ram[ivtAddr] | (_ram[ivtAddr + 1] << 8);
+                int seg = _ram[ivtAddr + 2] | (_ram[ivtAddr + 3] << 8);
                 return (seg, off);
             }
         }
@@ -595,15 +615,19 @@ namespace stoves3.basInt.csharp.core
                 return host.Screen.ReadTextMemoryByte(phys - 0xB8000);
             }
 
-            lock (_lock)
-            {
-                return _ram.TryGetValue(phys, out byte val) ? val : (byte)0;
-            }
+            return _ram[phys];
         }
 
         public void WriteByte(int segment, int offset, byte value, IQBasicHost host)
         {
             int phys = ToPhysicalAddress(segment, offset);
+
+            // Fast path for plain conventional RAM above BIOS Data Area (e.g. DGROUP 0x50000, stack 0x8F000)
+            if (phys >= 0x00500 && phys < 0xA0000)
+            {
+                _ram[phys] = value;
+                return;
+            }
 
             // BIOS Keyboard Status Flags Byte 1 (0040:0017 / 0000:0417) — e.g. DEFSG_EX.BAS CapsLock toggle!
             if (phys == 0x00417)
@@ -632,10 +656,10 @@ namespace stoves3.basInt.csharp.core
                 return;
             }
 
-            lock (_lock)
+            _ram[phys] = value;
+            if (phys >= 0x00024 && phys <= 0x00027)
             {
-                _ram[phys] = value;
-                if (phys >= 0x00024 && phys <= 0x00027)
+                lock (_lock)
                 {
                     var (s9, o9) = GetInterruptVectorUnlocked(0x09);
                     bool hasRaw = s9 != 0 && s9 != 0xF000 && _customIsr9Segment == 0;
@@ -803,7 +827,7 @@ namespace stoves3.basInt.csharp.core
                     }
                     return true;
                 case 0x00418: // Keyboard status flags byte 2
-                    lock (_lock) val = _ram.TryGetValue(phys, out byte b18) ? b18 : (byte)0;
+                    val = _ram[phys];
                     return true;
                 case 0x00449: // Current BIOS video mode (e.g. 0x13 = 19 for SCREEN 13)
                     val = MapQBasicScreenToBiosMode(screen?.ScreenModeNumber ?? 0);

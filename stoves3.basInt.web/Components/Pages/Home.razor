@@ -145,7 +145,7 @@
     <main class="workspace-main @(_showCodePanel ? "" : "is-code-hidden") @(_showInternals ? "" : "is-internals-hidden")" id="workspace-main">
         <div class="left-column" id="left-column-host">
             <div class="crt-and-config-pane">
-                <CrtViewer Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
+                <CrtViewer @ref="_crtViewer" Session="Session" Status="@(_telemetry?.Status ?? ExecutionStatus.Ready)" />
                 <SystemConfigBar Session="Session" ConfigChanged="OnConfigChangedAsync" />
             </div>
 
@@ -225,15 +225,22 @@
 </div>
 
 @code {
+    private CrtViewer _crtViewer;
     private MachineTelemetrySnapshot _telemetry;
     private bool _showInternals = true;
     private bool _showCodePanel = true;
+    private bool _splitterLayoutDirty = true;
     private bool _showIssueModal;
     private bool _isUploading;
     private ImportProgressReport _activeProgress;
     private string _toastMessage;
     private System.Timers.Timer _uiRefreshTimer;
     private volatile bool _dirty = true;
+    private int _uiTickBusy;
+    private long _lastFullUiTickMs;
+    private int _lastUiScreenMode = -1;
+    private ExecutionStatus _lastUiStatus = ExecutionStatus.Ready;
+    private bool _lastUiWaitingForInput;
 
     protected override void OnInitialized()
     {
@@ -244,20 +251,52 @@
         Session.MidiRequested += HandleMidiAsync;
         Session.MidiStopRequested += HandleMidiStopAsync;
         _telemetry = Session.GetTelemetry();
+        _lastUiScreenMode = Session.Screen.ScreenModeNumber;
+        _lastUiStatus = _telemetry?.Status ?? ExecutionStatus.Ready;
+        _lastUiWaitingForInput = Session.IsWaitingForLineInput;
+        _lastFullUiTickMs = Environment.TickCount64;
 
-        _uiRefreshTimer = new System.Timers.Timer(70);
-        int idleTick = 0;
+        _uiRefreshTimer = new System.Timers.Timer(33);
         _uiRefreshTimer.Elapsed += async (_, _) =>
         {
-            bool running = Session.Interpreter?.Status == ExecutionStatus.Running;
-            if (!_dirty && (!running || (++idleTick & 1) != 0)) return;
-            _dirty = false;
-            _telemetry = Session.GetTelemetry();
+            if (System.Threading.Interlocked.Exchange(ref _uiTickBusy, 1) != 0) return;
             try
             {
+                var status = Session.Interpreter?.Status ?? ExecutionStatus.Ready;
+                bool running = status == ExecutionStatus.Running;
+                int screenMode = Session.Screen.ScreenModeNumber;
+                bool isGfx = Session.Screen.IsGraphicsMode;
+                bool waiting = Session.IsWaitingForLineInput;
+                long nowMs = Environment.TickCount64;
+
+                bool structuralChange = status != _lastUiStatus || screenMode != _lastUiScreenMode || waiting != _lastUiWaitingForInput;
+                bool fullRefreshDue = structuralChange || (running ? (nowMs - _lastFullUiTickMs) >= 240 : _dirty);
+
+                if (running && isGfx && !fullRefreshDue)
+                {
+                    if (_dirty)
+                    {
+                        _dirty = false;
+                        await InvokeAsync(() => _crtViewer != null ? _crtViewer.PushGraphicsFrameAsync() : Task.CompletedTask);
+                    }
+                    return;
+                }
+
+                if (!_dirty && !fullRefreshDue) return;
+
+                _dirty = false;
+                _lastFullUiTickMs = nowMs;
+                _lastUiScreenMode = screenMode;
+                _lastUiStatus = status;
+                _lastUiWaitingForInput = waiting;
+                _telemetry = Session.GetTelemetry();
                 await InvokeAsync(StateHasChanged);
             }
             catch { }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _uiTickBusy, 0);
+            }
         };
         _uiRefreshTimer.Start();
     }
@@ -273,21 +312,25 @@
             }
             catch { }
         }
-        if (_showCodePanel)
+        if (firstRender || _splitterLayoutDirty)
         {
-            try
+            _splitterLayoutDirty = false;
+            if (_showCodePanel)
             {
-                await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "main-split-handle", "workspace-main", "--left-pane-pct", 28, 76, 52);
+                try
+                {
+                    await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "main-split-handle", "workspace-main", "--left-pane-pct", 28, 76, 52);
+                }
+                catch { }
             }
-            catch { }
-        }
-        else if (_showInternals)
-        {
-            try
+            else if (_showInternals)
             {
-                await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "internals-split-handle", "left-column-host", "--crt-pane-pct", 28, 76, 52);
+                try
+                {
+                    await JS.InvokeVoidAsync("qbasicStudio.initSplitter", "internals-split-handle", "left-column-host", "--crt-pane-pct", 28, 76, 52);
+                }
+                catch { }
             }
-            catch { }
         }
     }
 
@@ -565,8 +608,17 @@
         }
     }
 
-    private void ToggleInternals() => _showInternals = !_showInternals;
-    private void ToggleCodePanel() => _showCodePanel = !_showCodePanel;
+    private void ToggleInternals()
+    {
+        _showInternals = !_showInternals;
+        _splitterLayoutDirty = true;
+    }
+
+    private void ToggleCodePanel()
+    {
+        _showCodePanel = !_showCodePanel;
+        _splitterLayoutDirty = true;
+    }
 
     private static string FormatStatus(ExecutionStatus status) => status switch
     {

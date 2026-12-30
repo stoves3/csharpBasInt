@@ -232,19 +232,29 @@ window.qbasicStudio = {
         } catch (e) { }
     },
 
+    _isLittleEndian: (new Uint8Array(new Uint32Array([0x11223344]).buffer))[0] === 0x44,
+
+    _rebuildPalette32: function (cache, paletteRgb) {
+        cache.palette = paletteRgb;
+        const pal32 = cache.pal32 || (cache.pal32 = new Uint32Array(256));
+        if (this._isLittleEndian) {
+            for (let i = 0, p = 0; i < 256; i++, p += 3) {
+                pal32[i] = (0xFF000000 | (paletteRgb[p + 2] << 16) | (paletteRgb[p + 1] << 8) | paletteRgb[p]) >>> 0;
+            }
+        } else {
+            for (let i = 0, p = 0; i < 256; i++, p += 3) {
+                pal32[i] = (((paletteRgb[p] << 24) | (paletteRgb[p + 1] << 16) | (paletteRgb[p + 2] << 8) | 0xFF) >>> 0);
+            }
+        }
+    },
+
     _flushIndexedToCanvas: function (canvasId) {
         const cache = this._gfxCache[canvasId];
-        if (!cache || !cache.pixels || !cache.palette) return;
-        const { ctx, imgData, pixels, palette, width, height } = cache;
-        const dst = imgData.data;
+        if (!cache || !cache.pixels || !cache.pal32) return;
+        const { ctx, imgData, dst32, pixels, pal32, width, height } = cache;
         const len = Math.min(pixels.length, width * height);
         for (let i = 0; i < len; i++) {
-            const p = pixels[i] * 3;
-            const d = i << 2;
-            dst[d] = palette[p];
-            dst[d + 1] = palette[p + 1];
-            dst[d + 2] = palette[p + 2];
-            dst[d + 3] = 255;
+            dst32[i] = pal32[pixels[i]];
         }
         ctx.putImageData(imgData, 0, 0);
     },
@@ -259,12 +269,16 @@ window.qbasicStudio = {
             if (!cache || cache.canvas !== canvas || cache.width !== width || cache.height !== height) {
                 const ctx = canvas.getContext('2d');
                 if (!ctx) return false;
-                cache = { canvas, ctx, width, height, imgData: ctx.createImageData(width, height), pixels: null, palette: null };
+                const imgData = ctx.createImageData(width, height);
+                const dst32 = new Uint32Array(imgData.data.buffer);
+                cache = { canvas, ctx, width, height, imgData, dst32, pixels: null, palette: null, pal32: null };
                 this._gfxCache[canvasId] = cache;
             }
             cache.pixels = pixels;
-            if (paletteRgb && paletteRgb.length >= 768) cache.palette = paletteRgb;
-            if (!cache.palette) return false;
+            if (paletteRgb && paletteRgb.length >= 768) {
+                this._rebuildPalette32(cache, paletteRgb);
+            }
+            if (!cache.pal32) return false;
             this._flushIndexedToCanvas(canvasId);
             return true;
         } catch (e) {
@@ -277,7 +291,7 @@ window.qbasicStudio = {
             const canvas = document.getElementById(canvasId);
             const cache = this._gfxCache[canvasId];
             if (!canvas || !cache || cache.canvas !== canvas || !cache.pixels || !paletteRgb || paletteRgb.length < 768) return false;
-            cache.palette = paletteRgb;
+            this._rebuildPalette32(cache, paletteRgb);
             this._flushIndexedToCanvas(canvasId);
             return true;
         } catch (e) {

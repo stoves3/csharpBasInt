@@ -20,12 +20,31 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<int, DosInt21File> _dosInt21Handles = new();
         private int _nextDosInt21Handle = 5;
         private readonly Dictionary<string, int> _dgroupSlotCapacity = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _dgroupLastString = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<(string ArrName, int Index), (int Offset, int Capacity, string LastValue)> _dgroupArr1DCache = new();
+        private X86Cpu _reusableCpu;
+        private readonly int[] _callAbsArgBuf = new int[16];
+        private int _cachedArrSeg = -1;
+        private ArrayStorage _cachedArr;
+        private int _cachedArrSeg2 = -1;
+        private ArrayStorage _cachedArr2;
+
+        private void ClearArraySegmentCache()
+        {
+            _cachedArrSeg = -1;
+            _cachedArr = null;
+            _cachedArrSeg2 = -1;
+            _cachedArr2 = null;
+        }
 
         private void ResetMachineState()
         {
             _dosInt21Handles.Clear();
             _nextDosInt21Handle = 5;
             _dgroupSlotCapacity.Clear();
+            _dgroupLastString.Clear();
+            _dgroupArr1DCache.Clear();
+            ClearArraySegmentCache();
             _memory.Audio.Sink = _host.AudioSink;
         }
 
@@ -33,8 +52,22 @@ namespace stoves3.basInt.csharp.conversion
         {
             int s = seg & 0xFFFF;
             int o = off & 0xFFFF;
-            if (_segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            if (s == _cachedArrSeg && _cachedArr != null)
+                return _cachedArr.ReadRawByte(o);
+            if (s == _cachedArrSeg2 && _cachedArr2 != null)
+                return _cachedArr2.ReadRawByte(o);
+            // Fast path: DGROUP (0x5000) and x86 stacks (0x8D00 / 0x8F00) are plain conventional RAM
+            if (s == 0x5000 || s == 0x8F00 || s == 0x8D00)
+                return _memory.ReadRamByteDirect((s << 4) + o);
+            if (s != 0xA000 && s != 0xD000 &&
+                _segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            {
+                _cachedArrSeg2 = _cachedArrSeg;
+                _cachedArr2 = _cachedArr;
+                _cachedArrSeg = s;
+                _cachedArr = arr;
                 return arr.ReadRawByte(o);
+            }
             return _memory.ReadByte(s, o, _host);
         }
 
@@ -42,8 +75,23 @@ namespace stoves3.basInt.csharp.conversion
         {
             int s = seg & 0xFFFF;
             int o = off & 0xFFFF;
-            if (_segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            if (s == _cachedArrSeg && _cachedArr != null)
             {
+                _cachedArr.WriteRawByte(o, val);
+                return;
+            }
+            if (s == _cachedArrSeg2 && _cachedArr2 != null)
+            {
+                _cachedArr2.WriteRawByte(o, val);
+                return;
+            }
+            if (s != 0x5000 && s != 0x8F00 && s != 0x8D00 && s != 0xA000 && s != 0xD000 &&
+                _segmentToArray.TryGetValue(s, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
+            {
+                _cachedArrSeg2 = _cachedArrSeg;
+                _cachedArr2 = _cachedArr;
+                _cachedArrSeg = s;
+                _cachedArr = arr;
                 arr.WriteRawByte(o, val);
                 return;
             }
@@ -111,6 +159,7 @@ namespace stoves3.basInt.csharp.conversion
 
         private X86Cpu CreateCpu() => new()
         {
+            DirectRam = _memory.RawRam,
             Read8 = MemRead8,
             Write8 = MemWrite8,
             ReadBlock = MemReadBlock,
@@ -120,6 +169,20 @@ namespace stoves3.basInt.csharp.conversion
             GetVector = n => _memory.GetInterruptVector((byte)n),
             SoftwareInterrupt = HandleCpuSoftwareInterrupt
         };
+
+        private X86Cpu GetReusableCpu()
+        {
+            if (_reusableCpu == null)
+            {
+                _reusableCpu = CreateCpu();
+            }
+            else
+            {
+                _reusableCpu.ResetState();
+                _reusableCpu.MaxInstructions = 60_000_000;
+            }
+            return _reusableCpu;
+        }
 
         private bool HandleCpuSoftwareInterrupt(X86Cpu cpu, int intNum)
         {
@@ -146,8 +209,8 @@ namespace stoves3.basInt.csharp.conversion
             int entryOffset = EvalExpr(args[^1], callerFrame).AsInt() & 0xFFFF;
 
             int argCount = args.Count - 1;
-            var pushedWords = new int[argCount];
-            var writebacks = new List<(int TempOff, string VarName, string ArrName, int[] Indices)>();
+            int[] pushedWords = argCount <= _callAbsArgBuf.Length ? _callAbsArgBuf : new int[argCount];
+            List<(int TempOff, string VarName, string ArrName, int[] Indices)> writebacks = null;
             int tempBase = 0x0400; // Scratch area in DGROUP (0x5000) below _nextDgroupOffset (0x2000)
 
             for (int i = 0; i < argCount; i++)
@@ -161,29 +224,31 @@ namespace stoves3.basInt.csharp.conversion
 
                 int tempOff = tempBase + i * 4;
                 int val = EvalExpr(arg, callerFrame).AsInt();
-                MemWrite8(0x5000, tempOff, (byte)(val & 0xFF));
-                MemWrite8(0x5000, tempOff + 1, (byte)((val >> 8) & 0xFF));
+                _memory.WriteByte(0x5000, tempOff, (byte)(val & 0xFF), _host);
+                _memory.WriteByte(0x5000, tempOff + 1, (byte)((val >> 8) & 0xFF), _host);
                 pushedWords[i] = tempOff;
 
                 if (arg is VariableExpr ve)
                 {
+                    writebacks ??= new List<(int, string, string, int[])>(4);
                     writebacks.Add((tempOff, ve.Name, null, null));
                 }
                 else if (arg is CallOrArrayExpr ae && _arrays.ContainsKey(ae.Name))
                 {
+                    writebacks ??= new List<(int, string, string, int[])>(4);
                     int[] indices = ae.Arguments.Select(a => EvalExpr(a, callerFrame).AsInt()).ToArray();
                     writebacks.Add((tempOff, null, ae.Name, indices));
                 }
             }
 
-            var cpu = CreateCpu();
+            var cpu = GetReusableCpu();
             cpu.DS = 0x5000;
             cpu.ES = 0x5000;
             // Stack top at 8F00:FFFE (phys 9EFFE) — safely in conventional RAM below VGA VRAM (A0000h-AFFFFh).
-            if (!cpu.CallFar(_currentDefSeg, entryOffset, 0x8F00, 0xFFFE, pushedWords))
+            if (!cpu.CallFar(_currentDefSeg, entryOffset, 0x8F00, 0xFFFE, pushedWords, argCount))
                 throw new InvalidOperationException(cpu.LastError ?? $"CALL ABSOLUTE(&H{entryOffset:X4}) failed.");
 
-            if (argCount == 6 && writebacks.Count == 0)
+            if (argCount == 6 && writebacks == null)
             {
                 RecordSlicedSpriteIfValid(
                     pushedWords[0], pushedWords[1],
@@ -191,20 +256,23 @@ namespace stoves3.basInt.csharp.conversion
                     pushedWords[4], pushedWords[5]);
             }
 
-            foreach (var wb in writebacks)
+            if (writebacks != null)
             {
-                int lo = MemRead8(0x5000, wb.TempOff);
-                int hi = MemRead8(0x5000, wb.TempOff + 1);
-                short sVal = unchecked((short)(lo | (hi << 8)));
-                if (wb.VarName != null)
+                foreach (var wb in writebacks)
                 {
-                    var cur = GetVariable(wb.VarName, callerFrame);
-                    if (cur.IsNumeric)
-                        SetVariable(wb.VarName, QBasicValue.FromNumber(sVal, cur.DataType), callerFrame);
-                }
-                else if (wb.ArrName != null && _arrays.TryGetValue(wb.ArrName, out var arr) && arr.ElementType != QBasicDataType.String)
-                {
-                    SetArrayElement(wb.ArrName, wb.Indices, QBasicValue.FromNumber(sVal, arr.ElementType));
+                    int lo = _memory.ReadRamByteDirect(0x50000 + wb.TempOff);
+                    int hi = _memory.ReadRamByteDirect(0x50000 + wb.TempOff + 1);
+                    short sVal = unchecked((short)(lo | (hi << 8)));
+                    if (wb.VarName != null)
+                    {
+                        var cur = GetVariable(wb.VarName, callerFrame);
+                        if (cur.IsNumeric)
+                            SetVariable(wb.VarName, QBasicValue.FromNumber(sVal, cur.DataType), callerFrame);
+                    }
+                    else if (wb.ArrName != null && _arrays.TryGetValue(wb.ArrName, out var arr) && arr.ElementType != QBasicDataType.String)
+                    {
+                        SetArrayElement(wb.ArrName, wb.Indices, QBasicValue.FromNumber(sVal, arr.ElementType));
+                    }
                 }
             }
         }
@@ -224,8 +292,51 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private int BindStringArrayElement1DToDgroup(string arrName, int index)
+        {
+            string key = CanonicalVarKey(arrName);
+            string currentVal = GetArrayElement1D(arrName, index).AsString();
+            int byteLen = currentVal.Length;
+            var cacheKey = (key, index);
+
+            int offset;
+            bool unchanged = false;
+            lock (_stateLock)
+            {
+                if (_dgroupArr1DCache.TryGetValue(cacheKey, out var cached) && byteLen + 1 <= cached.Capacity)
+                {
+                    offset = cached.Offset;
+                    if (ReferenceEquals(cached.LastValue, currentVal))
+                    {
+                        unchanged = true;
+                    }
+                    else
+                    {
+                        _dgroupArr1DCache[cacheKey] = (offset, cached.Capacity, currentVal);
+                    }
+                }
+                else
+                {
+                    int alloc = Math.Max(64, ((byteLen + 16) / 16) * 16);
+                    offset = _nextDgroupOffset;
+                    _nextDgroupOffset += alloc;
+                    _dgroupArr1DCache[cacheKey] = (offset, alloc, currentVal);
+                }
+            }
+
+            if (!unchanged)
+            {
+                byte[] raw = QBasicLibrary.StringToFixedBytes(currentVal, byteLen);
+                _memory.WriteRamBlock(0x5000, offset, raw, raw.Length);
+                _memory.WriteByte(0x5000, offset + raw.Length, 0, _host);
+            }
+            return offset;
+        }
+
         private int BindStringArrayElementToDgroup(string arrName, int[] indices)
         {
+            if (indices.Length == 1)
+                return BindStringArrayElement1DToDgroup(arrName, indices[0]);
             string key = CanonicalVarKey(arrName);
             string idxKey = string.Join(",", indices);
             string bindingKey = $"ARR:{key}[{idxKey}]";
@@ -233,23 +344,38 @@ namespace stoves3.basInt.csharp.conversion
             int byteLen = currentVal.Length;
 
             int offset;
+            bool unchanged = false;
             lock (_stateLock)
             {
-                if (!_varToDgroupOffset.TryGetValue(bindingKey, out offset) ||
-                    (_dgroupSlotCapacity.TryGetValue(bindingKey, out int cap) && byteLen + 1 > cap))
+                if (_varToDgroupOffset.TryGetValue(bindingKey, out offset) &&
+                    (!_dgroupSlotCapacity.TryGetValue(bindingKey, out int cap) || byteLen + 1 <= cap))
+                {
+                    if (_dgroupLastString.TryGetValue(bindingKey, out var prevStr) && ReferenceEquals(prevStr, currentVal))
+                    {
+                        unchanged = true;
+                    }
+                    else
+                    {
+                        _dgroupLastString[bindingKey] = currentVal;
+                    }
+                }
+                else
                 {
                     int alloc = Math.Max(64, ((byteLen + 16) / 16) * 16);
                     offset = _nextDgroupOffset;
                     _nextDgroupOffset += alloc;
                     _varToDgroupOffset[bindingKey] = offset;
                     _dgroupSlotCapacity[bindingKey] = alloc;
+                    _dgroupLastString[bindingKey] = currentVal;
                 }
             }
 
-            byte[] raw = QBasicLibrary.StringToFixedBytes(currentVal, byteLen);
-            for (int i = 0; i < raw.Length; i++)
-                _memory.WriteByte(0x5000, offset + i, raw[i], _host);
-            _memory.WriteByte(0x5000, offset + raw.Length, 0, _host);
+            if (!unchanged)
+            {
+                byte[] raw = QBasicLibrary.StringToFixedBytes(currentVal, byteLen);
+                _memory.WriteRamBlock(0x5000, offset, raw, raw.Length);
+                _memory.WriteByte(0x5000, offset + raw.Length, 0, _host);
+            }
             return offset;
         }
 

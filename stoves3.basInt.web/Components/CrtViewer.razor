@@ -187,6 +187,11 @@
             catch { }
         }
 
+        await PushGraphicsFrameAsync();
+    }
+
+    public async Task PushGraphicsFrameAsync()
+    {
         if (_isRenderingGfx)
         {
             _gfxRetryNeeded = true;

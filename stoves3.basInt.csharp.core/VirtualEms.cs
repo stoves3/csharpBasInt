@@ -18,34 +18,31 @@ namespace stoves3.basInt.csharp.core
         private readonly Dictionary<int, List<byte[]>> _handles = new();
         private readonly int[] _mappedHandle = { -1, -1, -1, -1 };
         private readonly int[] _mappedPage = { -1, -1, -1, -1 };
+        private readonly byte[][] _mappedBuffers = new byte[4][];
         private int _nextHandle = 1;
 
         public int FreePages { get { lock (_lock) { int used = 0; foreach (var h in _handles.Values) used += h.Count; return TotalPages - used; } } }
 
-        public void Reset() { lock (_lock) { _handles.Clear(); for (int i = 0; i < 4; i++) { _mappedHandle[i] = -1; _mappedPage[i] = -1; } _nextHandle = 1; } }
+        public void Reset() { lock (_lock) { _handles.Clear(); for (int i = 0; i < 4; i++) { _mappedHandle[i] = -1; _mappedPage[i] = -1; _mappedBuffers[i] = null; } _nextHandle = 1; } }
 
         public static bool IsFrameAddress(int physical) => physical >= 0xD0000 && physical < 0xE0000;
 
         public byte Read(int physical)
         {
-            int rel = physical - 0xD0000; int phys = rel >> 14; if (phys > 3) return 0;
-            lock (_lock)
-            {
-                if (_mappedHandle[phys] < 0 || !_handles.TryGetValue(_mappedHandle[phys], out var pages)) return 0;
-                int lp = _mappedPage[phys]; if (lp < 0 || lp >= pages.Count) return 0;
-                return pages[lp][rel & (PageSize - 1)];
-            }
+            int rel = physical - 0xD0000;
+            int phys = rel >> 14;
+            if ((uint)phys > 3) return 0;
+            byte[] page = _mappedBuffers[phys];
+            return page != null ? page[rel & (PageSize - 1)] : (byte)0;
         }
 
         public void Write(int physical, byte value)
         {
-            int rel = physical - 0xD0000; int phys = rel >> 14; if (phys > 3) return;
-            lock (_lock)
-            {
-                if (_mappedHandle[phys] < 0 || !_handles.TryGetValue(_mappedHandle[phys], out var pages)) return;
-                int lp = _mappedPage[phys]; if (lp < 0 || lp >= pages.Count) return;
-                pages[lp][rel & (PageSize - 1)] = value;
-            }
+            int rel = physical - 0xD0000;
+            int phys = rel >> 14;
+            if ((uint)phys > 3) return;
+            byte[] page = _mappedBuffers[phys];
+            if (page != null) page[rel & (PageSize - 1)] = value;
         }
 
         public void ReadBlock(int physical, byte[] dst, int dstOffset, int length)
@@ -158,15 +155,16 @@ namespace stoves3.basInt.csharp.core
                     case 0x44: // map/unmap handle page: AL=physical page, BX=logical page (0xFFFF = unmap), DX=handle
                     {
                         int phys = al; if (phys > 3) { status = 0x8B; break; }
-                        if ((bx & 0xFFFF) == 0xFFFF) { _mappedHandle[phys] = -1; _mappedPage[phys] = -1; break; }
+                        if ((bx & 0xFFFF) == 0xFFFF) { _mappedHandle[phys] = -1; _mappedPage[phys] = -1; _mappedBuffers[phys] = null; break; }
                         if (!_handles.TryGetValue(dx & 0xFFFF, out var pages)) { status = 0x83; break; }
                         if ((bx & 0xFFFF) >= pages.Count) { status = 0x8A; break; }
-                        _mappedHandle[phys] = dx & 0xFFFF; _mappedPage[phys] = bx & 0xFFFF; break;
+                        int lp = bx & 0xFFFF;
+                        _mappedHandle[phys] = dx & 0xFFFF; _mappedPage[phys] = lp; _mappedBuffers[phys] = pages[lp]; break;
                     }
                     case 0x45: // deallocate
                     {
                         int h = dx & 0xFFFF; if (!_handles.Remove(h)) { status = 0x83; break; }
-                        for (int i = 0; i < 4; i++) if (_mappedHandle[i] == h) { _mappedHandle[i] = -1; _mappedPage[i] = -1; }
+                        for (int i = 0; i < 4; i++) if (_mappedHandle[i] == h) { _mappedHandle[i] = -1; _mappedPage[i] = -1; _mappedBuffers[i] = null; }
                         break;
                     }
                     case 0x46: ax = (ax & 0xFF00) | 0x40; return; // version 4.0

@@ -968,15 +968,63 @@
     private bool _previewWordWrap;
     private bool _previewCopied;
 
+    private bool _drivesDropBound;
+    private long _lastRenderTickMs;
+    private string _lastRenderedTab;
+    private ExecutionStatus _lastRenderedStatus = ExecutionStatus.Ready;
+    private bool _lastHadOverlay;
+    private string _lastRenderedBiosFilter = string.Empty;
+    private bool _lastRenderedShowBiosDict = true;
+
+    protected override bool ShouldRender()
+    {
+        var status = Telemetry?.Status ?? ExecutionStatus.Ready;
+        bool hasOverlay = _hoveredImage != null || _pinnedImage != null || _hoveredVfsImage != null || _previewTextFile != null;
+        bool uiStateChanged = status != _lastRenderedStatus
+            || _activeTab != _lastRenderedTab
+            || hasOverlay != _lastHadOverlay
+            || _needsPopoverPosition
+            || _needsVfsPopoverPosition
+            || _expandedDirty
+            || _biosFilter != _lastRenderedBiosFilter
+            || _showBiosDict != _lastRenderedShowBiosDict;
+
+        if (status != ExecutionStatus.Running || uiStateChanged)
+        {
+            _lastRenderTickMs = Environment.TickCount64;
+            _lastRenderedTab = _activeTab;
+            _lastRenderedStatus = status;
+            _lastHadOverlay = hasOverlay;
+            _lastRenderedBiosFilter = _biosFilter;
+            _lastRenderedShowBiosDict = _showBiosDict;
+            return true;
+        }
+
+        long nowMs = Environment.TickCount64;
+        if (nowMs - _lastRenderTickMs < 320)
+            return false;
+
+        _lastRenderTickMs = nowMs;
+        return true;
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_activeTab == "drives")
         {
-            try
+            if (!_drivesDropBound)
             {
-                await JS.InvokeVoidAsync("qbasicStudio.registerFileDropTarget", "vfs-asset-upload-drop", "vfs-asset-upload");
+                _drivesDropBound = true;
+                try
+                {
+                    await JS.InvokeVoidAsync("qbasicStudio.registerFileDropTarget", "vfs-asset-upload-drop", "vfs-asset-upload");
+                }
+                catch { }
             }
-            catch { }
+        }
+        else
+        {
+            _drivesDropBound = false;
         }
         if (_needsPopoverPosition && (_pinnedImage != null || _hoveredImage != null))
         {
