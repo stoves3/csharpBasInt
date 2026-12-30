@@ -621,7 +621,7 @@ namespace stoves3.basInt.csharp.core
             // VGA Graphics Video RAM (A000:0000 - A000:FFFF)
             if (phys >= 0xA0000 && phys <= 0xAFFFF && host?.Screen != null)
             {
-                host.Screen.WriteVideoMemory(phys - 0xA0000, new[] { value });
+                host.Screen.WriteVideoMemoryByte(phys - 0xA0000, value);
                 return;
             }
 

@@ -399,9 +399,12 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<string, string> _canonicalKeyCache = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, BasProcedure> _strippedProcedures = new Dictionary<string, BasProcedure>(StringComparer.OrdinalIgnoreCase);
         private volatile bool _hasBreakpoints;
+        private const int BaseStatementCost = 100;
         private double _lastPaceSps = -1;
         private double _paceOriginMs;
         private long _paceOriginInst;
+        private long _cpuCostUnits;
+        private long _paceOriginCost;
         private double _lastYieldMs;
         private double _lastVSyncTickMs;
 
@@ -722,6 +725,8 @@ namespace stoves3.basInt.csharp.conversion
                 _lastPaceSps = -1;
                 _paceOriginMs = 0;
                 _paceOriginInst = 0;
+                _cpuCostUnits = 0;
+                _paceOriginCost = 0;
                 _lastYieldMs = 0;
                 _lastVSyncTickMs = 0;
                 _trackedImages.Clear();
@@ -1092,6 +1097,16 @@ namespace stoves3.basInt.csharp.conversion
             return FlowSignal.None;
         }
 
+        private int GetStatementCpuCost(BasStatement stmt)
+        {
+            // Direct memory byte writes (e.g., POKE into A000h VRAM) bypass coordinate mapping,
+            // clipping, and graphics cursor tracking, so they run ~2.8x faster than PSET on real CPUs.
+            if (stmt is PokeStmt) return 35;
+            if (stmt is GraphicsStmt gfx && (gfx.Command == "PSET" || gfx.Command == "PRESET"))
+                return _host.Screen.HasLogicalWindow ? 125 : BaseStatementCost;
+            return BaseStatementCost;
+        }
+
         private ValueTask BeforeStatementAsync(BasStatement stmt, ExecutionFrame frame, CancellationToken ct)
         {
             _currentBasLine = stmt.SourceLine;
@@ -1099,6 +1114,7 @@ namespace stoves3.basInt.csharp.conversion
             frame.CurrentBasLine = stmt.SourceLine;
             if (_memory.HasRawIsr9) PumpIrq();
             long inst = ++_instructionsExecuted;
+            _cpuCostUnits += GetStatementCpuCost(stmt);
 
             if (_pauseRequested || _stepOneRequested || _hasBreakpoints)
             {
@@ -1113,17 +1129,20 @@ namespace stoves3.basInt.csharp.conversion
             double targetSps = _host.Config.EffectiveStatementsPerSecond;
             if (targetSps > 0)
             {
+                long cost = _cpuCostUnits;
                 if (targetSps != _lastPaceSps)
                 {
                     _lastPaceSps = targetSps;
                     _paceOriginMs = _stopwatch.Elapsed.TotalMilliseconds;
                     _paceOriginInst = inst;
+                    _paceOriginCost = cost;
                 }
                 long deltaInst = inst - _paceOriginInst;
                 int checkEvery = targetSps >= 40000 ? 256 : (targetSps >= 10000 ? 64 : (targetSps >= 2000 ? 16 : 1));
                 if (deltaInst > 0 && (deltaInst % checkEvery) == 0)
                 {
-                    double expectedMs = deltaInst * (1000.0 / targetSps);
+                    long deltaCost = cost - _paceOriginCost;
+                    double expectedMs = deltaCost * (1000.0 / (targetSps * BaseStatementCost));
                     double actualMs = _stopwatch.Elapsed.TotalMilliseconds - _paceOriginMs;
                     double aheadMs = expectedMs - actualMs;
                     if (aheadMs >= 8.0)
@@ -1135,6 +1154,7 @@ namespace stoves3.basInt.csharp.conversion
                     {
                         _paceOriginMs = _stopwatch.Elapsed.TotalMilliseconds;
                         _paceOriginInst = inst;
+                        _paceOriginCost = cost;
                     }
                 }
             }

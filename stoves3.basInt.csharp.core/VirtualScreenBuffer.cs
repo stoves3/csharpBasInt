@@ -1748,6 +1748,25 @@ namespace stoves3.basInt.csharp.core
             if (notify) Changed?.Invoke();
         }
 
+        /// <summary>Zero-allocation single-byte write into VGA Mode 13h / active graphics VRAM (used by POKE).</summary>
+        public void WriteVideoMemoryByte(int offset, byte value)
+        {
+            bool notify;
+            lock (_lock)
+            {
+                EnsurePixelBuffer();
+                var pixels = ActivePixels;
+                if ((uint)offset >= (uint)pixels.Length) return;
+                pixels[offset] = value;
+                _pageDirty[ActivePage] = true;
+                _graphicsOpsCount++;
+                notify = ActivePage == VisualPage;
+                if (notify) PixelVersion++;
+                Version++;
+            }
+            if (notify) Changed?.Invoke();
+        }
+
         /// <summary>Returns a copy of the indexed VisualPage pixel buffer (1 byte/pixel) without RGB expansion.</summary>
         public byte[] SnapshotIndexedPixels()
         {
