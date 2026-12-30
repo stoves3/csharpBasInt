@@ -1970,6 +1970,11 @@ namespace stoves3.basInt.csharp.conversion
                             foreach (var kv in rightUdt.Fields) leftUdt.Fields[kv.Key] = kv.Value;
                             rightUdt.Fields.Clear();
                             foreach (var kv in tmp) rightUdt.Fields[kv.Key] = kv.Value;
+                            lock (_stateLock)
+                            {
+                                if (leftT.ArrayIndices?.Count > 0 && _arrays.TryGetValue(leftT.VariableName, out var lArr)) lArr.BinaryBufferDirty = true;
+                                if (rightT.ArrayIndices?.Count > 0 && _arrays.TryGetValue(rightT.VariableName, out var rArr)) rArr.BinaryBufferDirty = true;
+                            }
                         }
                         return FlowSignal.None;
                     }
@@ -2782,7 +2787,9 @@ namespace stoves3.basInt.csharp.conversion
             }
             else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
             {
-                byte[] src = arr.GetOrPackSpriteBytes() ?? Array.Empty<byte>();
+                byte[] src = (!string.IsNullOrEmpty(arr.UdtTypeName)
+                    ? PackUdtCellsToBuffer(arr)
+                    : arr.GetOrPackSpriteBytes()) ?? Array.Empty<byte>();
                 payload = new byte[length];
                 int copyLen = Math.Min(length, Math.Max(0, src.Length - Math.Max(0, offset)));
                 if (copyLen > 0) Array.Copy(src, Math.Max(0, offset), payload, 0, copyLen);
@@ -3770,6 +3777,8 @@ namespace stoves3.basInt.csharp.conversion
                         int addr = call.Arguments.Count >= 1 ? EvalExpr(call.Arguments[0], frame).AsInt() : 0;
                         if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName) && _arrays.TryGetValue(arrName, out var arr))
                         {
+                            if (!string.IsNullOrEmpty(arr.UdtTypeName) && arr.BinaryBufferDirty)
+                                PackUdtCellsToBuffer(arr);
                             return QBasicValue.FromInt(arr.ReadRawByte(addr));
                         }
                         return QBasicValue.FromInt(_memory.ReadByte(_currentDefSeg, addr, _host));
@@ -4052,12 +4061,232 @@ namespace stoves3.basInt.csharp.conversion
             return false;
         }
 
+        private int GetUdtFieldByteSize(UserTypeField field, HashSet<string> visited = null)
+        {
+            if (field == null) return 0;
+            string t = (field.TypeName ?? string.Empty).ToUpperInvariant();
+            return t switch
+            {
+                "INTEGER" => 2,
+                "LONG" => 4,
+                "SINGLE" => 4,
+                "DOUBLE" => 8,
+                "STRING" => Math.Max(0, field.FixedStringLength),
+                _ => ComputeUdtByteSize(t, visited)
+            };
+        }
+
+        private int ComputeUdtByteSize(string udtTypeName, HashSet<string> visited = null)
+        {
+            if (string.IsNullOrEmpty(udtTypeName) || !_program.UserTypes.TryGetValue(udtTypeName, out var typeDef))
+                return 0;
+            visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!visited.Add(udtTypeName)) return 0;
+            int total = 0;
+            foreach (var f in typeDef.Fields)
+                total += GetUdtFieldByteSize(f, visited);
+            visited.Remove(udtTypeName);
+            return total;
+        }
+
+        private void SyncUdtBufferToCells(ArrayStorage arr)
+        {
+            if (arr == null || !arr.CellsDirty || arr.BinaryBuffer == null || string.IsNullOrEmpty(arr.UdtTypeName))
+                return;
+            if (!_program.UserTypes.TryGetValue(arr.UdtTypeName, out var typeDef) ||
+                arr.LowerBounds == null || arr.UpperBounds == null || arr.LowerBounds.Length == 0)
+            {
+                arr.CellsDirty = false;
+                return;
+            }
+
+            int elemSize = ComputeUdtByteSize(arr.UdtTypeName);
+            if (elemSize <= 0)
+            {
+                arr.CellsDirty = false;
+                return;
+            }
+
+            int dims = arr.LowerBounds.Length;
+            int[] sizes = new int[dims];
+            int maxElems = 1;
+            for (int d = 0; d < dims; d++)
+            {
+                sizes[d] = Math.Max(1, arr.UpperBounds[d] - arr.LowerBounds[d] + 1);
+                maxElems *= sizes[d];
+            }
+
+            byte[] buf = arr.BinaryBuffer;
+            int availElems = Math.Min(maxElems, buf.Length / elemSize);
+            for (int e = 0; e < availElems; e++)
+            {
+                string key;
+                if (dims == 1)
+                {
+                    key = IndexKey(arr.LowerBounds[0] + e);
+                }
+                else
+                {
+                    int rem = e;
+                    int[] idx = new int[dims];
+                    for (int d = 0; d < dims; d++)
+                    {
+                        idx[d] = arr.LowerBounds[d] + (rem % sizes[d]);
+                        rem /= sizes[d];
+                    }
+                    key = string.Join(",", idx);
+                }
+
+                if (!arr.UdtCells.TryGetValue(key, out var udt))
+                {
+                    udt = CreateUdtInstance(arr.UdtTypeName);
+                    arr.UdtCells[key] = udt;
+                }
+
+                int off = e * elemSize;
+                foreach (var field in typeDef.Fields)
+                {
+                    int fSize = GetUdtFieldByteSize(field);
+                    if (off + fSize > buf.Length) break;
+                    string t = (field.TypeName ?? string.Empty).ToUpperInvariant();
+                    switch (t)
+                    {
+                        case "INTEGER":
+                            udt.Fields[field.Name] = QBasicValue.FromInt(BitConverter.ToInt16(buf, off));
+                            break;
+                        case "LONG":
+                            udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToInt32(buf, off), QBasicDataType.Long);
+                            break;
+                        case "SINGLE":
+                            udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToSingle(buf, off), QBasicDataType.Single);
+                            break;
+                        case "DOUBLE":
+                            udt.Fields[field.Name] = QBasicValue.FromNumber(BitConverter.ToDouble(buf, off), QBasicDataType.Double);
+                            break;
+                        case "STRING":
+                        {
+                            var slice = new byte[fSize];
+                            System.Buffer.BlockCopy(buf, off, slice, 0, fSize);
+                            udt.Fields[field.Name] = QBasicValue.FromString(QBasicLibrary.BytesToQBasicString(slice));
+                            break;
+                        }
+                    }
+                    off += fSize;
+                }
+            }
+
+            arr.CellsDirty = false;
+        }
+
+        private byte[] PackUdtCellsToBuffer(ArrayStorage arr)
+        {
+            if (arr == null || string.IsNullOrEmpty(arr.UdtTypeName)) return arr?.BinaryBuffer;
+            if (arr.BinaryBuffer != null && !arr.BinaryBufferDirty && arr.BinaryBuffer.Length > 0)
+                return arr.BinaryBuffer;
+            if (!_program.UserTypes.TryGetValue(arr.UdtTypeName, out var typeDef) ||
+                arr.LowerBounds == null || arr.UpperBounds == null || arr.LowerBounds.Length == 0)
+                return arr.BinaryBuffer;
+
+            int elemSize = ComputeUdtByteSize(arr.UdtTypeName);
+            if (elemSize <= 0) return arr.BinaryBuffer;
+
+            int dims = arr.LowerBounds.Length;
+            int[] sizes = new int[dims];
+            int totalElems = 1;
+            for (int d = 0; d < dims; d++)
+            {
+                sizes[d] = Math.Max(1, arr.UpperBounds[d] - arr.LowerBounds[d] + 1);
+                totalElems *= sizes[d];
+            }
+
+            byte[] packed = new byte[Math.Max(totalElems * elemSize, arr.BinaryBuffer?.Length ?? 0)];
+            if (arr.BinaryBuffer != null && arr.BinaryBuffer.Length > 0)
+                System.Buffer.BlockCopy(arr.BinaryBuffer, 0, packed, 0, Math.Min(arr.BinaryBuffer.Length, packed.Length));
+
+            foreach (var kv in arr.UdtCells)
+            {
+                int linear = 0;
+                int stride = 1;
+                if (dims == 1)
+                {
+                    if (!int.TryParse(kv.Key, out int idx)) continue;
+                    linear = idx - arr.LowerBounds[0];
+                }
+                else
+                {
+                    var parts = kv.Key.Split(',');
+                    if (parts.Length != dims) continue;
+                    bool ok = true;
+                    for (int d = 0; d < dims; d++)
+                    {
+                        if (!int.TryParse(parts[d], out int idx)) { ok = false; break; }
+                        int rel = idx - arr.LowerBounds[d];
+                        if (rel < 0 || rel >= sizes[d]) { ok = false; break; }
+                        linear += rel * stride;
+                        stride *= sizes[d];
+                    }
+                    if (!ok) continue;
+                }
+                if (linear < 0 || linear >= totalElems) continue;
+
+                int off = linear * elemSize;
+                var udt = kv.Value;
+                foreach (var field in typeDef.Fields)
+                {
+                    int fSize = GetUdtFieldByteSize(field);
+                    if (off + fSize > packed.Length) break;
+                    var fVal = GetUdtField(udt, field.Name);
+                    string t = (field.TypeName ?? string.Empty).ToUpperInvariant();
+                    switch (t)
+                    {
+                        case "INTEGER":
+                        {
+                            var b = BitConverter.GetBytes(unchecked((short)fVal.AsInt()));
+                            System.Buffer.BlockCopy(b, 0, packed, off, 2);
+                            break;
+                        }
+                        case "LONG":
+                        {
+                            var b = BitConverter.GetBytes(unchecked((int)fVal.AsLong()));
+                            System.Buffer.BlockCopy(b, 0, packed, off, 4);
+                            break;
+                        }
+                        case "SINGLE":
+                        {
+                            var b = BitConverter.GetBytes((float)fVal.AsDouble());
+                            System.Buffer.BlockCopy(b, 0, packed, off, 4);
+                            break;
+                        }
+                        case "DOUBLE":
+                        {
+                            var b = BitConverter.GetBytes(fVal.AsDouble());
+                            System.Buffer.BlockCopy(b, 0, packed, off, 8);
+                            break;
+                        }
+                        case "STRING":
+                        {
+                            var b = QBasicLibrary.StringToFixedBytes(fVal.AsString(), fSize);
+                            System.Buffer.BlockCopy(b, 0, packed, off, fSize);
+                            break;
+                        }
+                    }
+                    off += fSize;
+                }
+            }
+
+            arr.BinaryBuffer = packed;
+            arr.BinaryBufferDirty = false;
+            arr.CellsDirty = false;
+            return packed;
+        }
+
         private bool TryGetUdtArrayElement(string arrayName, int[] indices, out UdtInstance udt)
         {
             lock (_stateLock)
             {
                 if (_arrays.TryGetValue(arrayName, out var arr) && !string.IsNullOrEmpty(arr.UdtTypeName))
                 {
+                    if (arr.CellsDirty) SyncUdtBufferToCells(arr);
                     string key = string.Join(",", indices);
                     if (!arr.UdtCells.TryGetValue(key, out udt))
                     {
@@ -4215,7 +4444,14 @@ namespace stoves3.basInt.csharp.conversion
                 if (!string.IsNullOrEmpty(target.MemberField))
                 {
                     if (TryGetUdtArrayElement(target.VariableName, idx, out var udt))
+                    {
                         SetUdtField(udt, target.MemberField, val);
+                        lock (_stateLock)
+                        {
+                            if (_arrays.TryGetValue(target.VariableName, out var udtArr))
+                                udtArr.BinaryBufferDirty = true;
+                        }
+                    }
                     return;
                 }
                 SetArrayElement(target.VariableName, idx, val);
