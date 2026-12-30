@@ -750,122 +750,341 @@ namespace stoves3.basInt.csharp.conversion
             return dict;
         }
 
+        private const int MaxCallDepth = 2000;
+
+        private sealed class BlockActivation
+        {
+            public List<BasStatement> Statements;
+            public Dictionary<string, int> LabelIndex;
+            public ExecutionFrame Frame;
+            public int Ip;
+            public int ErrorResumeIp = -1;
+            public bool IsSubCall;
+            public bool IsGosub;
+            public ExecutionFrame TelemetryFrame;
+            public ExecutionFrame CallerFrame;
+            public List<(string ParamName, AssignTarget CallerTarget)> ByRefBackups;
+        }
+
         private async ValueTask<FlowSignal> ExecuteStatementListAsync(List<BasStatement> statements, ExecutionFrame frame, CancellationToken ct, int startIp = 0)
         {
-            var labelIndex = GetLabelIndex(statements);
-
+            var rootLabelIndex = GetLabelIndex(statements);
             if (frame.ProcedureStatements == null)
             {
                 frame.ProcedureStatements = statements;
-                frame.ProcedureLabelIndex = labelIndex;
+                frame.ProcedureLabelIndex = rootLabelIndex;
             }
 
-            int ip = startIp;
-            int errorResumeIp = -1;
-
-            while (ip < statements.Count)
+            var blockStack = new Stack<BlockActivation>();
+            blockStack.Push(new BlockActivation
             {
-                ct.ThrowIfCancellationRequested();
-                var stmt = statements[ip];
+                Statements = statements,
+                LabelIndex = rootLabelIndex,
+                Frame = frame,
+                Ip = startIp
+            });
 
-                if (stmt is LabelStmt)
+            void UnwindSubOrGosub(BlockActivation act, bool copyByRef)
+            {
+                if (act.IsSubCall)
                 {
-                    ip++;
-                    continue;
-                }
-
-                await BeforeStatementAsync(stmt, frame, ct);
-                if (_onKeyHandlers.Count > 0)
-                {
-                    var trapSig = await PumpKeyTrapsAsync(frame, stmt.SourceLine, ct);
-                    if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
-                        return trapSig;
-                }
-
-                FlowSignal sig;
-                try
-                {
-                    sig = await ExecuteStatementAsync(stmt, frame, ct);
-                }
-                catch (Exception ex) when (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0" && ex is not OperationCanceledException)
-                {
-                    int newCode = ex is FileNotFoundException ? 53 : 5;
-                    bool isNew = _lastErrorLine != stmt.SourceLine || _lastErrorCode != newCode;
-                    _lastErrorCode = newCode;
-                    _lastErrorLine = stmt.SourceLine;
-                    if (isNew)
+                    if (copyByRef)
+                        FinishSubCall(act.Frame, act.CallerFrame, act.ByRefBackups);
+                    else
                     {
-                        _host.LogEvent($"ERROR (code {_lastErrorCode}, handled by ON ERROR at line {stmt.SourceLine}): {ex.Message}");
-                    }
-
-                    if (_errorHandlerLabel == "__RESUME_NEXT__")
-                    {
-                        ip++;
-                        continue;
-                    }
-
-                    if (!_inErrorHandler && labelIndex.TryGetValue(_errorHandlerLabel, out int errIp))
-                    {
-                        _inErrorHandler = true;
-                        errorResumeIp = ip;
-                        ip = errIp;
-                        continue;
-                    }
-                    throw;
-                }
-
-                switch (sig.Kind)
-                {
-                    case FlowSignalKind.None:
-                        ip++;
-                        break;
-
-                    case FlowSignalKind.Goto:
-                        if (labelIndex.TryGetValue(sig.TargetLabel, out int targetIdx))
+                        SaveStaticFrameLocals(act.Frame);
+                        lock (_stateLock)
                         {
-                            ip = targetIdx;
+                            while (_callStack.Count > 0 && _callStack.Peek() != act.Frame)
+                                _callStack.Pop();
+                            if (_callStack.Count > 0) _callStack.Pop();
                         }
-                        else
+                    }
+                }
+                else if (act.IsGosub && act.TelemetryFrame != null)
+                {
+                    lock (_stateLock)
+                    {
+                        if (_callStack.Count > 0 && _callStack.Peek() == act.TelemetryFrame)
+                            _callStack.Pop();
+                    }
+                }
+            }
+
+            try
+            {
+                while (blockStack.Count > 0)
+                {
+                    var top = blockStack.Peek();
+                    var curFrame = top.Frame;
+                    if (top.Ip >= top.Statements.Count)
+                    {
+                        blockStack.Pop();
+                        UnwindSubOrGosub(top, copyByRef: true);
+                        if (blockStack.Count > 0)
                         {
+                            blockStack.Peek().Ip++;
+                        }
+                        continue;
+                    }
+
+                    ct.ThrowIfCancellationRequested();
+                    var stmt = top.Statements[top.Ip];
+
+                    if (stmt is LabelStmt)
+                    {
+                        top.Ip++;
+                        continue;
+                    }
+
+                    await BeforeStatementAsync(stmt, curFrame, ct);
+                    if (_onKeyHandlers.Count > 0)
+                    {
+                        var trapSig = await PumpKeyTrapsAsync(curFrame, stmt.SourceLine, ct);
+                        if (trapSig.Kind == FlowSignalKind.EndProgram || trapSig.Kind == FlowSignalKind.RunProgram)
+                        {
+                            while (blockStack.Count > 0)
+                                UnwindSubOrGosub(blockStack.Pop(), copyByRef: false);
+                            return trapSig;
+                        }
+                    }
+
+                    // Trampoline IF / CALL / GOSUB directly onto the heap block stack (zero C# stack growth)
+                    if (stmt is IfStmt ifStmt)
+                    {
+                        bool matched = false;
+                        foreach (var br in ifStmt.Branches)
+                        {
+                            if (br.Condition == null || EvalExpr(br.Condition, curFrame).IsTruthy())
+                            {
+                                matched = true;
+                                blockStack.Push(new BlockActivation
+                                {
+                                    Statements = br.Statements,
+                                    LabelIndex = GetLabelIndex(br.Statements),
+                                    Frame = curFrame,
+                                    Ip = 0
+                                });
+                                break;
+                            }
+                        }
+                        if (!matched) top.Ip++;
+                        continue;
+                    }
+
+                    if (stmt is CallStmt callStmt && !IsQbBiRoutine(callStmt.ProcedureName))
+                    {
+                        if (!TryResolveProcedure(callStmt.ProcedureName, out var subProc))
+                            throw new InvalidOperationException($"Undefined SUB or FUNCTION: {callStmt.ProcedureName}");
+
+                        var subFrame = PrepareSubCall(subProc, callStmt.Arguments, curFrame, stmt.SourceLine, out var byRefBackups);
+                        var subLabels = GetLabelIndex(subProc.Body);
+                        subFrame.ProcedureStatements = subProc.Body;
+                        subFrame.ProcedureLabelIndex = subLabels;
+                        lock (_stateLock) _callStack.Push(subFrame);
+                        blockStack.Push(new BlockActivation
+                        {
+                            Statements = subProc.Body,
+                            LabelIndex = subLabels,
+                            Frame = subFrame,
+                            Ip = 0,
+                            IsSubCall = true,
+                            CallerFrame = curFrame,
+                            ByRefBackups = byRefBackups
+                        });
+                        continue;
+                    }
+
+                    if (stmt is GosubStmt gsStmt &&
+                        curFrame.ProcedureLabelIndex != null &&
+                        curFrame.ProcedureLabelIndex.TryGetValue(gsStmt.TargetLabel, out int gsIdx))
+                    {
+                        if (_callStack.Count >= MaxCallDepth)
+                            throw new InvalidOperationException("Out of stack space");
+
+                        var gsFrame = new ExecutionFrame
+                        {
+                            ProcedureName = gsStmt.TargetLabel,
+                            Kind = "GOSUB",
+                            CurrentBasLine = stmt.SourceLine,
+                            ReturnBasLine = stmt.SourceLine,
+                            ProcedureStatements = curFrame.ProcedureStatements,
+                            ProcedureLabelIndex = curFrame.ProcedureLabelIndex
+                        };
+                        lock (_stateLock) _callStack.Push(gsFrame);
+                        blockStack.Push(new BlockActivation
+                        {
+                            Statements = curFrame.ProcedureStatements,
+                            LabelIndex = curFrame.ProcedureLabelIndex,
+                            Frame = curFrame,
+                            Ip = gsIdx,
+                            IsGosub = true,
+                            TelemetryFrame = gsFrame
+                        });
+                        continue;
+                    }
+
+                    FlowSignal sig;
+                    try
+                    {
+                        sig = await ExecuteStatementAsync(stmt, curFrame, ct);
+                    }
+                    catch (Exception ex) when (!string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0" && ex is not OperationCanceledException)
+                    {
+                        int newCode = ex is FileNotFoundException ? 53 : 5;
+                        bool isNew = _lastErrorLine != stmt.SourceLine || _lastErrorCode != newCode;
+                        _lastErrorCode = newCode;
+                        _lastErrorLine = stmt.SourceLine;
+                        if (isNew)
+                        {
+                            _host.LogEvent($"ERROR (code {_lastErrorCode}, handled by ON ERROR at line {stmt.SourceLine}): {ex.Message}");
+                        }
+
+                        if (_errorHandlerLabel == "__RESUME_NEXT__")
+                        {
+                            top.Ip++;
+                            continue;
+                        }
+
+                        if (!_inErrorHandler && top.LabelIndex.TryGetValue(_errorHandlerLabel, out int errIp))
+                        {
+                            _inErrorHandler = true;
+                            top.ErrorResumeIp = top.Ip;
+                            top.Ip = errIp;
+                            continue;
+                        }
+                        throw;
+                    }
+
+                    switch (sig.Kind)
+                    {
+                        case FlowSignalKind.None:
+                            top.Ip++;
+                            break;
+
+                        case FlowSignalKind.Goto:
+                            if (top.LabelIndex.TryGetValue(sig.TargetLabel, out int targetIdx))
+                            {
+                                top.Ip = targetIdx;
+                            }
+                            else
+                            {
+                                // Unwind nested IF/block activations within the same procedure until target label is found
+                                bool jumped = false;
+                                while (blockStack.Count > 1 && !blockStack.Peek().IsSubCall && !blockStack.Peek().IsGosub)
+                                {
+                                    blockStack.Pop();
+                                    var parent = blockStack.Peek();
+                                    if (parent.LabelIndex.TryGetValue(sig.TargetLabel, out int parentTargetIdx))
+                                    {
+                                        parent.Ip = parentTargetIdx;
+                                        jumped = true;
+                                        break;
+                                    }
+                                    if (parent.IsSubCall || parent.IsGosub) break;
+                                }
+                                if (!jumped)
+                                {
+                                    while (blockStack.Count > 0)
+                                        UnwindSubOrGosub(blockStack.Pop(), copyByRef: false);
+                                    return sig;
+                                }
+                            }
+                            break;
+
+                        case FlowSignalKind.ResumeNext:
+                            _inErrorHandler = false;
+                            if (top.ErrorResumeIp >= 0)
+                            {
+                                top.Ip = top.ErrorResumeIp + 1;
+                                top.ErrorResumeIp = -1;
+                            }
+                            else
+                            {
+                                top.Ip++;
+                            }
+                            break;
+
+                        case FlowSignalKind.ResumeRetry:
+                            _inErrorHandler = false;
+                            if (top.ErrorResumeIp >= 0)
+                            {
+                                top.Ip = top.ErrorResumeIp;
+                                top.ErrorResumeIp = -1;
+                            }
+                            else
+                            {
+                                top.Ip++;
+                            }
+                            break;
+
+                        case FlowSignalKind.ExitSub:
+                            if (blockStack.Count == 1) return sig;
+                            while (blockStack.Count > 1)
+                            {
+                                var popped = blockStack.Pop();
+                                if (popped.IsSubCall)
+                                {
+                                    UnwindSubOrGosub(popped, copyByRef: true);
+                                    if (blockStack.Count > 0) blockStack.Peek().Ip++;
+                                    break;
+                                }
+                                UnwindSubOrGosub(popped, copyByRef: false);
+                            }
+                            break;
+
+                        case FlowSignalKind.GosubReturn:
+                            if (blockStack.Count == 1) return sig;
+                            while (blockStack.Count > 1)
+                            {
+                                var popped = blockStack.Pop();
+                                if (popped.IsSubCall)
+                                {
+                                    UnwindSubOrGosub(popped, copyByRef: true);
+                                    if (blockStack.Count > 0) blockStack.Peek().Ip++;
+                                    break;
+                                }
+                                if (popped.IsGosub)
+                                {
+                                    UnwindSubOrGosub(popped, copyByRef: false);
+                                    if (blockStack.Count > 0)
+                                    {
+                                        if (!string.IsNullOrEmpty(sig.TargetLabel) && blockStack.Peek().LabelIndex.TryGetValue(sig.TargetLabel, out int retIdx))
+                                            blockStack.Peek().Ip = retIdx;
+                                        else
+                                            blockStack.Peek().Ip++;
+                                    }
+                                    break;
+                                }
+                                UnwindSubOrGosub(popped, copyByRef: false);
+                            }
+                            break;
+
+                        case FlowSignalKind.ExitFor:
+                        case FlowSignalKind.ExitDo:
+                        case FlowSignalKind.ExitFunction:
+                            if (blockStack.Count == 1) return sig;
+                            // Exit out of nested IF blocks inside the loop/function
+                            while (blockStack.Count > 0 && !blockStack.Peek().IsSubCall && !blockStack.Peek().IsGosub)
+                            {
+                                blockStack.Pop();
+                                if (blockStack.Count == 0) return sig;
+                            }
                             return sig;
-                        }
-                        break;
 
-                    case FlowSignalKind.ResumeNext:
-                        _inErrorHandler = false;
-                        if (errorResumeIp >= 0)
-                        {
-                            ip = errorResumeIp + 1;
-                            errorResumeIp = -1;
-                        }
-                        else
-                        {
-                            ip++;
-                        }
-                        break;
-
-                    case FlowSignalKind.ResumeRetry:
-                        _inErrorHandler = false;
-                        if (errorResumeIp >= 0)
-                        {
-                            ip = errorResumeIp;
-                            errorResumeIp = -1;
-                        }
-                        else
-                        {
-                            ip++;
-                        }
-                        break;
-
-                    case FlowSignalKind.GosubReturn:
-                    case FlowSignalKind.EndProgram:
-                    case FlowSignalKind.RunProgram:
-                    case FlowSignalKind.ExitSub:
-                    case FlowSignalKind.ExitFunction:
-                    case FlowSignalKind.ExitFor:
-                    case FlowSignalKind.ExitDo:
-                        return sig;
+                        case FlowSignalKind.EndProgram:
+                        case FlowSignalKind.RunProgram:
+                            while (blockStack.Count > 0)
+                                UnwindSubOrGosub(blockStack.Pop(), copyByRef: false);
+                            return sig;
+                    }
                 }
+            }
+            catch
+            {
+                while (blockStack.Count > 0)
+                    UnwindSubOrGosub(blockStack.Pop(), copyByRef: false);
+                throw;
             }
 
             return FlowSignal.None;
@@ -1740,6 +1959,18 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     var leftT = swap.Left ?? new AssignTarget { VariableName = swap.VarA };
                     var rightT = swap.Right ?? new AssignTarget { VariableName = swap.VarB };
+                    if (TryGetTargetUdt(leftT, frame, out var leftUdt) && TryGetTargetUdt(rightT, frame, out var rightUdt))
+                    {
+                        if (!ReferenceEquals(leftUdt, rightUdt))
+                        {
+                            var tmp = new Dictionary<string, QBasicValue>(leftUdt.Fields, StringComparer.OrdinalIgnoreCase);
+                            leftUdt.Fields.Clear();
+                            foreach (var kv in rightUdt.Fields) leftUdt.Fields[kv.Key] = kv.Value;
+                            rightUdt.Fields.Clear();
+                            foreach (var kv in tmp) rightUdt.Fields[kv.Key] = kv.Value;
+                        }
+                        return FlowSignal.None;
+                    }
                     var a = ReadTargetValue(leftT, frame);
                     var b = ReadTargetValue(rightT, frame);
                     AssignToTarget(leftT, b, frame);
@@ -3100,18 +3331,15 @@ namespace stoves3.basInt.csharp.conversion
         /// Invokes a SUB (or built-in QB.BI routine like INTERRUPT/INTERRUPTX/INT86OLD/INT86XOLD/ABSOLUTE)
         /// with authentic QBasic ByRef parameter passing (including UDT variables and array-of-UDT elements).
         /// </summary>
-        private async ValueTask<FlowSignal> InvokeProcedureAsync(string procName, IReadOnlyList<BasExpr> argExprs, ExecutionFrame callerFrame, int callLine, CancellationToken ct)
+        private ExecutionFrame PrepareSubCall(
+            BasProcedure proc,
+            IReadOnlyList<BasExpr> argExprs,
+            ExecutionFrame callerFrame,
+            int callLine,
+            out List<(string ParamName, AssignTarget CallerTarget)> scalarByRefBackups)
         {
-            if (IsQbBiRoutine(procName))
-            {
-                ExecuteQbBiCall(procName, argExprs, callerFrame);
-                return FlowSignal.None;
-            }
-
-            if (!TryResolveProcedure(procName, out var proc))
-            {
-                throw new InvalidOperationException($"Undefined SUB or FUNCTION: {procName}");
-            }
+            if (_callStack.Count >= MaxCallDepth)
+                throw new InvalidOperationException("Out of stack space");
 
             var subFrame = new ExecutionFrame
             {
@@ -3126,8 +3354,7 @@ namespace stoves3.basInt.csharp.conversion
             PopulateFrameParameterTypes(proc, subFrame);
             LoadStaticFrameLocals(subFrame);
 
-            // Track ByRef scalar write-backs on return
-            var scalarByRefBackups = new List<(string ParamName, AssignTarget CallerTarget)>();
+            scalarByRefBackups = new List<(string ParamName, AssignTarget CallerTarget)>();
 
             for (int i = 0; i < proc.Parameters.Count; i++)
             {
@@ -3172,13 +3399,16 @@ namespace stoves3.basInt.csharp.conversion
                         : QBasicValue.FromNumber(0, defType);
                 }
             }
+            return subFrame;
+        }
 
-            lock (_stateLock) _callStack.Push(subFrame);
-            try
+        private void FinishSubCall(
+            ExecutionFrame subFrame,
+            ExecutionFrame callerFrame,
+            List<(string ParamName, AssignTarget CallerTarget)> scalarByRefBackups)
+        {
+            if (scalarByRefBackups != null)
             {
-                var sig = await ExecuteStatementListAsync(proc.Body, subFrame, ct);
-
-                // Copy back modified ByRef scalar params
                 foreach (var (paramName, callerTarget) in scalarByRefBackups)
                 {
                     if (subFrame.Locals.TryGetValue(paramName, out var updatedVal))
@@ -3186,22 +3416,58 @@ namespace stoves3.basInt.csharp.conversion
                         AssignToTarget(callerTarget, updatedVal, callerFrame);
                     }
                 }
+            }
+            SaveStaticFrameLocals(subFrame);
+            lock (_stateLock)
+            {
+                while (_callStack.Count > 0 && _callStack.Peek() != subFrame)
+                    _callStack.Pop();
+                if (_callStack.Count > 0) _callStack.Pop();
+            }
+        }
+
+        private async ValueTask<FlowSignal> InvokeProcedureAsync(string procName, IReadOnlyList<BasExpr> argExprs, ExecutionFrame callerFrame, int callLine, CancellationToken ct)
+        {
+            if (IsQbBiRoutine(procName))
+            {
+                ExecuteQbBiCall(procName, argExprs, callerFrame);
+                return FlowSignal.None;
+            }
+
+            if (!TryResolveProcedure(procName, out var proc))
+            {
+                throw new InvalidOperationException($"Undefined SUB or FUNCTION: {procName}");
+            }
+
+            var subFrame = PrepareSubCall(proc, argExprs, callerFrame, callLine, out var scalarByRefBackups);
+            lock (_stateLock) _callStack.Push(subFrame);
+            bool completed = false;
+            try
+            {
+                var sig = await ExecuteStatementListAsync(proc.Body, subFrame, ct);
+                completed = true;
+                FinishSubCall(subFrame, callerFrame, scalarByRefBackups);
                 return sig;
             }
             finally
             {
-                SaveStaticFrameLocals(subFrame);
-                lock (_stateLock)
+                if (!completed)
                 {
-                    while (_callStack.Count > 0 && _callStack.Peek() != subFrame)
-                        _callStack.Pop();
-                    if (_callStack.Count > 0) _callStack.Pop();
+                    SaveStaticFrameLocals(subFrame);
+                    lock (_stateLock)
+                    {
+                        while (_callStack.Count > 0 && _callStack.Peek() != subFrame)
+                            _callStack.Pop();
+                        if (_callStack.Count > 0) _callStack.Pop();
+                    }
                 }
             }
         }
 
         private QBasicValue InvokeFunctionSync(BasProcedure fn, IReadOnlyList<BasExpr> argExprs, ExecutionFrame callerFrame)
         {
+            if (_callStack.Count >= MaxCallDepth)
+                throw new InvalidOperationException("Out of stack space");
             var fnFrame = new ExecutionFrame
             {
                 ProcedureName = fn.Name,
@@ -3889,6 +4155,21 @@ namespace stoves3.basInt.csharp.conversion
             }
 
             return ResolveScalarVarType(target.VariableName, frame, out _);
+        }
+
+        private bool TryGetTargetUdt(AssignTarget target, ExecutionFrame frame, out UdtInstance udt)
+        {
+            if (target != null && string.IsNullOrEmpty(target.MemberField))
+            {
+                if (target.ArrayIndices != null && target.ArrayIndices.Count > 0)
+                {
+                    var idx = target.ArrayIndices.Select(e => EvalExpr(e, frame).AsInt()).ToArray();
+                    return TryGetUdtArrayElement(target.VariableName, idx, out udt);
+                }
+                return TryGetUdtVariable(target.VariableName, frame, out udt);
+            }
+            udt = null;
+            return false;
         }
 
         private QBasicValue ReadTargetValue(AssignTarget target, ExecutionFrame frame)
