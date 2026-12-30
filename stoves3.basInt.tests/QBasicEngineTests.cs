@@ -676,26 +676,38 @@ END SUB";
         }
 
         [Fact]
-        public void CpuPresets_IncludePentiumIIAndPentiumIII_233To450Mhz()
+        public void CpuPresets_MatchUpdatedPentiumIIAndPentiumIIILineup()
         {
+            Assert.Equal(11, SystemConfig.CpuPresets.Count);
+
             var expected = new[]
             {
-                (CpuProfileId.PentiumII233, 233.0),
-                (CpuProfileId.PentiumII300, 300.0),
-                (CpuProfileId.PentiumII350, 350.0),
-                (CpuProfileId.PentiumII400, 400.0),
-                (CpuProfileId.PentiumIII450, 450.0)
+                (CpuProfileId.IbmPcXt8088, 4.77, "IBM PC/XT — 8088 @ 4.77 MHz"),
+                (CpuProfileId.IbmPcAt80286, 12.0, "IBM PC/AT — 80286 @ 12 MHz"),
+                (CpuProfileId.Intel386Dx33, 33.0, "386DX @ 33 MHz (QBasic 1.1 Era)"),
+                (CpuProfileId.Intel486Dx266, 66.0, "486DX2 @ 66 MHz"),
+                (CpuProfileId.Pentium133, 133.0, "Pentium @ 133 MHz"),
+                (CpuProfileId.PentiumII233, 233.0, "Pentium II @ 233 MHz"),
+                (CpuProfileId.PentiumII450, 450.0, "Pentium II @ 450 MHz"),
+                (CpuProfileId.PentiumIII733, 733.0, "Pentium III @ 733 MHz (133 MHz FSB)"),
+                (CpuProfileId.PentiumIII1000, 1000.0, "Pentium III @ 1 GHz (133 MHz FSB)"),
+                (CpuProfileId.PentiumIII1400, 1400.0, "Pentium III @ 1.4 GHz (133 MHz FSB)")
             };
 
-            int prevSpeed = SystemConfig.CpuPresets[CpuProfileId.Pentium133].StatementsPerSecond;
-            foreach (var (id, mhz) in expected)
+            int prevSpeed = 0;
+            foreach (var (id, mhz, name) in expected)
             {
                 Assert.True(SystemConfig.CpuPresets.ContainsKey(id), $"Missing CPU preset {id}");
                 var preset = SystemConfig.CpuPresets[id];
+                Assert.Equal(name, preset.Name);
                 Assert.Equal(mhz, preset.ClockMhz);
                 Assert.True(preset.StatementsPerSecond > prevSpeed, $"{id} speed should exceed previous tier.");
                 prevSpeed = preset.StatementsPerSecond;
             }
+
+            Assert.True(SystemConfig.CpuPresets.ContainsKey(CpuProfileId.ModernTurbo));
+            Assert.Equal("Turbo / Unlimited (Host .NET)", SystemConfig.CpuPresets[CpuProfileId.ModernTurbo].Name);
+            Assert.Equal(0, SystemConfig.CpuPresets[CpuProfileId.ModernTurbo].StatementsPerSecond);
         }
 
         [Fact]
