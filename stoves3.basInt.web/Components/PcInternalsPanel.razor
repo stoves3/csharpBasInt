@@ -929,6 +929,7 @@
     [Parameter, EditorRequired] public WebQBasicSession Session { get; set; }
     [Parameter] public MachineTelemetrySnapshot Telemetry { get; set; }
     [Parameter] public EventCallback ProgramLoaded { get; set; }
+    [Parameter] public EventCallback ProgramExplicitlyLoaded { get; set; }
     [Parameter] public EventCallback<ImportProgressReport> UploadProgressChanged { get; set; }
 
     private string _activeTab = "memory";
@@ -1213,6 +1214,7 @@
             string decoded = Cp437.DecodeBasBytes(entry.Content);
             Session.LoadProgram(entry.FileName, decoded, mountToDrive: false, sourceOrigin: "Virtual Disk");
         }
+        await ProgramExplicitlyLoaded.InvokeAsync();
         await ProgramLoaded.InvokeAsync();
     }
 

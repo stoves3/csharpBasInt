@@ -165,6 +165,7 @@
                 <PcInternalsPanel Session="Session"
                                   Telemetry="_telemetry"
                                   ProgramLoaded="OnProgramChanged"
+                                  ProgramExplicitlyLoaded="OnProgramExplicitlyLoaded"
                                   UploadProgressChanged="OnChildUploadProgressAsync" />
             }
         </div>
@@ -184,6 +185,7 @@
                             Telemetry="_telemetry"
                             ActiveBasLine="@(_telemetry?.CurrentBasLine ?? 0)"
                             ActiveCSharpLine="@(_telemetry?.CurrentCSharpLine ?? 0)"
+                            FilterResetVersion="_codeFilterResetVersion"
                             ProgramRetranspiled="OnProgramRetranspiled" />
             </div>
         }
@@ -380,13 +382,22 @@
         }
     }
 
+    private int _codeFilterResetVersion;
+
     private void OnProgramSelectChanged(ChangeEventArgs e)
     {
         string chosenId = e.Value?.ToString();
         if (!string.IsNullOrEmpty(chosenId) && Session.SelectProgramById(chosenId))
         {
+            _codeFilterResetVersion++;
             RefreshSnapshot();
         }
+    }
+
+    private void OnProgramExplicitlyLoaded()
+    {
+        _codeFilterResetVersion++;
+        RefreshSnapshot();
     }
 
     private void OnProgramChanged()

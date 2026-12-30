@@ -283,9 +283,11 @@
     [Parameter] public int ActiveBasLine { get; set; }
     [Parameter] public int ActiveCSharpLine { get; set; }
     [Parameter] public EventCallback<string> ProgramRetranspiled { get; set; }
+    [Parameter] public int FilterResetVersion { get; set; }
 
     private string _viewMode = "bas";
     private string _filterText = string.Empty;
+    private int _lastFilterResetVersion;
     private QBasicHelpEntry _selectedHelp;
     private bool _helpPinned;
     private int _hoveredBasLine;
@@ -378,6 +380,13 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        if (FilterResetVersion != _lastFilterResetVersion)
+        {
+            _lastFilterResetVersion = FilterResetVersion;
+            _filterText = string.Empty;
+            _forceRender = true;
+        }
+
         if (!ReferenceEquals(_trackedProgram, Session.CurrentProgram))
         {
             _trackedProgram = Session.CurrentProgram;
