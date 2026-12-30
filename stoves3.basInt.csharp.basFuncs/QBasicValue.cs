@@ -34,6 +34,8 @@ namespace stoves3.basInt.csharp.basFuncs
 
         public static QBasicValue FromNumber(double value, QBasicDataType type = QBasicDataType.Double)
         {
+            if (type == QBasicDataType.String)
+                return FromString(new QBasicValue(QBasicDataType.Double, value, null).FormatForInspector());
             if (type == QBasicDataType.Integer) value = Math.Round(value);
             else if (type == QBasicDataType.Long) value = Math.Round(value);
             return new QBasicValue(type, value, null);

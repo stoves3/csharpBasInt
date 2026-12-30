@@ -2379,6 +2379,12 @@ namespace stoves3.basInt.csharp.conversion
             return call;
         }
 
+        private bool IsDataDelimiter(QBasicToken tok) =>
+            tok.Kind == QBasicTokenKind.Comma ||
+            tok.Kind == QBasicTokenKind.NewLine ||
+            tok.Kind == QBasicTokenKind.Colon ||
+            tok.Kind == QBasicTokenKind.EndOfFile;
+
         private DataStmt ParseDataStmt(int line, string preview)
         {
             Advance(); // DATA
@@ -2397,26 +2403,34 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     item = Unquote(Advance().Text);
                 }
-                else if (Current.Kind == QBasicTokenKind.Number)
-                {
-                    item = ParseNumber(Advance().Text);
-                }
-                else if (Current.Text == "-" && Peek().Kind == QBasicTokenKind.Number)
-                {
-                    Advance();
-                    item = -ParseNumber(Advance().Text);
-                }
                 else if (Current.Kind == QBasicTokenKind.Comma)
                 {
                     item = "";
                 }
+                else if (Current.Kind == QBasicTokenKind.Number && IsDataDelimiter(Peek()))
+                {
+                    item = ParseNumber(Advance().Text);
+                }
+                else if (Current.Text == "-" && Peek().Kind == QBasicTokenKind.Number && IsDataDelimiter(Peek(2)))
+                {
+                    Advance();
+                    item = -ParseNumber(Advance().Text);
+                }
                 else
                 {
-                    // Unquoted DATA text up to comma or EOL (keywords like THEN/ELSE/GOSUB are literal data)
-                    var parts = new List<string>();
+                    // Unquoted DATA text up to comma or EOL (keywords like THEN/ELSE/GOSUB and
+                    // digit-prefixed hex bytes like 8B/5E/0C are literal data). Preserve source adjacency.
+                    var sb = new System.Text.StringBuilder();
+                    QBasicToken prev = null;
                     while (!IsStatementBoundary && Current.Kind != QBasicTokenKind.Comma)
-                        parts.Add(Advance().Text);
-                    item = string.Join(" ", parts);
+                    {
+                        var tok = Advance();
+                        if (prev != null && tok.Line == prev.Line && tok.Column > prev.Column + prev.Length)
+                            sb.Append(' ');
+                        sb.Append(tok.Text);
+                        prev = tok;
+                    }
+                    item = sb.ToString();
                 }
                 _program.DataItems.Add(item);
                 stmt.Items.Add(item);

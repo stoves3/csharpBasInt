@@ -379,6 +379,7 @@ namespace stoves3.basInt.csharp.conversion
         private int _nextSegmentId = 0x6000;
         private int _nextDgroupOffset = 0x2000;
         private int _currentDefSeg = 0x5000;
+        private bool _hasExplicitDefSeg;
         private int _drawScale = 4;
         private double _drawAngleDeg;
         private int _drawColor = -1;
@@ -689,6 +690,7 @@ namespace stoves3.basInt.csharp.conversion
                 _nextSegmentId = 0x6000;
                 _nextDgroupOffset = 0x2000;
                 _currentDefSeg = 0x5000;
+                _hasExplicitDefSeg = false;
                 _drawScale = 4;
                 _drawAngleDeg = 0;
                 _drawColor = -1;
@@ -1992,7 +1994,9 @@ namespace stoves3.basInt.csharp.conversion
                         SetModuleDataPtr(read.SourceLine, dp + 1);
                         var targetType = ResolveTargetType(t, frame);
                         QBasicValue val = item is double d
-                            ? QBasicValue.FromNumber(d, targetType)
+                            ? (targetType == QBasicDataType.String
+                                ? QBasicValue.FromString(QBasicValue.FromNumber(d).FormatForInspector())
+                                : QBasicValue.FromNumber(d, targetType))
                             : QBasicValue.FromString(item?.ToString() ?? string.Empty).CoerceTo(targetType);
                         AssignToTarget(t, val, frame);
                     }
@@ -2207,6 +2211,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
 
                 case DefSegStmt defSeg:
+                    _hasExplicitDefSeg = defSeg.SegmentExpr != null;
                     _currentDefSeg = defSeg.SegmentExpr != null ? EvalExpr(defSeg.SegmentExpr, frame).AsInt() : 0x5000;
                     return FlowSignal.None;
 
@@ -2222,7 +2227,7 @@ namespace stoves3.basInt.csharp.conversion
                 case BloadStmt bload:
                 {
                     string fileName = EvalExpr(bload.FileName, frame).AsString();
-                    int offset = bload.OffsetExpr != null ? EvalExpr(bload.OffsetExpr, frame).AsInt() : 0;
+                    int? offset = bload.OffsetExpr != null ? EvalExpr(bload.OffsetExpr, frame).AsInt() : null;
                     ExecuteBload(fileName, offset);
                     return FlowSignal.None;
                 }
@@ -2815,7 +2820,7 @@ namespace stoves3.basInt.csharp.conversion
                 basLine: _currentBasLine);
         }
 
-        private void ExecuteBload(string fileName, int offset)
+        private void ExecuteBload(string fileName, int? explicitOffset)
         {
             bool hasErrorHandler = !string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0";
             if (!_host.FileSystem.TryGetFile(fileName, out var entry))
@@ -2840,9 +2845,13 @@ namespace stoves3.basInt.csharp.conversion
             byte[] raw = entry.Content ?? Array.Empty<byte>();
             byte[] payload;
             bool hasHeader = false;
+            int headerSeg = 0;
+            int headerOff = 0;
             if (raw.Length >= 7 && raw[0] == 0xFD)
             {
                 hasHeader = true;
+                headerSeg = raw[1] | (raw[2] << 8);
+                headerOff = raw[3] | (raw[4] << 8);
                 int declaredLen = raw[5] | (raw[6] << 8);
                 int avail = raw.Length - 7;
                 int len = declaredLen > 0 && declaredLen <= avail ? declaredLen : avail;
@@ -2854,14 +2863,24 @@ namespace stoves3.basInt.csharp.conversion
                 payload = raw;
             }
 
-            int phys = PcMemoryMap.ToPhysicalAddress(_currentDefSeg, offset);
+            int targetSeg = (!_hasExplicitDefSeg && !explicitOffset.HasValue && hasHeader && headerSeg != 0)
+                ? headerSeg
+                : _currentDefSeg;
+            int offset = explicitOffset ?? (hasHeader ? headerOff : 0);
+
+            int phys = PcMemoryMap.ToPhysicalAddress(targetSeg, offset);
             string bloadVar = null;
             int emsHandle = -1;
             int emsStartPage = -1;
-            if (_currentDefSeg == 0xA000)
+            if (targetSeg == 0xA000)
             {
                 _host.Screen.WriteVideoMemory(offset, payload);
                 bloadVar = "(VGA VRAM)";
+            }
+            else if ((targetSeg == 0xB800 || targetSeg == 0xB000) && !_host.Screen.IsGraphicsMode)
+            {
+                _host.Screen.WriteTextMemoryBlock(Math.Max(0, offset), payload);
+                bloadVar = "(Text VRAM)";
             }
             else if (VirtualEms.IsFrameAddress(phys))
             {
@@ -2879,7 +2898,7 @@ namespace stoves3.basInt.csharp.conversion
                     bloadVar = "(EMS Page Frame)";
                 }
             }
-            else if (_segmentToArray.TryGetValue(_currentDefSeg, out var arrName))
+            else if (_segmentToArray.TryGetValue(targetSeg, out var arrName))
             {
                 var arr = GetOrCreateArray(arrName);
                 arr.WriteRawBlock(Math.Max(0, offset), payload, payload.Length);
@@ -2888,18 +2907,18 @@ namespace stoves3.basInt.csharp.conversion
             else
             {
                 for (int i = 0; i < payload.Length; i++)
-                    _memory.WriteByte(_currentDefSeg, (offset + i) & 0xFFFF, payload[i], _host);
+                    _memory.WriteByte(targetSeg, (offset + i) & 0xFFFF, payload[i], _host);
             }
 
             string trackId = (emsHandle >= 0 && emsStartPage >= 0)
                 ? $"EMS:H{emsHandle}:P{emsStartPage}"
-                : $"BLOAD:{fileName.ToUpperInvariant()}:{_currentDefSeg:X4}:{Math.Max(0, offset):X4}";
+                : $"BLOAD:{fileName.ToUpperInvariant()}:{targetSeg:X4}:{Math.Max(0, offset):X4}";
             RecordTrackedImage(
                 id: trackId,
                 method: "BLOAD",
                 variableName: bloadVar,
                 fileName: fileName,
-                segment: _currentDefSeg,
+                segment: targetSeg,
                 offset: Math.Max(0, offset),
                 rawBytes: hasHeader ? raw : payload,
                 hasBsaveHeader: hasHeader,

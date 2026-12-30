@@ -476,6 +476,45 @@ namespace stoves3.basInt.csharp.core
             if (notify) Changed?.Invoke();
         }
 
+        /// <summary>Writes a block of bytes into simulated B800:0000 text VRAM with a single change notification.</summary>
+        public void WriteTextMemoryBlock(int offset, byte[] data)
+        {
+            if (data == null || data.Length == 0) return;
+            bool notify = false;
+            lock (_lock)
+            {
+                if (Columns <= 0 || Rows <= 0) return;
+                int maxBytes = Rows * Columns * 2;
+                int start = Math.Max(0, offset);
+                if (start >= maxBytes) return;
+                int count = Math.Min(data.Length, maxBytes - start);
+                for (int i = 0; i < count; i++)
+                {
+                    int pos = start + i;
+                    int cellIndex = pos / 2;
+                    int r = cellIndex / Columns;
+                    int c = cellIndex % Columns;
+                    var cell = ActiveCells[r, c];
+                    byte value = data[i];
+                    if ((pos & 1) == 0)
+                    {
+                        cell.Character = Cp437.ByteToUnicode(value);
+                    }
+                    else
+                    {
+                        cell.Foreground = value & 0x0F;
+                        cell.Background = (value >> 4) & 0x07;
+                        cell.Blink = (value & 0x80) != 0;
+                    }
+                    ActiveCells[r, c] = cell;
+                }
+                _pageDirty[ActivePage] = true;
+                Version++;
+                notify = ActivePage == VisualPage;
+            }
+            if (notify) Changed?.Invoke();
+        }
+
         public void SetScreenMode(int mode, int colorSwitch = 0, int activePage = 0, int visualPage = 0, bool forceReset = false)
         {
             bool notify = false;
