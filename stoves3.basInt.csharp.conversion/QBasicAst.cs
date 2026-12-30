@@ -496,6 +496,7 @@ namespace stoves3.basInt.csharp.conversion
     public class PrintStmt : BasStatement
     {
         public BasExpr FileHandle { get; init; } // null for screen
+        public BasExpr UsingFormat { get; init; } // null when not using PRINT USING
         public List<PrintItem> Items { get; } = new List<PrintItem>();
         public bool SuppressNewLine { get; set; }
     }

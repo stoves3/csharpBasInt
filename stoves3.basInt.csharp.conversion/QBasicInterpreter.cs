@@ -2419,6 +2419,28 @@ namespace stoves3.basInt.csharp.conversion
 
         private void ExecutePrint(PrintStmt print, ExecutionFrame frame)
         {
+            if (print.UsingFormat != null)
+            {
+                string fmt = EvalExpr(print.UsingFormat, frame).AsString();
+                var vals = new List<QBasicValue>(print.Items.Count);
+                foreach (var item in print.Items)
+                {
+                    if (item.Expression != null)
+                        vals.Add(EvalExpr(item.Expression, frame));
+                }
+                string formatted = FormatPrintUsing(fmt, vals);
+                if (print.FileHandle != null)
+                {
+                    int handle = EvalExpr(print.FileHandle, frame).AsInt();
+                    _fileManager.PrintText(handle, formatted, !print.SuppressNewLine);
+                }
+                else
+                {
+                    _host.Screen.WriteText(formatted, appendNewLine: !print.SuppressNewLine);
+                }
+                return;
+            }
+
             if (print.FileHandle != null)
             {
                 int handle = EvalExpr(print.FileHandle, frame).AsInt();
@@ -2472,6 +2494,90 @@ namespace stoves3.basInt.csharp.conversion
             {
                 _host.Screen.WriteText(string.Empty, appendNewLine: true);
             }
+        }
+
+        private static string FormatPrintUsing(string fmt, List<QBasicValue> values)
+        {
+            if (string.IsNullOrEmpty(fmt)) return string.Empty;
+            var sb = new StringBuilder();
+            int valIdx = 0;
+            int safety = Math.Max(1, values.Count + 4);
+            while (safety-- > 0)
+            {
+                int i = 0;
+                bool consumed = false;
+                while (i < fmt.Length)
+                {
+                    char c = fmt[i];
+                    if (c == '_' && i + 1 < fmt.Length)
+                    {
+                        sb.Append(fmt[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if (c == '&' && valIdx < values.Count)
+                    {
+                        sb.Append(values[valIdx++].AsString());
+                        consumed = true;
+                        i++;
+                        continue;
+                    }
+                    if (c == '!' && valIdx < values.Count)
+                    {
+                        string s = values[valIdx++].AsString();
+                        sb.Append(s.Length > 0 ? s[0] : ' ');
+                        consumed = true;
+                        i++;
+                        continue;
+                    }
+                    if (c == '\\' && valIdx < values.Count)
+                    {
+                        int close = fmt.IndexOf('\\', i + 1);
+                        if (close > i)
+                        {
+                            int width = close - i + 1;
+                            string s = values[valIdx++].AsString();
+                            sb.Append(s.Length >= width ? s.Substring(0, width) : s.PadRight(width, ' '));
+                            consumed = true;
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                    if ((c == '#' || (c == '.' && i + 1 < fmt.Length && fmt[i + 1] == '#')) && valIdx < values.Count)
+                    {
+                        int intDigits = 0;
+                        while (i < fmt.Length && (fmt[i] == '#' || fmt[i] == ','))
+                        {
+                            intDigits++;
+                            i++;
+                        }
+                        int decDigits = 0;
+                        bool hasDot = false;
+                        if (i < fmt.Length && fmt[i] == '.')
+                        {
+                            hasDot = true;
+                            i++;
+                            while (i < fmt.Length && fmt[i] == '#')
+                            {
+                                decDigits++;
+                                i++;
+                            }
+                        }
+                        double num = values[valIdx++].AsDouble();
+                        string numStr = hasDot
+                            ? num.ToString("F" + decDigits, System.Globalization.CultureInfo.InvariantCulture)
+                            : Math.Round(num, MidpointRounding.ToEven).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+                        int totalWidth = intDigits + (hasDot ? 1 + decDigits : 0);
+                        sb.Append(numStr.Length >= totalWidth ? numStr : numStr.PadLeft(totalWidth, ' '));
+                        consumed = true;
+                        continue;
+                    }
+                    sb.Append(c);
+                    i++;
+                }
+                if (!consumed || valIdx >= values.Count) break;
+            }
+            return sb.ToString();
         }
 
         private async Task ExecuteInputAsync(InputStmt input, ExecutionFrame frame, CancellationToken ct)
@@ -2692,6 +2798,22 @@ namespace stoves3.basInt.csharp.conversion
             }
         }
 
+        private void LoadStaticFrameLocals(ExecutionFrame subFrame)
+        {
+            if (subFrame == null || subFrame.IsMain || !subFrame.IsStaticProcedure || string.IsNullOrEmpty(subFrame.ProcedureName))
+                return;
+            lock (_stateLock)
+            {
+                if (_staticLocals.TryGetValue(subFrame.ProcedureName, out var dict))
+                {
+                    foreach (var kv in dict)
+                    {
+                        subFrame.Locals[kv.Key] = kv.Value;
+                    }
+                }
+            }
+        }
+
         private void PopulateFrameParameterTypes(BasProcedure proc, ExecutionFrame subFrame)
         {
             foreach (var kv in proc.ParameterTypes)
@@ -2733,6 +2855,7 @@ namespace stoves3.basInt.csharp.conversion
                 DefaultLetterTypes = proc.DefaultLetterTypes
             };
             PopulateFrameParameterTypes(proc, subFrame);
+            LoadStaticFrameLocals(subFrame);
 
             // Track ByRef scalar write-backs on return
             var scalarByRefBackups = new List<(string ParamName, AssignTarget CallerTarget)>();
@@ -2820,6 +2943,7 @@ namespace stoves3.basInt.csharp.conversion
                 DefaultLetterTypes = fn.DefaultLetterTypes
             };
             PopulateFrameParameterTypes(fn, fnFrame);
+            LoadStaticFrameLocals(fnFrame);
 
             var scalarByRefBackups = new List<(string ParamName, AssignTarget CallerTarget)>();
             for (int i = 0; i < fn.Parameters.Count; i++)
@@ -3323,12 +3447,14 @@ namespace stoves3.basInt.csharp.conversion
             {
                 var resolvedType = _program.ResolveDefaultType(rawName);
                 var defaultType = _program.ResolveDefaultType(baseName);
-                bool baseTypeConflicts = hasSuffix &&
-                    _globalVarTypes.TryGetValue(baseName.ToUpperInvariant(), out var explicitBaseType) &&
-                    explicitBaseType != resolvedType;
-                if (resolvedType == defaultType && !baseTypeConflicts)
+                string baseUpper = baseName.ToUpperInvariant();
+                QBasicDataType explicitBaseType = default;
+                bool hasExplicitBase = hasSuffix && _globalVarTypes.TryGetValue(baseUpper, out explicitBaseType);
+                bool explicitBaseMatches = hasExplicitBase && explicitBaseType == resolvedType;
+                bool explicitBaseConflicts = hasExplicitBase && explicitBaseType != resolvedType;
+                if (explicitBaseMatches || (resolvedType == defaultType && !explicitBaseConflicts))
                 {
-                    computed = baseName.ToUpperInvariant();
+                    computed = baseUpper;
                 }
                 else
                 {
@@ -3341,7 +3467,7 @@ namespace stoves3.basInt.csharp.conversion
                         QBasicDataType.Double => "#",
                         _ => ""
                     };
-                    computed = baseName.ToUpperInvariant() + suffix;
+                    computed = baseUpper + suffix;
                 }
             }
             _canonicalKeyCache[rawName] = computed;

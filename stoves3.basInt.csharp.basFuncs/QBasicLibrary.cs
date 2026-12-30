@@ -247,13 +247,41 @@ namespace stoves3.basInt.csharp.basFuncs
 
                 case "POINT":
                     if (args.Count >= 2)
-                        return QBasicValue.FromInt(host.Screen.GetPixelColor(GetInt(args, 0), GetInt(args, 1)));
+                    {
+                        double x = GetDouble(args, 0);
+                        double y = GetDouble(args, 1);
+                        if (host.Screen.HasLogicalWindow)
+                        {
+                            var (px, py) = host.Screen.MapLogicalPoint(x, y);
+                            return QBasicValue.FromInt(host.Screen.GetPixelColor(px, py));
+                        }
+                        return QBasicValue.FromInt(host.Screen.GetPixelColor((int)Math.Round(x), (int)Math.Round(y)));
+                    }
                     if (args.Count == 1)
                     {
                         int mode = GetInt(args, 0);
-                        return QBasicValue.FromInt(mode == 0 ? host.Screen.LastGfxX : host.Screen.LastGfxY);
+                        switch (mode)
+                        {
+                            case 0: return QBasicValue.FromInt(host.Screen.LastGfxX);
+                            case 1: return QBasicValue.FromInt(host.Screen.LastGfxY);
+                            case 2:
+                                host.Screen.GetLastLogicalPoint(out double lx, out _);
+                                return QBasicValue.FromNumber(lx, QBasicDataType.Single);
+                            case 3:
+                                host.Screen.GetLastLogicalPoint(out _, out double ly);
+                                return QBasicValue.FromNumber(ly, QBasicDataType.Single);
+                            default:
+                                return QBasicValue.FromInt(-1);
+                        }
                     }
                     return QBasicValue.FromInt(-1);
+
+                case "PMAP":
+                {
+                    double coord = GetDouble(args, 0);
+                    int func = GetInt(args, 1);
+                    return QBasicValue.FromNumber(host.Screen.PMap(coord, func), QBasicDataType.Single);
+                }
 
                 case "PEEK":
                 {
@@ -373,7 +401,7 @@ namespace stoves3.basInt.csharp.basFuncs
             "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND",
             "TIMER", "DATE$", "TIME$",
             "EOF", "LOF", "LOC", "FREEFILE", "INPUT$", "ENVIRON$", "COMMAND$", "UBOUND", "LBOUND",
-            "POINT", "PEEK", "VARSEG", "VARPTR", "VARPTR$", "SADD", "SSEG", "SETMEM",
+            "POINT", "PMAP", "PEEK", "VARSEG", "VARPTR", "VARPTR$", "SADD", "SSEG", "SETMEM",
             "CVI", "CVL", "CVS", "CVD", "MKI$", "MKL$", "MKS$", "MKD$",
             "ERR", "ERL", "INP", "FRE"
         };

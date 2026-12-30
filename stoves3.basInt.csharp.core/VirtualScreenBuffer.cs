@@ -859,6 +859,42 @@ namespace stoves3.basInt.csharp.core
             }
         }
 
+        /// <summary>
+        /// Authentic QBasic PMAP(coord, function):
+        /// 0 = logical X to physical X, 1 = logical Y to physical Y,
+        /// 2 = physical X to logical X, 3 = physical Y to logical Y.
+        /// </summary>
+        public double PMap(double coord, int func)
+        {
+            lock (_lock)
+            {
+                if (!_windowActive) return coord;
+
+                int vpMinX = _gfxClipActive ? _gfxClipMinX : 0;
+                int vpMaxX = _gfxClipActive ? _gfxClipMaxX : Math.Max(0, PixelWidth - 1);
+                int vpMinY = _gfxClipActive ? _gfxClipMinY : 0;
+                int vpMaxY = _gfxClipActive ? _gfxClipMaxY : Math.Max(0, PixelHeight - 1);
+                double spanX = Math.Max(1, vpMaxX - vpMinX);
+                double spanY = Math.Max(1, vpMaxY - vpMinY);
+                double wSpanX = _windowMaxX - _windowMinX;
+                double wSpanY = _windowMaxY - _windowMinY;
+                if (Math.Abs(wSpanX) < 1e-12 || Math.Abs(wSpanY) < 1e-12) return coord;
+
+                return func switch
+                {
+                    0 => vpMinX + (coord - _windowMinX) * spanX / wSpanX - _gfxOriginX,
+                    1 => (_windowIsScreen
+                        ? vpMinY + (coord - _windowMinY) * spanY / wSpanY
+                        : vpMaxY - (coord - _windowMinY) * spanY / wSpanY) - _gfxOriginY,
+                    2 => _windowMinX + ((coord + _gfxOriginX) - vpMinX) * wSpanX / spanX,
+                    3 => _windowIsScreen
+                        ? _windowMinY + ((coord + _gfxOriginY) - vpMinY) * wSpanY / spanY
+                        : _windowMinY + (vpMaxY - (coord + _gfxOriginY)) * wSpanY / spanY,
+                    _ => coord
+                };
+            }
+        }
+
         private (int X, int Y) MapLogicalPointInternal(double wx, double wy)
         {
             int vpMinX = _gfxClipActive ? _gfxClipMinX : 0;
@@ -1219,8 +1255,15 @@ namespace stoves3.basInt.csharp.core
                 if (borderColorIndex.HasValue)
                 {
                     byte border = (byte)(borderColorIndex.Value & 0xFF);
-                    if (targetColor == border || targetColor == fill) return;
-                    ScanlineFloodFill(pixels, startX, startY, fill, p => p != border && p != fill);
+                    if (targetColor == border) return;
+                    if (targetColor == fill)
+                    {
+                        ScanlineBorderFill(pixels, startX, startY, fill, border);
+                    }
+                    else
+                    {
+                        ScanlineFloodFill(pixels, startX, startY, fill, p => p != border && p != fill);
+                    }
                 }
                 else
                 {
@@ -1235,6 +1278,57 @@ namespace stoves3.basInt.csharp.core
                 Version++;
             }
             if (notify) Changed?.Invoke();
+        }
+
+        private void ScanlineBorderFill(byte[] pixels, int sx, int sy, byte fill, byte border)
+        {
+            int width = PixelWidth;
+            int height = PixelHeight;
+            bool[] visited = new bool[width * height];
+            var stack = new Stack<(int X, int Y)>();
+            stack.Push((sx, sy));
+            int safety = width * height;
+
+            while (stack.Count > 0 && safety-- > 0)
+            {
+                var (x, y) = stack.Pop();
+                if ((uint)y >= (uint)height) continue;
+
+                int row = y * width;
+                if (visited[row + x] || pixels[row + x] == border) continue;
+
+                int lx = x;
+                while (lx >= 0 && !visited[row + lx] && pixels[row + lx] != border) lx--;
+                lx++;
+
+                int rx = x;
+                while (rx < width && !visited[row + rx] && pixels[row + rx] != border) rx++;
+                rx--;
+
+                if (lx > rx) continue;
+
+                bool spanAbove = false, spanBelow = false;
+                for (int px = lx; px <= rx; px++)
+                {
+                    visited[row + px] = true;
+                    pixels[row + px] = fill;
+
+                    if (y > 0)
+                    {
+                        int aboveIdx = (y - 1) * width + px;
+                        bool aboveOk = !visited[aboveIdx] && pixels[aboveIdx] != border;
+                        if (!spanAbove && aboveOk) { stack.Push((px, y - 1)); spanAbove = true; }
+                        else if (spanAbove && !aboveOk) spanAbove = false;
+                    }
+                    if (y < height - 1)
+                    {
+                        int belowIdx = (y + 1) * width + px;
+                        bool belowOk = !visited[belowIdx] && pixels[belowIdx] != border;
+                        if (!spanBelow && belowOk) { stack.Push((px, y + 1)); spanBelow = true; }
+                        else if (spanBelow && !belowOk) spanBelow = false;
+                    }
+                }
+            }
         }
 
         private void ScanlineFloodFill(byte[] pixels, int sx, int sy, byte fill, Func<byte, bool> canFill)

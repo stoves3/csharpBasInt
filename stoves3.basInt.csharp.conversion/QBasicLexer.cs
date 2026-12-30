@@ -60,7 +60,7 @@ namespace stoves3.basInt.csharp.conversion
             "HEX$", "OCT$", "SPC", "TAB", "ABS", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL",
             "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "RND", "TIMER", "DATE$",
             "TIME$", "EOF", "LOF", "LOC", "FREEFILE", "INPUT$", "ENVIRON$", "UBOUND", "LBOUND",
-            "POINT", "PEEK", "VARSEG", "VARPTR", "VARPTR$", "SADD", "SSEG", "SETMEM",
+            "POINT", "PMAP", "PEEK", "VARSEG", "VARPTR", "VARPTR$", "SADD", "SSEG", "SETMEM",
             "CVI", "CVL", "CVS", "CVD", "MKI$", "MKL$", "MKS$", "MKD$",
             "ERR", "ERL", "INP", "FRE", "COMMAND$"
         };

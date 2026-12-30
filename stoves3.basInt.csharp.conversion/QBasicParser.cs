@@ -1584,15 +1584,17 @@ namespace stoves3.basInt.csharp.conversion
             }
 
             // Optional USING fmt$;
+            BasExpr usingFormat = null;
             if (MatchKeyword("USING"))
             {
-                if (!IsStatementBoundary) ParseExpression();
+                if (!IsStatementBoundary) usingFormat = ParseExpression();
                 MatchKind(QBasicTokenKind.Semicolon);
             }
 
             var stmt = new PrintStmt
             {
                 FileHandle = fileHandle,
+                UsingFormat = usingFormat,
                 SourceLine = line,
                 SourcePreview = preview
             };
@@ -2303,8 +2305,10 @@ namespace stoves3.basInt.csharp.conversion
                 SourceLine = line,
                 SourcePreview = preview
             };
-            while (!IsStatementBoundary && !CheckKeyword("ELSE"))
+            bool trailingComma = false;
+            while (!IsStatementBoundary)
             {
+                trailingComma = false;
                 object item;
                 if (Current.Kind == QBasicTokenKind.StringLiteral)
                 {
@@ -2325,7 +2329,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
                 else
                 {
-                    // Unquoted DATA text up to comma or EOL
+                    // Unquoted DATA text up to comma or EOL (keywords like THEN/ELSE/GOSUB are literal data)
                     var parts = new List<string>();
                     while (!IsStatementBoundary && Current.Kind != QBasicTokenKind.Comma)
                         parts.Add(Advance().Text);
@@ -2334,6 +2338,12 @@ namespace stoves3.basInt.csharp.conversion
                 _program.DataItems.Add(item);
                 stmt.Items.Add(item);
                 if (!MatchKind(QBasicTokenKind.Comma)) break;
+                trailingComma = true;
+            }
+            if (trailingComma)
+            {
+                _program.DataItems.Add("");
+                stmt.Items.Add("");
             }
             return stmt;
         }
