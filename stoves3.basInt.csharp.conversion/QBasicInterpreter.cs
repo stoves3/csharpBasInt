@@ -479,8 +479,10 @@ namespace stoves3.basInt.csharp.conversion
         private bool _inErrorHandler;
 
         private static readonly Dictionary<string, int> EmptyLabels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, LabelLocation> EmptyNestedLabels = new Dictionary<string, LabelLocation>(StringComparer.OrdinalIgnoreCase);
         private static readonly string[] SmallIndexKeys = Enumerable.Range(0, 4096).Select(i => i.ToString()).ToArray();
         private readonly ConditionalWeakTable<List<BasStatement>, Dictionary<string, int>> _labelIndexCache = new ConditionalWeakTable<List<BasStatement>, Dictionary<string, int>>();
+        private readonly ConditionalWeakTable<List<BasStatement>, Dictionary<string, LabelLocation>> _nestedLabelIndexCache = new ConditionalWeakTable<List<BasStatement>, Dictionary<string, LabelLocation>>();
         private readonly Dictionary<string, string> _canonicalKeyCache = new Dictionary<string, string>(StringComparer.Ordinal);
         private readonly Dictionary<string, (string Root, string Field)> _dotSplitCache = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
         private readonly Dictionary<string, BasProcedure> _strippedProcedures = new Dictionary<string, BasProcedure>(StringComparer.OrdinalIgnoreCase);
@@ -855,6 +857,86 @@ namespace stoves3.basInt.csharp.conversion
             dict ??= EmptyLabels;
             _labelIndexCache.AddOrUpdate(statements, dict);
             return dict;
+        }
+
+        private readonly struct LabelLocation
+        {
+            public readonly List<BasStatement> Statements;
+            public readonly Dictionary<string, int> LabelIndex;
+            public readonly int Index;
+
+            public LabelLocation(List<BasStatement> statements, Dictionary<string, int> labelIndex, int index)
+            {
+                Statements = statements;
+                LabelIndex = labelIndex;
+                Index = index;
+            }
+        }
+
+        private Dictionary<string, LabelLocation> GetNestedLabelIndex(List<BasStatement> rootStatements)
+        {
+            if (_nestedLabelIndexCache.TryGetValue(rootStatements, out var cached)) return cached;
+
+            Dictionary<string, LabelLocation> dict = null;
+            void Walk(List<BasStatement> list)
+            {
+                if (list == null || list.Count == 0) return;
+                Dictionary<string, int> listLabels = null;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    switch (list[i])
+                    {
+                        case LabelStmt lbl:
+                            dict ??= new Dictionary<string, LabelLocation>(StringComparer.OrdinalIgnoreCase);
+                            if (!dict.ContainsKey(lbl.LabelName))
+                            {
+                                listLabels ??= GetLabelIndex(list);
+                                dict[lbl.LabelName] = new LabelLocation(list, listLabels, i);
+                            }
+                            break;
+                        case IfStmt iff:
+                            for (int bi = 0; bi < iff.Branches.Count; bi++)
+                                Walk(iff.Branches[bi].Statements);
+                            break;
+                        case SelectCaseStmt sc:
+                            for (int ci = 0; ci < sc.Cases.Count; ci++)
+                                Walk(sc.Cases[ci].Statements);
+                            break;
+                        case ForStmt f:
+                            Walk(f.Body);
+                            break;
+                        case WhileStmt w:
+                            Walk(w.Body);
+                            break;
+                        case DoLoopStmt d:
+                            Walk(d.Body);
+                            break;
+                    }
+                }
+            }
+
+            Walk(rootStatements);
+            dict ??= EmptyNestedLabels;
+            _nestedLabelIndexCache.AddOrUpdate(rootStatements, dict);
+            return dict;
+        }
+
+        private bool TryResolveProcedureLabel(ExecutionFrame frame, string labelName, out LabelLocation location)
+        {
+            if (frame?.ProcedureStatements == null || string.IsNullOrEmpty(labelName))
+            {
+                location = default;
+                return false;
+            }
+
+            if (frame.ProcedureLabelIndex != null && frame.ProcedureLabelIndex.TryGetValue(labelName, out int topIdx))
+            {
+                location = new LabelLocation(frame.ProcedureStatements, frame.ProcedureLabelIndex, topIdx);
+                return true;
+            }
+
+            var nested = GetNestedLabelIndex(frame.ProcedureStatements);
+            return nested.TryGetValue(labelName, out location);
         }
 
         private const int MaxCallDepth = 2000;
@@ -1431,8 +1513,7 @@ namespace stoves3.basInt.csharp.conversion
                         }
 
                         if (stmt is GosubStmt gsStmt &&
-                            curFrame.ProcedureLabelIndex != null &&
-                            curFrame.ProcedureLabelIndex.TryGetValue(gsStmt.TargetLabel, out int gsIdx))
+                            TryResolveProcedureLabel(curFrame, gsStmt.TargetLabel, out var gsLoc))
                         {
                             if (_callStack.Count >= MaxCallDepth)
                                 throw new InvalidOperationException("Out of stack space");
@@ -1447,10 +1528,10 @@ namespace stoves3.basInt.csharp.conversion
                             lock (_stateLock) _callStack.Push(gsFrame);
                             var act = RentActivation();
                             act.Kind = BlockKind.Gosub;
-                            act.Statements = curFrame.ProcedureStatements;
-                            act.LabelIndex = curFrame.ProcedureLabelIndex;
+                            act.Statements = gsLoc.Statements;
+                            act.LabelIndex = gsLoc.LabelIndex;
                             act.Frame = curFrame;
-                            act.Ip = gsIdx;
+                            act.Ip = gsLoc.Index;
                             act.TelemetryFrame = gsFrame;
                             blockStack.Push(act);
                             continue;
@@ -1858,7 +1939,7 @@ namespace stoves3.basInt.csharp.conversion
                     continue;
                 }
                 if (state != 1) continue;
-                if (!frame.ProcedureLabelIndex.TryGetValue(target, out int gsIdx)) continue;
+                if (!TryResolveProcedureLabel(frame, target, out var trapLoc)) continue;
 
                 _activeKeyHandlers.Add(k);
                 var gsFrame = new ExecutionFrame
@@ -1871,7 +1952,7 @@ namespace stoves3.basInt.csharp.conversion
                 lock (_stateLock) _callStack.Push(gsFrame);
                 try
                 {
-                    var gsSig = await ExecuteStatementListAsync(frame.ProcedureStatements, frame, ct, startIp: gsIdx);
+                    var gsSig = await ExecuteStatementListAsync(trapLoc.Statements, frame, ct, startIp: trapLoc.Index);
                     if (gsSig.Kind == FlowSignalKind.EndProgram || gsSig.Kind == FlowSignalKind.RunProgram)
                         return gsSig;
                 }
@@ -2766,7 +2847,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
 
                 case GosubStmt gs:
-                    if (frame.ProcedureLabelIndex != null && frame.ProcedureLabelIndex.TryGetValue(gs.TargetLabel, out int gsIdx))
+                    if (TryResolveProcedureLabel(frame, gs.TargetLabel, out var gsLoc))
                     {
                         var gsFrame = new ExecutionFrame
                         {
@@ -2778,7 +2859,7 @@ namespace stoves3.basInt.csharp.conversion
                         lock (_stateLock) _callStack.Push(gsFrame);
                         try
                         {
-                            var gsSig = await ExecuteStatementListAsync(frame.ProcedureStatements, frame, ct, startIp: gsIdx);
+                            var gsSig = await ExecuteStatementListAsync(gsLoc.Statements, frame, ct, startIp: gsLoc.Index);
                             if (gsSig.Kind == FlowSignalKind.GosubReturn)
                             {
                                 return string.IsNullOrEmpty(gsSig.TargetLabel)
@@ -2817,7 +2898,7 @@ namespace stoves3.basInt.csharp.conversion
                     if (!onBranch.IsGosub)
                         return FlowSignal.Goto(target);
 
-                    if (frame.ProcedureLabelIndex != null && frame.ProcedureLabelIndex.TryGetValue(target, out int brIdx))
+                    if (TryResolveProcedureLabel(frame, target, out var brLoc))
                     {
                         var gsFrame = new ExecutionFrame
                         {
@@ -2829,7 +2910,7 @@ namespace stoves3.basInt.csharp.conversion
                         lock (_stateLock) _callStack.Push(gsFrame);
                         try
                         {
-                            var gsSig = await ExecuteStatementListAsync(frame.ProcedureStatements, frame, ct, startIp: brIdx);
+                            var gsSig = await ExecuteStatementListAsync(brLoc.Statements, frame, ct, startIp: brLoc.Index);
                             if (gsSig.Kind == FlowSignalKind.GosubReturn)
                             {
                                 return string.IsNullOrEmpty(gsSig.TargetLabel)
