@@ -1098,5 +1098,31 @@ window.qbasicStudio = {
             } catch { }
         });
         return true;
+    },
+
+    _setNextLineOutsideHandler: null,
+
+    attachSetNextLineOutsideClick: function (basAreaId, buttonId, dotNetRef) {
+        this.detachSetNextLineOutsideClick();
+        if (!dotNetRef) return;
+        const handler = (e) => {
+            const target = e.target;
+            const basArea = document.getElementById(basAreaId);
+            const btn = document.getElementById(buttonId);
+            if (btn && target && btn.contains(target)) return;
+            if (basArea && target && basArea.contains(target)) return;
+            try {
+                dotNetRef.invokeMethodAsync('CancelSetNextLineFromOutsideClick');
+            } catch { }
+        };
+        this._setNextLineOutsideHandler = handler;
+        document.addEventListener('click', handler, true);
+    },
+
+    detachSetNextLineOutsideClick: function () {
+        if (this._setNextLineOutsideHandler) {
+            document.removeEventListener('click', this._setNextLineOutsideHandler, true);
+            this._setNextLineOutsideHandler = null;
+        }
     }
 };

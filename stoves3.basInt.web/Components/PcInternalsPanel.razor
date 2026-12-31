@@ -56,10 +56,41 @@
                                 <tbody>
                                     @foreach (var v in Telemetry.Variables)
                                     {
+                                        bool isEditable = IsScalarEditableVariable(v);
+                                        bool isEditingThis = isEditable &&
+                                            string.Equals(_editingVarName, v.Name, StringComparison.OrdinalIgnoreCase) &&
+                                            string.Equals(_editingVarScope, v.Scope, StringComparison.OrdinalIgnoreCase);
                                         <tr>
                                             <td class="mono strong col-nowrap" title="@v.Name">@v.Name</td>
                                             <td class="mono muted col-nowrap" title="@v.BasicType">@v.BasicType</td>
-                                            <td class="mono val-cell val-ellipsis" title="@v.ValueDisplay">@v.ValueDisplay</td>
+                                            @if (isEditingThis)
+                                            {
+                                                <td class="mono val-cell">
+                                                    <form class="var-inline-edit-form" @onsubmit="ApplyInlineVarEdit" @onsubmit:preventDefault="true">
+                                                        <input type="text"
+                                                               class="var-inline-edit-input"
+                                                               @bind="_editingVarValue"
+                                                               @bind:event="oninput"
+                                                               @onkeydown="OnInlineVarEditKeyDown" />
+                                                        <button type="submit" class="btn btn-primary btn-xs">Set</button>
+                                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="CancelInlineVarEdit">×</button>
+                                                    </form>
+                                                    @if (!string.IsNullOrEmpty(_editingVarError))
+                                                    {
+                                                        <div class="var-editor-error" role="alert">@_editingVarError</div>
+                                                    }
+                                                </td>
+                                            }
+                                            else if (isEditable)
+                                            {
+                                                <td class="mono val-cell val-ellipsis var-val-editable"
+                                                    title="@($"{v.ValueDisplay} — Click to edit value")"
+                                                    @onclick="() => BeginInlineVarEdit(v)">@v.ValueDisplay</td>
+                                            }
+                                            else
+                                            {
+                                                <td class="mono val-cell val-ellipsis" title="@v.ValueDisplay">@v.ValueDisplay</td>
+                                            }
                                             <td class="muted col-nowrap" title="@v.Scope">@v.Scope</td>
                                             <td class="mono muted col-nowrap" title="@v.VirtualOffset">@v.VirtualOffset</td>
                                         </tr>
@@ -976,10 +1007,16 @@
     private string _lastRenderedBiosFilter = string.Empty;
     private bool _lastRenderedShowBiosDict = true;
 
+    // Inline live variable editing state
+    private string _editingVarName;
+    private string _editingVarScope;
+    private string _editingVarValue = string.Empty;
+    private string _editingVarError;
+
     protected override bool ShouldRender()
     {
         var status = Telemetry?.Status ?? ExecutionStatus.Ready;
-        bool hasOverlay = _hoveredImage != null || _pinnedImage != null || _hoveredVfsImage != null || _previewTextFile != null;
+        bool hasOverlay = _hoveredImage != null || _pinnedImage != null || _hoveredVfsImage != null || _previewTextFile != null || _editingVarName != null;
         bool uiStateChanged = status != _lastRenderedStatus
             || _activeTab != _lastRenderedTab
             || hasOverlay != _lastHadOverlay
@@ -1006,6 +1043,57 @@
 
         _lastRenderTickMs = nowMs;
         return true;
+    }
+
+    private static bool IsScalarEditableVariable(VariableInspectItem v)
+    {
+        if (v == null || string.IsNullOrEmpty(v.BasicType)) return false;
+        return !v.BasicType.StartsWith("ARRAY", StringComparison.OrdinalIgnoreCase)
+            && !v.BasicType.StartsWith("TYPE ", StringComparison.OrdinalIgnoreCase)
+            && !v.BasicType.StartsWith("SPRITE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void BeginInlineVarEdit(VariableInspectItem v)
+    {
+        _editingVarName = v.Name;
+        _editingVarScope = v.Scope;
+        _editingVarError = null;
+        string display = v.ValueDisplay ?? string.Empty;
+        if (v.BasicType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase) &&
+            display.StartsWith("\"") && display.EndsWith("\"") && display.Length >= 2)
+        {
+            _editingVarValue = display.Substring(1, display.Length - 2);
+        }
+        else
+        {
+            _editingVarValue = display;
+        }
+    }
+
+    private void CancelInlineVarEdit()
+    {
+        _editingVarName = null;
+        _editingVarScope = null;
+        _editingVarValue = string.Empty;
+        _editingVarError = null;
+    }
+
+    private void OnInlineVarEditKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CancelInlineVarEdit();
+    }
+
+    private void ApplyInlineVarEdit()
+    {
+        if (string.IsNullOrEmpty(_editingVarName)) return;
+        if (Session.TrySetLiveVariable(_editingVarName, _editingVarScope, _editingVarValue, out string err))
+        {
+            CancelInlineVarEdit();
+        }
+        else
+        {
+            _editingVarError = err ?? "Invalid value.";
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

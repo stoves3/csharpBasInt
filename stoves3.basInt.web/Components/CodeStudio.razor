@@ -1,4 +1,5 @@
 @inject IJSRuntime JS
+@implements IDisposable
 
 <section class="code-studio" aria-label="Interactive BAS and C# Code Studio">
     <div class="studio-header">
@@ -70,6 +71,32 @@
         </div>
     }
 
+    <!-- Inline Live Variable Editor Bar (opens when clicking any live scalar numeric/string variable in BAS view) -->
+    @if (_viewMode != "shell" && _editingVariable != null)
+    {
+        <div class="string-editor-bar" id="variable-editor-bar">
+            <div class="string-editor-meta">
+                <span class="help-badge">Edit Variable · @_editingVariable.Name (@_editingVariable.BasicType)</span>
+                <span class="muted mono">@_editingVariable.Scope · @_editingVariable.VirtualOffset</span>
+            </div>
+            <form class="string-editor-form" @onsubmit="ApplyVariableEdit" @onsubmit:preventDefault="true">
+                <input id="variable-edit-input"
+                       type="text"
+                       class="string-edit-input"
+                       placeholder="Enter new value..."
+                       @bind="_editingVariableValue"
+                       @bind:event="oninput"
+                       @onkeydown="OnVariableEditKeyDown" />
+                <button type="submit" id="btn-apply-variable-edit" class="btn btn-primary btn-xs">Apply Value</button>
+                <button type="button" id="btn-cancel-variable-edit" class="btn btn-ghost btn-xs" @onclick="CancelVariableEdit">Cancel</button>
+            </form>
+            @if (!string.IsNullOrEmpty(_editingVariableError))
+            {
+                <div class="var-editor-error" role="alert">@_editingVariableError</div>
+            }
+        </div>
+    }
+
     <!-- Pending Edits / On-Demand Re-Transpile Banner -->
     @if (_viewMode != "shell" && _pendingEditCount > 0)
     {
@@ -115,7 +142,7 @@
             {
                 <div class="help-placeholder">
                     <span class="help-badge">QBasic 1.1 / 4.5 Reference</span>
-                    <span>Hover or click any keyword, function, variable, memory address (&amp;H49, &amp;H0417, &amp;H6C), or string in the BAS source to inspect live docs &amp; runtime data. Click any string literal to edit &amp; re-transpile.</span>
+                    <span>Hover or click any keyword, function, variable, memory address (&amp;H49, &amp;H0417, &amp;H6C), or string in the BAS source to inspect live docs &amp; runtime data. Click any string literal to edit &amp; re-transpile, or any live variable to modify its current value.</span>
                 </div>
             }
         </div>
@@ -174,7 +201,28 @@
         @if (_viewMode == "bas" || _viewMode == "split")
         {
             var displayLines = GetDisplayBasLines();
-            <div class="code-pane bas-pane" aria-label="QBasic Source Code">
+            <div class="code-pane bas-pane" id="bas-code-pane" aria-label="QBasic Source Code">
+                @if (IsPaused)
+                {
+                    <div class="bas-debug-toolbar" id="bas-debug-toolbar">
+                        @if (!string.IsNullOrEmpty(_setNextLineError))
+                        {
+                            <span class="bas-debug-error" role="alert">@_setNextLineError</span>
+                        }
+                        <button type="button"
+                                id="btn-set-next-line"
+                                class="btn btn-xs btn-set-next-line @(_setNextLineMode ? "is-pressed" : "")"
+                                aria-pressed="@(_setNextLineMode ? "true" : "false")"
+                                title="Set Next Line to Execute: click this button, then click any line or line number in the BAS code view to move execution there. Click this button again or click outside the BAS code view to cancel."
+                                @onclick="ToggleSetNextLineModeAsync"
+                                @onclick:stopPropagation="true">
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                <path d="M1 8a.75.75 0 0 1 .75-.75h8.69L7.22 4.03a.75.75 0 0 1 1.06-1.06l4.5 4.5a.75.75 0 0 1 0 1.06l-4.5 4.5a.75.75 0 0 1-1.06-1.06l3.22-3.22H1.75A.75.75 0 0 1 1 8Z"/>
+                            </svg>
+                            <span>Set Next Line</span>
+                        </button>
+                    </div>
+                }
                 <div class="pane-caption">
                     <span>@Session.CurrentProgram?.Name @(_pendingEditCount > 0 ? "(Modified)" : "")</span>
                     <span>@displayLines.Length lines · @(Session.CurrentProgram?.Procedures.Count ?? 0) SUB/FUNCTIONs</span>
@@ -186,7 +234,7 @@
                         <span>Decoded from binary token format (<strong>@Session.ActiveCatalogEntry.BinaryFormatLabel</strong>) to readable QBasic text. Downloading <code>.BAS</code> exports this decoded text@(Session.HasSourceZip ? " (ZIP download stays original)." : ".")</span>
                     </div>
                 }
-                <div class="code-scroll" id="bas-code-scroll">
+                <div class="code-scroll @(_setNextLineMode ? "is-set-next-line-mode" : "")" id="bas-code-scroll">
                     @if (Session.CurrentProgram != null)
                     {
                         var bpSet = Session.Interpreter?.Breakpoints?.Count > 0 ? Session.Interpreter.Breakpoints.ToHashSet() : EmptyIntSet;
@@ -208,11 +256,13 @@
 
                             <div id="bas-line-@lineNo"
                                  class="code-line @(isActive ? "line-active" : "") @(isMappedHover ? "line-mapped" : "") @(isEdited ? "line-edited" : "")"
-                                 @onmouseenter="() => OnBasLineHover(lineNo)">
+                                 @onmouseenter="() => OnBasLineHover(lineNo)"
+                                 @onclick="() => OnBasLineClickAsync(lineNo)">
                                 <button type="button"
                                         class="line-gutter @(hasBp ? "has-bp" : "")"
-                                        title="Click to toggle breakpoint on line @lineNo"
-                                        @onclick="() => ToggleBreakpoint(lineNo)">
+                                        title="@(_setNextLineMode ? $"Click to set next line to execute to line {lineNo}" : $"Click to toggle breakpoint on line {lineNo}")"
+                                        @onclick="() => OnBasGutterClickAsync(lineNo)"
+                                        @onclick:stopPropagation="true">
                                     <span class="bp-dot"></span>
                                     <span class="line-num">@lineNo</span>
                                 </button>
@@ -302,6 +352,19 @@
     private readonly HashSet<int> _editedLineNumbers = new();
     private QBasicToken _editingStringToken;
     private string _editingStringValue = string.Empty;
+
+    // Inline live variable editing state
+    private VariableInspectItem _editingVariable;
+    private QBasicToken _editingVariableToken;
+    private string _editingVariableValue = string.Empty;
+    private string _editingVariableError;
+
+    // Set Next Line to Execute (while paused)
+    private bool _setNextLineMode;
+    private bool _setNextLineListenerBound;
+    private string _setNextLineError;
+    private DotNetObjectReference<CodeStudio> _selfRef;
+    private bool IsPaused => Telemetry?.Status == ExecutionStatus.Paused;
 
     // Interactive MS-DOS 5 Shell state
     private const int MorePageSize = 18;
@@ -396,6 +459,22 @@
             _editedLineNumbers.Clear();
             _editingStringToken = null;
             _editingStringValue = string.Empty;
+            _editingVariable = null;
+            _editingVariableToken = null;
+            _editingVariableValue = string.Empty;
+            _editingVariableError = null;
+            _setNextLineError = null;
+            await DisableSetNextLineModeAsync();
+            _forceRender = true;
+        }
+
+        if (!IsPaused && _setNextLineMode)
+        {
+            await DisableSetNextLineModeAsync();
+        }
+        else if (!IsPaused && !string.IsNullOrEmpty(_setNextLineError))
+        {
+            _setNextLineError = null;
             _forceRender = true;
         }
 
@@ -465,10 +544,14 @@
         return Session.CurrentProgram?.SourceLines ?? Array.Empty<string>();
     }
 
-    private void SetViewMode(string mode)
+    private async Task SetViewMode(string mode)
     {
         _viewMode = mode;
         _forceRender = true;
+        if (mode != "bas" && mode != "split" && _setNextLineMode)
+        {
+            await DisableSetNextLineModeAsync();
+        }
         if (mode == "shell")
         {
             EnsureShellInitialized();
@@ -731,8 +814,102 @@
         return EmptyIntSet;
     }
 
+    private async Task ToggleSetNextLineModeAsync()
+    {
+        if (!IsPaused)
+        {
+            await DisableSetNextLineModeAsync();
+            return;
+        }
+
+        _setNextLineError = null;
+        if (_setNextLineMode)
+        {
+            await DisableSetNextLineModeAsync();
+            return;
+        }
+
+        _setNextLineMode = true;
+        _forceRender = true;
+        try
+        {
+            _selfRef ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("qbasicStudio.attachSetNextLineOutsideClick", "bas-code-scroll", "btn-set-next-line", _selfRef);
+            _setNextLineListenerBound = true;
+        }
+        catch { }
+    }
+
+    private async Task DisableSetNextLineModeAsync()
+    {
+        _setNextLineMode = false;
+        _forceRender = true;
+        if (_setNextLineListenerBound)
+        {
+            _setNextLineListenerBound = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.detachSetNextLineOutsideClick");
+            }
+            catch { }
+        }
+    }
+
+    [JSInvokable]
+    public async Task CancelSetNextLineFromOutsideClick()
+    {
+        if (!_setNextLineMode) return;
+        await DisableSetNextLineModeAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnBasGutterClickAsync(int lineNo)
+    {
+        if (_setNextLineMode)
+        {
+            await SelectNextLineAsync(lineNo);
+            return;
+        }
+        ToggleBreakpoint(lineNo);
+    }
+
+    private async Task OnBasLineClickAsync(int lineNo)
+    {
+        if (!_setNextLineMode) return;
+        await SelectNextLineAsync(lineNo);
+    }
+
+    private async Task SelectNextLineAsync(int lineNo)
+    {
+        _setNextLineError = null;
+        if (Session.TrySetNextExecutionLine(lineNo, out int resolvedBasLine, out string err))
+        {
+            await DisableSetNextLineModeAsync();
+            _lastAutoScrolledLine = resolvedBasLine;
+            _scrollAfterRender = true;
+            _forceRender = true;
+        }
+        else
+        {
+            _setNextLineError = err ?? $"Could not set next line to {lineNo}.";
+            await DisableSetNextLineModeAsync();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_setNextLineListenerBound)
+        {
+            _setNextLineListenerBound = false;
+            _ = JS.InvokeVoidAsync("qbasicStudio.detachSetNextLineOutsideClick");
+        }
+        _selfRef?.Dispose();
+        _selfRef = null;
+    }
+
     private void InspectToken(QBasicToken tok, bool pin)
     {
+        if (_setNextLineMode) return;
         if (!pin && _helpPinned) return;
         if (pin) _helpPinned = true;
         _selectedHelp = QBasicHelpCatalog.DescribeToken(tok, Session.CurrentProgram, Telemetry, Session.Memory, Session);
@@ -740,7 +917,103 @@
 
         if (pin && tok.Kind == QBasicTokenKind.StringLiteral)
         {
+            CancelVariableEdit();
             BeginStringEdit(tok);
+        }
+        else if (pin && tok.Kind == QBasicTokenKind.Identifier &&
+                 _selectedHelp?.Category != null &&
+                 !_selectedHelp.Category.StartsWith("Program Procedure", StringComparison.OrdinalIgnoreCase) &&
+                 !_selectedHelp.Category.StartsWith("Program Label", StringComparison.OrdinalIgnoreCase) &&
+                 TryFindLiveScalarVariable(tok.UpperText, out var liveVar))
+        {
+            CancelStringEdit();
+            BeginVariableEdit(tok, liveVar);
+        }
+    }
+
+    private bool TryFindLiveScalarVariable(string nameUpper, out VariableInspectItem variable)
+    {
+        variable = null;
+        if (string.IsNullOrEmpty(nameUpper) || Telemetry?.Variables == null) return false;
+
+        VariableInspectItem fallback = null;
+        foreach (var v in Telemetry.Variables)
+        {
+            if (string.IsNullOrEmpty(v.BasicType) ||
+                v.BasicType.StartsWith("ARRAY", StringComparison.OrdinalIgnoreCase) ||
+                v.BasicType.StartsWith("TYPE ", StringComparison.OrdinalIgnoreCase) ||
+                v.BasicType.StartsWith("SPRITE", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (v.Name.Equals(nameUpper, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(v.Scope) && v.Scope.StartsWith("LOCAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    variable = v;
+                    return true;
+                }
+                fallback ??= v;
+            }
+        }
+        if (fallback != null)
+        {
+            variable = fallback;
+            return true;
+        }
+        return false;
+    }
+
+    private void BeginVariableEdit(QBasicToken tok, VariableInspectItem variable)
+    {
+        _editingVariable = variable;
+        _editingVariableToken = tok;
+        _editingVariableError = null;
+        string display = variable.ValueDisplay ?? string.Empty;
+        if (variable.BasicType.StartsWith("STRING", StringComparison.OrdinalIgnoreCase) &&
+            display.StartsWith("\"") && display.EndsWith("\"") && display.Length >= 2)
+        {
+            _editingVariableValue = display.Substring(1, display.Length - 2);
+        }
+        else
+        {
+            _editingVariableValue = display;
+        }
+        _forceRender = true;
+    }
+
+    private void CancelVariableEdit()
+    {
+        _editingVariable = null;
+        _editingVariableToken = null;
+        _editingVariableValue = string.Empty;
+        _editingVariableError = null;
+        _forceRender = true;
+    }
+
+    private void OnVariableEditKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CancelVariableEdit();
+    }
+
+    private void ApplyVariableEdit()
+    {
+        if (_editingVariable == null) return;
+        if (Session.TrySetLiveVariable(_editingVariable.Name, _editingVariable.Scope, _editingVariableValue, out string err))
+        {
+            var refreshedTok = _editingVariableToken;
+            CancelVariableEdit();
+            if (refreshedTok != null)
+            {
+                var freshTelemetry = Session.Interpreter?.CaptureTelemetry() ?? Telemetry;
+                _selectedHelp = QBasicHelpCatalog.DescribeToken(refreshedTok, Session.CurrentProgram, freshTelemetry, Session.Memory, Session);
+            }
+            _forceRender = true;
+        }
+        else
+        {
+            _editingVariableError = err ?? "Invalid value.";
+            _forceRender = true;
         }
     }
 

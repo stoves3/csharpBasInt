@@ -481,6 +481,41 @@ namespace stoves3.basInt.web.Services
             NotifyChanged();
         }
 
+        public bool TrySetLiveVariable(string name, string scope, string rawValue, out string errorMessage)
+        {
+            errorMessage = null;
+            if (Interpreter == null)
+            {
+                errorMessage = "No active program session.";
+                return false;
+            }
+            bool ok = Interpreter.TrySetLiveVariable(name, scope, rawValue, out errorMessage);
+            if (ok)
+            {
+                LogEvent($"Updated variable {name} ({scope}) to {rawValue}.");
+                NotifyChanged();
+            }
+            return ok;
+        }
+
+        public bool TrySetNextExecutionLine(int targetLine, out int resolvedBasLine, out string errorMessage)
+        {
+            resolvedBasLine = 0;
+            errorMessage = null;
+            if (Interpreter == null)
+            {
+                errorMessage = "No active program session.";
+                return false;
+            }
+            bool ok = Interpreter.TrySetNextLine(targetLine, out resolvedBasLine, out errorMessage);
+            if (ok)
+            {
+                LogEvent($"Next execution line set to BAS line {resolvedBasLine} (C# line {Interpreter.CurrentCSharpLine}).");
+                NotifyChanged();
+            }
+            return ok;
+        }
+
         public void StopExecution()
         {
             StopExecutionInternal(notify: true);

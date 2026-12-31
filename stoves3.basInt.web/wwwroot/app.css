@@ -1238,6 +1238,87 @@ html, body {
     border-bottom: 1px solid var(--border-subtle);
 }
 
+.bas-debug-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 3px 8px;
+    background: #141920;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+
+.bas-debug-error {
+    margin-right: auto;
+    font-size: 10.5px;
+    color: #f49b9b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.btn-set-next-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #f0c975;
+    background: rgba(217, 155, 38, 0.12);
+    border: 1px solid rgba(217, 155, 38, 0.45);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.btn-set-next-line:hover {
+    background: rgba(217, 155, 38, 0.22);
+    border-color: rgba(240, 201, 117, 0.75);
+}
+
+.btn-set-next-line.is-pressed {
+    color: #161108;
+    background: #e5aa32;
+    border-color: #f7cf72;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35), 0 0 0 2px rgba(229, 170, 50, 0.28);
+}
+
+.var-editor-error {
+    font-size: 11px;
+    color: #f49b9b;
+}
+
+.var-val-editable {
+    cursor: pointer;
+    border-radius: 3px;
+    transition: background 0.12s ease;
+}
+
+.var-val-editable:hover {
+    background: rgba(121, 212, 201, 0.16);
+    text-decoration: underline dotted rgba(121, 212, 201, 0.7);
+}
+
+.var-inline-edit-form {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.var-inline-edit-input {
+    width: 100%;
+    min-width: 68px;
+    background: var(--bg-inset);
+    color: #f3d28e;
+    border: 1px solid #4a78a8;
+    border-radius: 3px;
+    padding: 1px 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+}
+
 .decoded-bas-banner {
     display: flex;
     align-items: center;
@@ -1281,6 +1362,22 @@ html, body {
     font-size: 12px;
     line-height: 1.5;
     padding: 4px 0;
+}
+
+.code-scroll.is-set-next-line-mode,
+.code-scroll.is-set-next-line-mode .code-line,
+.code-scroll.is-set-next-line-mode .line-gutter,
+.code-scroll.is-set-next-line-mode .tok {
+    cursor: pointer !important;
+}
+
+.code-scroll.is-set-next-line-mode .code-line:hover {
+    background: rgba(229, 170, 50, 0.22);
+    box-shadow: inset 3px 0 0 #f5c352;
+}
+
+.code-scroll.is-set-next-line-mode .tok:hover {
+    background: transparent;
 }
 
 .code-line {

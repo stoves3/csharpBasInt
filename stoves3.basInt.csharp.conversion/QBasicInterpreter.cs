@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.IO;
 using System.Linq;
@@ -562,6 +563,8 @@ namespace stoves3.basInt.csharp.conversion
 
         private volatile bool _pauseRequested;
         private volatile bool _stepOneRequested;
+        private volatile int _pendingNextLine;
+        private volatile bool _skipNextPause;
         private TaskCompletionSource<bool> _resumeTcs;
         private CancellationToken _activeCt = CancellationToken.None;
         private long _pollEmptyCounter;
@@ -670,6 +673,399 @@ namespace stoves3.basInt.csharp.conversion
             }
             tcs?.TrySetResult(true);
             StateChanged?.Invoke();
+        }
+
+        public bool TrySetLiveVariable(string name, string scope, string rawValue, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                errorMessage = "Variable name is required.";
+                return false;
+            }
+
+            string key = CanonicalVarKey(name);
+            bool ok = false;
+            string localErr = null;
+
+            lock (_stateLock)
+            {
+                bool preferLocal = !string.IsNullOrEmpty(scope) && scope.StartsWith("LOCAL", StringComparison.OrdinalIgnoreCase);
+                ExecutionFrame top = _callStack.Count > 0 ? _callStack.Peek() : null;
+                Dictionary<string, QBasicValue> targetDict = null;
+                Dictionary<string, int> fixedLens = null;
+                QBasicValue existing = default;
+
+                if (preferLocal && top != null && !top.IsMain && top.Locals.TryGetValue(key, out existing))
+                {
+                    targetDict = top.Locals;
+                    fixedLens = top.LocalFixedStringLens;
+                }
+                else if (_globalVars.TryGetValue(key, out existing))
+                {
+                    targetDict = _globalVars;
+                    fixedLens = _globalFixedStringLens;
+                }
+                else if (top != null && !top.IsMain && top.Locals.TryGetValue(key, out existing))
+                {
+                    targetDict = top.Locals;
+                    fixedLens = top.LocalFixedStringLens;
+                }
+
+                if (targetDict == null)
+                {
+                    localErr = $"Live scalar variable '{name}' not found.";
+                }
+                else if (!TryParseValueForType(rawValue, existing.DataType, out var parsed, out localErr))
+                {
+                    // error captured in localErr
+                }
+                else
+                {
+                    if (existing.DataType == QBasicDataType.String && fixedLens != null && fixedLens.TryGetValue(key, out int fixedLen) && fixedLen > 0)
+                    {
+                        string raw = parsed.AsString();
+                        if (raw.Length > fixedLen) raw = raw.Substring(0, fixedLen);
+                        else if (raw.Length < fixedLen) raw = raw.PadRight(fixedLen, ' ');
+                        parsed = QBasicValue.FromString(raw);
+                    }
+                    targetDict[key] = parsed;
+                    ok = true;
+                }
+            }
+
+            errorMessage = localErr;
+            if (ok) StateChanged?.Invoke();
+            return ok;
+        }
+
+        private static bool TryParseValueForType(string rawValue, QBasicDataType targetType, out QBasicValue result, out string errorMessage)
+        {
+            errorMessage = null;
+            if (targetType == QBasicDataType.String)
+            {
+                result = QBasicValue.FromString(rawValue ?? string.Empty);
+                return true;
+            }
+
+            string trimmed = (rawValue ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                result = default;
+                errorMessage = $"Enter a valid {QBasicValue.TypeDisplayName(targetType)} number.";
+                return false;
+            }
+
+            double num;
+            if (trimmed.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!long.TryParse(trimmed.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hexVal))
+                {
+                    result = default;
+                    errorMessage = $"Invalid hexadecimal number '{trimmed}'.";
+                    return false;
+                }
+                num = hexVal;
+            }
+            else if (trimmed.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    num = Convert.ToInt64(trimmed.Substring(2), 8);
+                }
+                catch
+                {
+                    result = default;
+                    errorMessage = $"Invalid octal number '{trimmed}'.";
+                    return false;
+                }
+            }
+            else
+            {
+                string normalized = trimmed.Replace('D', 'E').Replace('d', 'E');
+                if (!double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out num) || double.IsNaN(num) || double.IsInfinity(num))
+                {
+                    result = default;
+                    errorMessage = $"'{trimmed}' is not a valid {QBasicValue.TypeDisplayName(targetType)} value.";
+                    return false;
+                }
+            }
+
+            switch (targetType)
+            {
+                case QBasicDataType.Integer:
+                    double intRounded = Math.Round(num);
+                    if (intRounded < short.MinValue || intRounded > short.MaxValue)
+                    {
+                        result = default;
+                        errorMessage = $"INTEGER (%) must be between {short.MinValue} and {short.MaxValue}.";
+                        return false;
+                    }
+                    result = QBasicValue.FromNumber(intRounded, QBasicDataType.Integer);
+                    return true;
+                case QBasicDataType.Long:
+                    double longRounded = Math.Round(num);
+                    if (longRounded < int.MinValue || longRounded > int.MaxValue)
+                    {
+                        result = default;
+                        errorMessage = $"LONG (&) must be between {int.MinValue} and {int.MaxValue}.";
+                        return false;
+                    }
+                    result = QBasicValue.FromNumber(longRounded, QBasicDataType.Long);
+                    return true;
+                case QBasicDataType.Single:
+                    if (num < -float.MaxValue || num > float.MaxValue)
+                    {
+                        result = default;
+                        errorMessage = $"Value out of range for SINGLE (!).";
+                        return false;
+                    }
+                    result = QBasicValue.FromNumber((float)num, QBasicDataType.Single);
+                    return true;
+                default:
+                    result = QBasicValue.FromNumber(num, targetType);
+                    return true;
+            }
+        }
+
+        private sealed class StatementPathStep
+        {
+            public BlockKind Kind;
+            public BasStatement BlockNode;
+            public List<BasStatement> Statements;
+            public Dictionary<string, int> LabelIndex;
+            public int Ip;
+        }
+
+        public bool TrySetNextLine(int targetLine, out int resolvedBasLine, out string errorMessage)
+        {
+            resolvedBasLine = 0;
+            errorMessage = null;
+            if (targetLine <= 0)
+            {
+                errorMessage = "Invalid target line number.";
+                return false;
+            }
+
+            ExecutionFrame top;
+            List<BasStatement> procStatements;
+            string procName;
+            lock (_stateLock)
+            {
+                if (_status != ExecutionStatus.Paused)
+                {
+                    errorMessage = "Program must be paused to set the next line to execute.";
+                    return false;
+                }
+                top = _callStack.Count > 0 ? _callStack.Peek() : null;
+                procStatements = top?.ProcedureStatements;
+                procName = top?.ProcedureName ?? "MAIN";
+            }
+
+            if (procStatements == null || procStatements.Count == 0)
+            {
+                errorMessage = "No active procedure statements are available.";
+                return false;
+            }
+
+            if (top != null && !top.IsMain && !string.Equals(top.Kind, "GOSUB", StringComparison.OrdinalIgnoreCase) &&
+                _program.Procedures.TryGetValue(procName, out var activeProc) &&
+                activeProc.StartLine > 0 && activeProc.EndLine >= activeProc.StartLine &&
+                (targetLine < activeProc.StartLine || targetLine > activeProc.EndLine))
+            {
+                errorMessage = $"Line {targetLine} is outside the current {(activeProc.IsFunction ? "FUNCTION" : "SUB")} {activeProc.Name} (lines {activeProc.StartLine}-{activeProc.EndLine}).";
+                return false;
+            }
+
+            var path = FindStatementPath(procStatements, targetLine, out var targetStmt);
+            if (path == null || targetStmt == null)
+            {
+                errorMessage = $"No executable line found at or after line {targetLine} in {procName}.";
+                return false;
+            }
+
+            resolvedBasLine = targetStmt.SourceLine;
+            lock (_stateLock)
+            {
+                _pendingNextLine = resolvedBasLine;
+                _currentBasLine = resolvedBasLine;
+                _currentStatementPreview = targetStmt.SourcePreview ?? string.Empty;
+                if (top != null) top.CurrentBasLine = resolvedBasLine;
+            }
+            StateChanged?.Invoke();
+            return true;
+        }
+
+        private List<StatementPathStep> FindStatementPath(List<BasStatement> rootStatements, int targetLine, out BasStatement resolvedStmt)
+        {
+            List<StatementPathStep> bestExact = null;
+            BasStatement bestExactStmt = null;
+            List<StatementPathStep> bestAfter = null;
+            BasStatement bestAfterStmt = null;
+            int bestAfterLine = int.MaxValue;
+            var stack = new List<StatementPathStep>();
+
+            void Walk(List<BasStatement> list, BlockKind kind, BasStatement blockNode)
+            {
+                if (list == null || list.Count == 0) return;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var s = list[i];
+                    var step = new StatementPathStep
+                    {
+                        Kind = kind,
+                        BlockNode = blockNode,
+                        Statements = list,
+                        LabelIndex = GetLabelIndex(list),
+                        Ip = i
+                    };
+                    stack.Add(step);
+
+                    if (s is not LabelStmt)
+                    {
+                        if (s.SourceLine == targetLine)
+                        {
+                            if (bestExact == null)
+                            {
+                                bestExact = stack.ToList();
+                                bestExactStmt = s;
+                            }
+                            stack.RemoveAt(stack.Count - 1);
+                            return;
+                        }
+                        if (s.SourceLine > targetLine && s.SourceLine < bestAfterLine)
+                        {
+                            bestAfterLine = s.SourceLine;
+                            bestAfter = stack.ToList();
+                            bestAfterStmt = s;
+                        }
+                    }
+
+                    switch (s)
+                    {
+                        case IfStmt iff:
+                            for (int bi = 0; bi < iff.Branches.Count; bi++)
+                                Walk(iff.Branches[bi].Statements, BlockKind.Normal, null);
+                            break;
+                        case SelectCaseStmt sc:
+                            for (int ci = 0; ci < sc.Cases.Count; ci++)
+                                Walk(sc.Cases[ci].Statements, BlockKind.SelectCase, sc);
+                            break;
+                        case ForStmt f:
+                            Walk(f.Body, BlockKind.ForLoop, f);
+                            break;
+                        case WhileStmt w:
+                            Walk(w.Body, BlockKind.WhileLoop, w);
+                            break;
+                        case DoLoopStmt d:
+                            Walk(d.Body, BlockKind.DoLoop, d);
+                            break;
+                    }
+
+                    stack.RemoveAt(stack.Count - 1);
+                    if (bestExact != null) return;
+                }
+            }
+
+            Walk(rootStatements, BlockKind.Normal, null);
+            if (bestExact != null)
+            {
+                resolvedStmt = bestExactStmt;
+                return bestExact;
+            }
+            resolvedStmt = bestAfterStmt;
+            return bestAfter;
+        }
+
+        private bool ApplyPendingNextLine(Stack<BlockActivation> blockStack, int targetLine, Action<BlockActivation> unwindNonProc)
+        {
+            if (blockStack.Count == 0) return false;
+
+            var items = blockStack.ToArray(); // top-first
+            Array.Reverse(items); // bottom-first
+
+            int procBaseIdx = 0;
+            for (int i = items.Length - 1; i >= 0; i--)
+            {
+                if (items[i].IsSubCall || items[i].IsGosub)
+                {
+                    procBaseIdx = i;
+                    break;
+                }
+            }
+
+            var procBase = items[procBaseIdx];
+            var procFrame = procBase.Frame;
+            var procStatements = procFrame?.ProcedureStatements ?? procBase.Statements;
+            var path = FindStatementPath(procStatements, targetLine, out _);
+            if (path == null || path.Count == 0) return false;
+
+            // Find deepest matching activation prefix within the current procedure to preserve active loop state
+            int matchCount = 0;
+            int maxCheck = Math.Min(items.Length - procBaseIdx, path.Count);
+            for (int i = 0; i < maxCheck; i++)
+            {
+                if (ReferenceEquals(items[procBaseIdx + i].Statements, path[i].Statements))
+                    matchCount = i + 1;
+                else
+                    break;
+            }
+
+            // Pop back to the common ancestor (never popping past procBaseIdx)
+            int targetStackSize = matchCount > 0 ? procBaseIdx + matchCount : procBaseIdx + 1;
+            while (blockStack.Count > targetStackSize)
+            {
+                unwindNonProc(blockStack.Pop());
+            }
+
+            if (matchCount > 0)
+            {
+                var common = blockStack.Peek();
+                common.Ip = path[matchCount - 1].Ip;
+            }
+            else
+            {
+                var baseAct = blockStack.Peek();
+                baseAct.Statements = path[0].Statements;
+                baseAct.LabelIndex = path[0].LabelIndex;
+                baseAct.Ip = path[0].Ip;
+                matchCount = 1;
+            }
+
+            // Push any deeper blocks along the path to the target statement
+            for (int i = matchCount; i < path.Count; i++)
+            {
+                var step = path[i];
+                var act = RentActivation();
+                act.Kind = step.Kind;
+                act.Statements = step.Statements;
+                act.LabelIndex = step.LabelIndex;
+                act.Frame = procFrame;
+                act.Ip = step.Ip;
+
+                switch (step.Kind)
+                {
+                    case BlockKind.ForLoop when step.BlockNode is ForStmt forStmt:
+                        act.ForNode = forStmt;
+                        act.ForEnd = EvalExpr(forStmt.EndExpr, procFrame).AsDouble();
+                        act.ForStep = forStmt.StepExpr != null ? EvalExpr(forStmt.StepExpr, procFrame).AsDouble() : 1.0;
+                        act.ForVarType = _program.ResolveDefaultType(forStmt.LoopVar, procFrame?.DefaultLetterTypes);
+                        break;
+                    case BlockKind.WhileLoop when step.BlockNode is WhileStmt whileStmt:
+                        act.WhileNode = whileStmt;
+                        break;
+                    case BlockKind.DoLoop when step.BlockNode is DoLoopStmt doStmt:
+                        act.DoNode = doStmt;
+                        break;
+                    case BlockKind.SelectCase when step.BlockNode is SelectCaseStmt selStmt:
+                        act.SelectNode = selStmt;
+                        break;
+                }
+
+                blockStack.Push(act);
+            }
+
+            return true;
         }
 
         public async Task RunAsync(CancellationToken cancellationToken)
@@ -822,6 +1218,8 @@ namespace stoves3.basInt.csharp.conversion
                 _errorMessage = null;
                 _pauseRequested = false;
                 _stepOneRequested = false;
+                _pendingNextLine = 0;
+                _skipNextPause = false;
                 _resumeTcs = null;
                 _lastPaceSps = -1;
                 _paceOriginMs = 0;
@@ -1308,6 +1706,17 @@ namespace stoves3.basInt.csharp.conversion
 
                     var paceTask = BeforeStatementAsync(stmt, curFrame, ct);
                     if (!paceTask.IsCompletedSuccessfully) await paceTask;
+
+                    int pendingTargetLine = _pendingNextLine;
+                    if (pendingTargetLine > 0)
+                    {
+                        _pendingNextLine = 0;
+                        if (ApplyPendingNextLine(blockStack, pendingTargetLine, act => UnwindSubOrGosub(act, copyByRef: false)))
+                        {
+                            _skipNextPause = true;
+                            continue;
+                        }
+                    }
 
                     if (_onKeyHandlers.Count > 0)
                     {
@@ -1802,7 +2211,7 @@ namespace stoves3.basInt.csharp.conversion
             long inst = ++_instructionsExecuted;
             _cpuCostUnits += GetStatementCpuCost(stmt);
 
-            if (_pauseRequested || _stepOneRequested || _hasBreakpoints)
+            if (_pauseRequested || _stepOneRequested || _hasBreakpoints || _skipNextPause)
             {
                 return BeforeStatementDebugAsync(stmt, ct);
             }
@@ -1872,6 +2281,14 @@ namespace stoves3.basInt.csharp.conversion
 
         private async ValueTask BeforeStatementDebugAsync(BasStatement stmt, CancellationToken ct)
         {
+            if (_skipNextPause)
+            {
+                _skipNextPause = false;
+                StateChanged?.Invoke();
+                await CheckCpuPacing(_instructionsExecuted, ct);
+                return;
+            }
+
             bool shouldPause = false;
             lock (_stateLock)
             {
@@ -3483,12 +3900,42 @@ namespace stoves3.basInt.csharp.conversion
                 basLine: _currentBasLine);
         }
 
+        private static bool HasBsaveHeader(byte[] data)
+            => data != null && data.Length >= 7 && data[0] == 0xFD;
+
         private void ExecuteBload(string fileName, int? explicitOffset)
         {
             bool hasErrorHandler = !string.IsNullOrEmpty(_errorHandlerLabel) && _errorHandlerLabel != "0";
-            if (!_host.FileSystem.TryGetFile(fileName, out var entry))
+            string resolvedFileName = fileName;
+            VirtualFileEntry entry = null;
+
+            string bare = Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/'));
+            int colonIdx = bare.LastIndexOf(':');
+            if (colonIdx >= 0) bare = bare.Substring(colonIdx + 1);
+            bool hasExtension = bare.Contains('.');
+
+            // In MS-DOS / QBasic, BLOAD appends .BAS when no extension is specified (e.g., BLOAD "C:PRINCES" loads C:PRINCES.BAS)
+            if (!hasExtension)
             {
-                if (!hasErrorHandler && _host.FileSystem.TryFindFileByName(fileName, out var fallbackEntry))
+                string basCandidate = fileName + ".BAS";
+                if (_host.FileSystem.TryGetFile(basCandidate, out var basEntry) && HasBsaveHeader(basEntry.Content))
+                {
+                    entry = basEntry;
+                    resolvedFileName = basCandidate;
+                }
+            }
+
+            if (entry == null && !_host.FileSystem.TryGetFile(fileName, out entry))
+            {
+                if (!hasExtension && !hasErrorHandler &&
+                    _host.FileSystem.TryFindFileByName(fileName + ".BAS", out var basFallback) &&
+                    HasBsaveHeader(basFallback.Content))
+                {
+                    entry = basFallback;
+                    resolvedFileName = fileName + ".BAS";
+                    _host.LogEvent($"BLOAD default .BAS extension: '{fileName}' resolved to '{basFallback.FullDosPath}'.");
+                }
+                else if (!hasErrorHandler && _host.FileSystem.TryFindFileByName(fileName, out var fallbackEntry))
                 {
                     entry = fallbackEntry;
                     _host.LogEvent($"BLOAD fallback: '{fileName}' not found; loaded '{fallbackEntry.FullDosPath}' instead.");
@@ -3575,12 +4022,12 @@ namespace stoves3.basInt.csharp.conversion
 
             string trackId = (emsHandle >= 0 && emsStartPage >= 0)
                 ? $"EMS:H{emsHandle}:P{emsStartPage}"
-                : $"BLOAD:{fileName.ToUpperInvariant()}:{targetSeg:X4}:{Math.Max(0, offset):X4}";
+                : $"BLOAD:{resolvedFileName.ToUpperInvariant()}:{targetSeg:X4}:{Math.Max(0, offset):X4}";
             RecordTrackedImage(
                 id: trackId,
                 method: "BLOAD",
                 variableName: bloadVar,
-                fileName: fileName,
+                fileName: resolvedFileName,
                 segment: targetSeg,
                 offset: Math.Max(0, offset),
                 rawBytes: hasHeader ? raw : payload,

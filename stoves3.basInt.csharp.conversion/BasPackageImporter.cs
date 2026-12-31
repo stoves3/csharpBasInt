@@ -210,9 +210,9 @@ namespace stoves3.basInt.csharp.conversion
                 await ReportAsync(pct, "Mounting assets to Virtual DOS", $"Mounted {entry.FullDosPath} ({item.Bytes.Length:N0} B)", i + 1, expanded.Count);
             }
 
-            // Stage 3: Decode, Parse, and Transpile every .BAS program found
+            // Stage 3: Decode, Parse, and Transpile every .BAS program found (skip 0xFD BSAVE binary sprites saved with .BAS extension)
             var basItems = expanded
-                .Where(x => x.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase))
+                .Where(x => x.FileName.EndsWith(".BAS", StringComparison.OrdinalIgnoreCase) && !IsBsaveBinary(x.Bytes))
                 .ToList();
 
             if (basItems.Count == 0)
@@ -342,6 +342,13 @@ namespace stoves3.basInt.csharp.conversion
                 .Where(p => p != "." && p != "..")
                 .ToArray();
             return string.Join("/", safeParts);
+        }
+
+        private static bool IsBsaveBinary(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 7 || bytes[0] != 0xFD) return false;
+            int declaredLen = bytes[5] | (bytes[6] << 8);
+            return declaredLen > 0 && declaredLen == bytes.Length - 7;
         }
     }
 }
