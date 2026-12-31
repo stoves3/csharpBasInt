@@ -22,6 +22,7 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<char, QBasicDataType> _currentDefaultLetterTypes = new();
         private BasProcedure _activeProcedure;
         private bool _seenFirstProcedure;
+        private readonly HashSet<string> _referencedLabelTargets = new(StringComparer.OrdinalIgnoreCase);
 
         private QBasicParser(string sourceText, string programName)
         {
@@ -201,6 +202,50 @@ namespace stoves3.basInt.csharp.conversion
         }
 
         /// <summary>
+        /// Pre-scans jump/branch statements (GOTO, GOSUB, RESTORE, RESUME, RETURN &lt;label&gt;, ON ... GOTO/GOSUB)
+        /// so a label sharing a name with a declared SUB/FUNCTION is still parsed as a LabelStmt.
+        /// </summary>
+        private void PreScanLabelTargets()
+        {
+            static bool IsValidTargetToken(QBasicToken tok)
+            {
+                if (tok == null) return false;
+                if (tok.Kind == QBasicTokenKind.Identifier)
+                {
+                    char last = tok.Text[^1];
+                    return last != '$' && last != '%' && last != '&' && last != '!' && last != '#';
+                }
+                return false;
+            }
+
+            for (int i = 0; i < _tokens.Count - 1; i++)
+            {
+                var tok = _tokens[i];
+                if (tok.Kind != QBasicTokenKind.Keyword) continue;
+
+                string kw = tok.UpperText;
+                if (kw is "GOTO" or "GOSUB" or "RESTORE" or "RESUME" or "RETURN")
+                {
+                    int j = i + 1;
+                    if (j < _tokens.Count && IsValidTargetToken(_tokens[j]))
+                    {
+                        _referencedLabelTargets.Add(_tokens[j].UpperText);
+                        if (kw is "GOTO" or "GOSUB")
+                        {
+                            j++;
+                            while (j + 1 < _tokens.Count && _tokens[j].Kind == QBasicTokenKind.Comma)
+                            {
+                                if (IsValidTargetToken(_tokens[j + 1]))
+                                    _referencedLabelTargets.Add(_tokens[j + 1].UpperText);
+                                j += 2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Scans source comments for QuickBASIC '$INCLUDE: '...' metacommands (such as QB.BI)
         /// and injects standard QuickBASIC 4.5 QB.BI types (RegType, RegTypeX) and assembly routines
         /// (INTERRUPT, INTERRUPTX, ABSOLUTE, INT86OLD, INT86XOLD) so linked QuickBASIC programs parse seamlessly.
@@ -304,6 +349,7 @@ namespace stoves3.basInt.csharp.conversion
         {
             ProcessIncludeMetacommands();
             PreScanProcedures();
+            PreScanLabelTargets();
 
             while (!IsAtEnd)
             {
@@ -596,7 +642,7 @@ namespace stoves3.basInt.csharp.conversion
             if (!inlineMode &&
                 (Current.Kind == QBasicTokenKind.Identifier || Current.Kind == QBasicTokenKind.Keyword) &&
                 Peek().Kind == QBasicTokenKind.Colon &&
-                IsLikelyLabel(Current))
+                IsLikelyLabel(Current, Peek(2)))
             {
                 string lbl = Advance().UpperText;
                 Advance(); // ':'
@@ -1440,13 +1486,19 @@ namespace stoves3.basInt.csharp.conversion
             return tok.Column - 1 == leading;
         }
 
-        private bool IsLikelyLabel(QBasicToken tok)
+        private bool IsLikelyLabel(QBasicToken tok, QBasicToken tokenAfterColon)
         {
             if (!IsFirstTokenOnLine(tok)) return false;
             if (tok.Kind == QBasicTokenKind.Keyword) return false;
-            if (_program.DeclaredProcedures.Contains(tok.UpperText, StringComparer.OrdinalIgnoreCase)) return false;
             char last = tok.Text[^1];
             if (last == '$' || last == '%' || last == '&' || last == '!' || last == '#') return false;
+            if (_program.DeclaredProcedures.Contains(tok.UpperText, StringComparer.OrdinalIgnoreCase))
+            {
+                bool standaloneLabel = tokenAfterColon == null
+                    || tokenAfterColon.Kind == QBasicTokenKind.NewLine
+                    || tokenAfterColon.Kind == QBasicTokenKind.EndOfFile;
+                return standaloneLabel || _referencedLabelTargets.Contains(tok.UpperText);
+            }
             return true;
         }
 

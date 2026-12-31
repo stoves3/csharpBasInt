@@ -560,8 +560,19 @@ namespace stoves3.basInt.csharp.conversion
                 };
             }
 
+            TokenRole role = program != null && token.Kind == QBasicTokenKind.Identifier
+                ? ClassifyTokenRole(token, program)
+                : TokenRole.Unspecified;
+
+            // Program Label (prioritized when token is a label definition or GOTO/GOSUB/RESTORE/RESUME/RETURN target)
+            if (program != null && role == TokenRole.Label)
+            {
+                var labelHelp = TryDescribeLabel(token, program, telemetry);
+                if (labelHelp != null) return labelHelp;
+            }
+
             // Procedure call / declaration / definition
-            if (program != null && TryFindProcedure(program, token.UpperText, out var proc))
+            if (program != null && role != TokenRole.Label && TryFindProcedure(program, token.UpperText, out var proc))
             {
                 bool isDeclLine = IsDeclareLine(program, token.Line);
                 bool isDefLine = token.Line > 0 && (token.Line == proc.StartLine || isDeclLine);
@@ -583,44 +594,11 @@ namespace stoves3.basInt.csharp.conversion
                 };
             }
 
-            // Program Label (e.g. ENDMENU:, GOTO ENDMENU, GOSUB target, RESTORE label)
-            if (program != null && token.Kind == QBasicTokenKind.Identifier)
+            // Program Label fallback (e.g. ENDMENU:, GOTO ENDMENU, GOSUB target, RESTORE label)
+            if (program != null && token.Kind == QBasicTokenKind.Identifier && role != TokenRole.Procedure)
             {
-                int labelLine = program.FindLabelLine(token.UpperText, token.Line, out string scopeDesc);
-                if (labelLine > 0)
-                {
-                    bool isDefLine = token.Line > 0 && token.Line == labelLine;
-                    var refs = program.GetLabelReferences(token.UpperText, labelLine);
-                    string refNote = FormatUsageNote(refs, "Referenced", alwaysShowSingle: isDefLine);
-
-                    string liveVarHint = null;
-                    if (telemetry != null)
-                    {
-                        foreach (var v in telemetry.Variables)
-                        {
-                            if (v.Name.Equals(token.UpperText, StringComparison.OrdinalIgnoreCase))
-                            {
-                                liveVarHint = $"Live Value: {v.ValueDisplay} ({v.Scope}, {v.VirtualOffset})";
-                                break;
-                            }
-                        }
-                    }
-
-                    string runtimeHint = liveVarHint ?? (isDefLine
-                        ? FormatUsageHint(refs, "Used", "Not referenced anywhere")
-                        : $"Jump to line {labelLine}");
-
-                    return new QBasicHelpEntry
-                    {
-                        Term = $"Label: {token.Text}",
-                        Category = "Program Label (GOTO / GOSUB / RESTORE Target)",
-                        Syntax = $"{token.Text}:",
-                        Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.{refNote}",
-                        DotNetMapping = $"Maps to C# label LBL_{token.UpperText}: (goto target).",
-                        Example = $"GOTO {token.Text}",
-                        RuntimeHint = runtimeHint
-                    };
-                }
+                var labelHelp = TryDescribeLabel(token, program, telemetry);
+                if (labelHelp != null) return labelHelp;
             }
 
             // Variable or Label identifier
@@ -862,6 +840,110 @@ namespace stoves3.basInt.csharp.conversion
             var shown = refs.Take(5).Select(l => $"line {l}").ToList();
             string extra = refs.Count > 5 ? $" (+{refs.Count - 5} more)" : string.Empty;
             return $"{verb} at: {string.Join(", ", shown)}{extra}";
+        }
+
+        private enum TokenRole
+        {
+            Unspecified,
+            Label,
+            Procedure
+        }
+
+        private static TokenRole ClassifyTokenRole(QBasicToken token, QBasicProgram program)
+        {
+            if (token == null || program?.SourceLines == null || token.Line < 1 || token.Line > program.SourceLines.Length)
+                return TokenRole.Unspecified;
+
+            string lineText = program.SourceLines[token.Line - 1] ?? string.Empty;
+            var lineTokens = QBasicLexer.TokenizeLine(lineText, token.Line)
+                .Where(t => t.Kind != QBasicTokenKind.Comment && t.Kind != QBasicTokenKind.NewLine && t.Kind != QBasicTokenKind.EndOfFile)
+                .ToList();
+
+            int idx = -1;
+            for (int i = 0; i < lineTokens.Count; i++)
+            {
+                if (lineTokens[i].Column == token.Column &&
+                    lineTokens[i].UpperText.Equals(token.UpperText, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) return TokenRole.Unspecified;
+
+            // Label definition at start of line (e.g. BRIDGE:)
+            if (idx == 0 && idx + 1 < lineTokens.Count && lineTokens[idx + 1].Kind == QBasicTokenKind.Colon &&
+                program.LabelLines.TryGetValue(token.UpperText, out var defLines) && defLines.Contains(token.Line))
+            {
+                return TokenRole.Label;
+            }
+
+            if (idx > 0)
+            {
+                var prev = lineTokens[idx - 1];
+                if (prev.Kind == QBasicTokenKind.Keyword)
+                {
+                    if (prev.UpperText is "GOTO" or "GOSUB" or "RESTORE" or "RESUME" or "RETURN")
+                        return TokenRole.Label;
+                    if (prev.UpperText is "CALL" or "DECLARE" or "SUB" or "FUNCTION" or "EXIT")
+                        return TokenRole.Procedure;
+                }
+
+                // Target inside comma-separated ON ... GOTO / ON ... GOSUB list
+                int j = idx - 1;
+                while (j >= 1 && lineTokens[j].Kind == QBasicTokenKind.Comma)
+                {
+                    j -= 2;
+                }
+                if (j >= 0 && lineTokens[j].Kind == QBasicTokenKind.Keyword &&
+                    lineTokens[j].UpperText is "GOTO" or "GOSUB")
+                {
+                    return TokenRole.Label;
+                }
+            }
+
+            return TokenRole.Unspecified;
+        }
+
+        private static QBasicHelpEntry TryDescribeLabel(
+            QBasicToken token,
+            QBasicProgram program,
+            MachineTelemetrySnapshot telemetry)
+        {
+            int labelLine = program.FindLabelLine(token.UpperText, token.Line, out string scopeDesc);
+            if (labelLine <= 0) return null;
+
+            bool isDefLine = token.Line > 0 && token.Line == labelLine;
+            var refs = program.GetLabelReferences(token.UpperText, labelLine);
+            string refNote = FormatUsageNote(refs, "Referenced", alwaysShowSingle: isDefLine);
+
+            string liveVarHint = null;
+            if (telemetry != null)
+            {
+                foreach (var v in telemetry.Variables)
+                {
+                    if (v.Name.Equals(token.UpperText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        liveVarHint = $"Live Value: {v.ValueDisplay} ({v.Scope}, {v.VirtualOffset})";
+                        break;
+                    }
+                }
+            }
+
+            string runtimeHint = liveVarHint ?? (isDefLine
+                ? FormatUsageHint(refs, "Used", "Not referenced anywhere")
+                : $"Jump to line {labelLine}");
+
+            return new QBasicHelpEntry
+            {
+                Term = $"Label: {token.Text}",
+                Category = "Program Label (GOTO / GOSUB / RESTORE Target)",
+                Syntax = $"{token.Text}:",
+                Summary = $"Label '{token.Text}' defined at line {labelLine} ({scopeDesc}) in {program.Name}.{refNote}",
+                DotNetMapping = $"Maps to C# label LBL_{token.UpperText}: (goto target).",
+                Example = $"GOTO {token.Text}",
+                RuntimeHint = runtimeHint
+            };
         }
     }
 }
