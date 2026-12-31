@@ -673,6 +673,40 @@ namespace stoves3.basInt.web.Services
             SendKey(key);
         }
 
+        public void SendCharCode(int code)
+        {
+            int normalized = ((code % 256) + 256) % 256;
+            if (normalized is 13 or 10)
+            {
+                SendKey("\r");
+                return;
+            }
+            if (normalized == 8)
+            {
+                SendKey("\b");
+                return;
+            }
+
+            char ch = normalized < 128 ? (char)normalized : Cp437.ByteToUnicode((byte)normalized);
+            string mapped = ch.ToString();
+
+            lock (_inputLock)
+            {
+                if (_pendingLineTcs != null)
+                {
+                    if (normalized >= 32)
+                    {
+                        _currentInputLine.Append(ch);
+                        Screen.WriteText(mapped, appendNewLine: false);
+                        NotifyChanged();
+                    }
+                    return;
+                }
+            }
+
+            _keyQueue.Enqueue(mapped);
+        }
+
         public bool TryResolveBasProgram(string programName, out string resolvedName, out string sourceText)
         {
             string bare = Path.GetFileName(programName.Replace('\\', '/'));

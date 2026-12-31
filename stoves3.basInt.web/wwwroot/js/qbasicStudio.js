@@ -336,6 +336,14 @@ window.qbasicStudio = {
         ]);
         el.addEventListener('keydown', function (e) {
             if (e.ctrlKey || e.metaKey) return;
+            if (e.key === 'Alt') {
+                e.preventDefault();
+                return;
+            }
+            if (e.altKey && (/^[0-9]$/.test(e.key) || /^Numpad[0-9]$/.test(e.code || ''))) {
+                e.preventDefault();
+                return;
+            }
             if (preventSet.has(e.key)) {
                 e.preventDefault();
             }

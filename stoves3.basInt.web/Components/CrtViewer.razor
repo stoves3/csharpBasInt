@@ -49,7 +49,8 @@
                  tabindex="0"
                  @onclick="FocusScreenAsync"
                  @onkeydown="HandleKeyDown"
-                 @onkeyup="HandleKeyUp">
+                 @onkeyup="HandleKeyUp"
+                 @onblur="HandleScreenBlur">
                 @if (Session.Screen.IsGraphicsMode)
                 {
                     <canvas id="qbasic-gfx-canvas"
@@ -137,7 +138,37 @@
                                         @onclick="() => SendQuickKey(qk.KeyValue)">@qk.Label</button>
                             }
                         }
+                        <span class="qkey-sep"></span>
+                        <button type="button"
+                                id="btn-alt-code"
+                                class="qkey-btn qkey-wide qkey-alt @(_showAltCodeInput ? "active" : "")"
+                                title="Send Alt+### character code (0–255, e.g. Alt+244 = CHR$(244))"
+                                aria-expanded="@_showAltCodeInput"
+                                @onclick="ToggleAltCodeInputAsync">Alt+</button>
                     </div>
+                    @if (_showAltCodeInput)
+                    {
+                        <form class="alt-code-form" @onsubmit="SubmitAltCodeAsync" @onsubmit:preventDefault="true">
+                            <label for="alt-code-input" class="alt-code-label">Alt+</label>
+                            <input id="alt-code-input"
+                                   type="text"
+                                   inputmode="numeric"
+                                   maxlength="3"
+                                   class="alt-code-input"
+                                   autocomplete="off"
+                                   placeholder="0–255"
+                                   @bind="_altCodeInput"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnAltCodeKeyDownAsync" />
+                            <span class="alt-code-preview" aria-live="polite">@GetAltCodePreview()</span>
+                            <button type="submit" id="btn-send-alt-code" class="btn btn-primary btn-sm">Send</button>
+                            <button type="button" class="qkey-btn" title="Cancel (Esc)" aria-label="Cancel Alt code input" @onclick="CancelAltCodeInputAsync">×</button>
+                            @if (!string.IsNullOrEmpty(_altCodeError))
+                            {
+                                <span class="alt-code-error">@_altCodeError</span>
+                            }
+                        </form>
+                    }
                 }
             </div>
         </div>
@@ -149,6 +180,11 @@
     [Parameter] public ExecutionStatus Status { get; set; }
 
     private string _lineInputBox = string.Empty;
+    private bool _showAltCodeInput;
+    private bool _focusAltCodeInput;
+    private string _altCodeInput = string.Empty;
+    private string _altCodeError = string.Empty;
+    private string _altCodeBuffer = string.Empty;
     private int _crtScale = 2;
     private string ScaleClass => _crtScale == 0 ? "full" : _crtScale.ToString();
 
@@ -180,9 +216,24 @@
         if (waiting != _wasWaitingForLineInput)
         {
             _wasWaitingForLineInput = waiting;
+            if (waiting)
+            {
+                _showAltCodeInput = false;
+                _focusAltCodeInput = false;
+                _altCodeError = string.Empty;
+            }
             try
             {
                 await JS.InvokeVoidAsync("qbasicStudio.focusElement", waiting ? "crt-line-input" : "qbasic-crt-screen");
+            }
+            catch { }
+        }
+        else if (_focusAltCodeInput && _showAltCodeInput && !waiting)
+        {
+            _focusAltCodeInput = false;
+            try
+            {
+                await JS.InvokeVoidAsync("qbasicStudio.focusElement", "alt-code-input");
             }
             catch { }
         }
@@ -385,7 +436,29 @@
 
         if (e.CtrlKey || e.MetaKey)
         {
+            _altCodeBuffer = string.Empty;
             return;
+        }
+
+        if (e.AltKey)
+        {
+            if (TryGetAltDigit(e, out char digit))
+            {
+                if (_altCodeBuffer.Length < 3)
+                {
+                    _altCodeBuffer += digit;
+                }
+                return;
+            }
+            if (e.Key == "Alt")
+            {
+                return;
+            }
+            _altCodeBuffer = string.Empty;
+        }
+        else if (_altCodeBuffer.Length > 0)
+        {
+            FlushAltCodeBuffer();
         }
 
         if (e.Key is " " or "Spacebar" or "Enter" or "Return" or "Backspace" or "Escape" or "Esc" or "Tab"
@@ -402,6 +475,43 @@
     {
         Session.UpdateKeyModifiers(e.ShiftKey, e.CtrlKey, e.AltKey);
         Session.SetKeyScanState(e.Key, isDown: false);
+
+        if ((e.Key == "Alt" || !e.AltKey) && _altCodeBuffer.Length > 0)
+        {
+            FlushAltCodeBuffer();
+        }
+    }
+
+    private void HandleScreenBlur()
+    {
+        _altCodeBuffer = string.Empty;
+    }
+
+    private static bool TryGetAltDigit(KeyboardEventArgs e, out char digit)
+    {
+        if (e.Key is { Length: 1 } && e.Key[0] >= '0' && e.Key[0] <= '9')
+        {
+            digit = e.Key[0];
+            return true;
+        }
+        if (e.Code is { Length: 7 } && e.Code.StartsWith("Numpad", StringComparison.Ordinal) &&
+            e.Code[6] >= '0' && e.Code[6] <= '9')
+        {
+            digit = e.Code[6];
+            return true;
+        }
+        digit = '\0';
+        return false;
+    }
+
+    private void FlushAltCodeBuffer()
+    {
+        string buf = _altCodeBuffer;
+        _altCodeBuffer = string.Empty;
+        if (int.TryParse(buf, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int code))
+        {
+            Session.SendCharCode(code);
+        }
     }
 
     private async Task SendQuickKey(string key)
@@ -409,6 +519,85 @@
         await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
         Session.SendKey(key);
         await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private async Task ToggleAltCodeInputAsync()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        _showAltCodeInput = !_showAltCodeInput;
+        _altCodeError = string.Empty;
+        if (_showAltCodeInput)
+        {
+            _focusAltCodeInput = true;
+        }
+        else
+        {
+            _focusAltCodeInput = false;
+            await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+        }
+    }
+
+    private async Task CancelAltCodeInputAsync()
+    {
+        _showAltCodeInput = false;
+        _focusAltCodeInput = false;
+        _altCodeError = string.Empty;
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private async Task OnAltCodeKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key is "Escape" or "Esc")
+        {
+            await CancelAltCodeInputAsync();
+        }
+    }
+
+    private async Task SubmitAltCodeAsync()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        string raw = (_altCodeInput ?? string.Empty).Trim();
+        if (!int.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int code)
+            || code < 0 || code > 255)
+        {
+            _altCodeError = "Enter 0–255";
+            return;
+        }
+
+        _altCodeError = string.Empty;
+        _altCodeInput = code.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _showAltCodeInput = false;
+        _focusAltCodeInput = false;
+        Session.SendCharCode(code);
+        await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
+    }
+
+    private string GetAltCodePreview()
+    {
+        string raw = (_altCodeInput ?? string.Empty).Trim();
+        if (raw.Length == 0) return "Enter 0–255";
+        if (!int.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int code)
+            || code < 0 || code > 255)
+        {
+            return "Invalid (0–255)";
+        }
+
+        string label = code switch
+        {
+            0 => "NUL",
+            7 => "BEL",
+            8 => "BS",
+            9 => "TAB",
+            10 => "LF",
+            13 => "CR",
+            27 => "ESC",
+            32 => "SPACE",
+            127 => "DEL",
+            255 => "NBSP",
+            _ when code < 32 => "CTRL",
+            _ => (code < 128 ? (char)code : Cp437.ByteToUnicode((byte)code)).ToString()
+        };
+        return $"CHR$({code}) · {label}";
     }
 
     private async Task SubmitQuickInput()
