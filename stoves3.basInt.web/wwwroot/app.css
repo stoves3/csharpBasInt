@@ -2611,7 +2611,7 @@ html, body {
     .workspace-main.is-code-hidden .left-column,
     .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-3),
     .workspace-main.is-code-hidden .left-column:has(.crt-stage-scale-full) {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 14px;
         overflow: visible;
         height: auto;
@@ -2619,19 +2619,76 @@ html, body {
     .workspace-main.is-code-hidden .crt-and-config-pane,
     .workspace-main.is-code-hidden .internals-panel,
     .workspace-main.is-code-hidden .internals-body {
+        min-width: 0;
+        max-width: 100%;
         height: auto;
-        overflow: visible;
         margin-left: 0;
         padding-right: 0;
+    }
+    .workspace-main.is-code-hidden .crt-and-config-pane {
+        overflow: visible;
+    }
+    .workspace-main.is-code-hidden .internals-panel {
+        overflow: hidden;
+    }
+    .workspace-main.is-code-hidden .internals-body {
+        overflow-x: auto;
+        overflow-y: visible;
+    }
+    .workspace-main.is-internals-hidden .crt-and-config-pane:has(.crt-stage-scale-full),
+    .workspace-main.is-code-hidden .crt-and-config-pane:has(.crt-stage-scale-full) {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: visible;
+    }
+    .workspace-main.is-internals-hidden .crt-stage-scale-full,
+    .workspace-main.is-code-hidden .crt-stage-scale-full {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: visible;
+    }
+    .workspace-main.is-internals-hidden .crt-stage-scale-full .crt-bezel,
+    .workspace-main.is-code-hidden .crt-stage-scale-full .crt-bezel {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: hidden;
+    }
+    .workspace-main.is-internals-hidden .crt-tube-scale-full,
+    .workspace-main.is-code-hidden .crt-tube-scale-full {
+        flex: none;
+        min-height: 0;
+        container-type: normal;
+    }
+    .crt-screen.crt-scale-full,
+    .workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
+    .workspace-main.is-code-hidden .crt-screen.crt-scale-full {
+        width: 100%;
+        height: auto;
+        max-width: 100%;
+        max-height: none;
+        aspect-ratio: 4 / 3;
     }
     .split-handle {
         display: none;
     }
     .left-column {
+        min-width: 0;
+        max-width: 100%;
         overflow: visible;
         padding-right: 0;
     }
     .right-column {
+        min-width: 0;
         padding-left: 0;
     }
     .code-studio {
@@ -2639,10 +2696,10 @@ html, body {
         max-height: 680px;
     }
     .code-panes.is-split {
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
     .internals-grid-2, .drives-layout, .split-sub {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -2770,6 +2827,110 @@ html, body {
     .code-studio {
         min-height: 420px;
         max-height: 75vh;
+    }
+}
+
+/* Mobile portrait Full CRT: maximize screen width (edge-to-edge) while preserving 4:3 aspect ratio */
+@media (max-width: 768px) and (orientation: portrait) {
+    .workspace-main:has(.crt-stage-scale-full) {
+        padding-left: 2px;
+        padding-right: 2px;
+    }
+    .crt-stage-scale-full .crt-bezel {
+        padding: 6px 2px;
+        border-radius: 6px;
+    }
+    .crt-stage-scale-full .crt-bezel-header,
+    .crt-stage-scale-full .crt-controls-bar {
+        padding-left: 4px;
+        padding-right: 4px;
+    }
+    .crt-tube-scale-full {
+        padding: 2px;
+        border-radius: 4px;
+    }
+    .crt-screen.crt-scale-full,
+    .workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
+    .workspace-main.is-code-hidden .crt-screen.crt-scale-full {
+        width: 100%;
+        height: auto;
+        max-width: 100%;
+        max-height: none;
+        aspect-ratio: 4 / 3;
+    }
+}
+
+/* Mobile & compact tablet landscape Full CRT: fill available viewport height while preserving 4:3 aspect ratio */
+@media (max-width: 1140px) and (orientation: landscape), (orientation: landscape) and (max-height: 600px) {
+    .workspace-main.is-internals-hidden .crt-and-config-pane:has(.crt-stage-scale-full),
+    .workspace-main.is-code-hidden .crt-and-config-pane:has(.crt-stage-scale-full) {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: visible;
+    }
+    .workspace-main.is-internals-hidden .crt-stage-scale-full,
+    .workspace-main.is-code-hidden .crt-stage-scale-full {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: visible;
+    }
+    .workspace-main.is-internals-hidden .crt-stage-scale-full .crt-bezel,
+    .workspace-main.is-code-hidden .crt-stage-scale-full .crt-bezel {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        height: auto;
+        flex: none;
+        overflow: hidden;
+    }
+    .workspace-main.is-internals-hidden .crt-tube-scale-full,
+    .workspace-main.is-code-hidden .crt-tube-scale-full {
+        flex: none;
+        min-height: 0;
+        container-type: normal;
+    }
+    .crt-stage-scale-full .crt-bezel {
+        padding: 4px 6px;
+    }
+    .crt-stage-scale-full .crt-bezel-header {
+        margin-bottom: 3px;
+    }
+    .crt-tube-scale-full {
+        padding: 2px;
+    }
+    .crt-stage-scale-full .crt-controls-bar {
+        margin-top: 3px;
+        padding-top: 3px;
+    }
+    .crt-stage-scale-full .quick-keys {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 4px;
+        padding-bottom: 1px;
+    }
+    .crt-stage-scale-full .quick-keys-hint,
+    .crt-stage-scale-full .qkey-btn {
+        flex-shrink: 0;
+    }
+    .crt-stage-scale-full .qkey-btn {
+        height: 28px;
+    }
+    .crt-screen.crt-scale-full,
+    .workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
+    .workspace-main.is-code-hidden .crt-screen.crt-scale-full {
+        width: min(100%, calc((100vh - 76px) * 4 / 3));
+        width: min(100%, calc((100dvh - 76px) * 4 / 3));
+        height: auto;
+        max-width: 100%;
+        max-height: none;
+        aspect-ratio: 4 / 3;
     }
 }
 
