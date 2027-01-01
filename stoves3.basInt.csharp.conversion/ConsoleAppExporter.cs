@@ -352,6 +352,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine($"    <AssemblyName>{EscapeXml(projectName)}</AssemblyName>");
             sb.AppendLine("    <RootNamespace>GeneratedQBasicApp</RootNamespace>");
             sb.AppendLine("    <Nullable>disable</Nullable>");
+            sb.AppendLine("    <NoWarn>$(NoWarn);CS0162;CS0164;CS0414;CS0219</NoWarn>");
             sb.AppendLine("    <DefaultItemExcludes>$(DefaultItemExcludes);Desktop\\**</DefaultItemExcludes>");
             sb.AppendLine("  </PropertyGroup>");
             sb.AppendLine("  <ItemGroup>");
@@ -395,6 +396,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine($"    <AssemblyName>{EscapeXml(projectName)}.Desktop</AssemblyName>");
             sb.AppendLine("    <RootNamespace>GeneratedQBasicApp</RootNamespace>");
             sb.AppendLine("    <Nullable>disable</Nullable>");
+            sb.AppendLine("    <NoWarn>$(NoWarn);CS0162;CS0164;CS0414;CS0219</NoWarn>");
             sb.AppendLine("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>");
             sb.AppendLine("    <DefineConstants>$(DefineConstants);DESKTOP_WINDOW_DEFAULT</DefineConstants>");
             sb.AppendLine("  </PropertyGroup>");
@@ -1181,7 +1183,7 @@ namespace GeneratedQBasicApp
         }
         protected double ERR() => 0;
         protected double ERL() => 0;
-        protected double FRE(double arg) => 65536;
+        protected double FRE(object arg = null) => 65536;
         protected double EOF(double handle) => _openFiles.TryGetValue((int)handle, out var st) && st.Position >= st.Length ? -1 : 0;
         protected double LOF(double handle) => _openFiles.TryGetValue((int)handle, out var st) ? st.Length : 0;
         protected double LOC(double handle) => _openFiles.TryGetValue((int)handle, out var st) ? st.Position : 0;
@@ -1266,68 +1268,83 @@ namespace GeneratedQBasicApp
         }
         protected void SHELL(string cmd) { }
 
-        protected void SET_ARRAY(string name, object val, params double[] idx)
+        private static string FormatArrayKey(object[] idx)
         {
-            if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
-            map[string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)))] = val;
+            if (idx == null || idx.Length == 0) return ""0"";
+            var parts = new string[idx.Length];
+            for (int i = 0; i < idx.Length; i++)
+            {
+                object v = idx[i];
+                if (v is IConvertible c && v is not string)
+                    parts[i] = ((int)Math.Round(Convert.ToDouble(c, CultureInfo.InvariantCulture))).ToString(CultureInfo.InvariantCulture);
+                else
+                    parts[i] = v?.ToString() ?? ""0"";
+            }
+            return string.Join("","", parts);
         }
 
-        protected double GET_ARRAY_NUM(string name, params double[] idx)
+        protected void SET_ARRAY(string name, object val, params object[] idx)
+        {
+            if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
+            map[FormatArrayKey(idx)] = val;
+        }
+
+        protected double GET_ARRAY_NUM(string name, params object[] idx)
         {
             if (_arrays.TryGetValue(name, out var map))
             {
-                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)));
+                string k = FormatArrayKey(idx);
                 if (map.TryGetValue(k, out var val))
                     return val is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(val?.ToString());
             }
             return 0;
         }
 
-        protected string GET_ARRAY_STR(string name, params double[] idx)
+        protected string GET_ARRAY_STR(string name, params object[] idx)
         {
             if (_arrays.TryGetValue(name, out var map))
             {
-                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture)));
+                string k = FormatArrayKey(idx);
                 if (map.TryGetValue(k, out var val))
                     return val?.ToString() ?? string.Empty;
             }
             return string.Empty;
         }
 
-        protected void SET_ARRAY_FIELD(string name, string field, object val, params double[] idx)
+        protected void SET_ARRAY_FIELD(string name, string field, object val, params object[] idx)
         {
             if (!_arrays.TryGetValue(name, out var map)) _arrays[name] = map = new();
-            string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+            string k = FormatArrayKey(idx) + ""."" + field;
             map[k] = val;
         }
 
-        protected double GET_ARRAY_FIELD(string name, string field, params double[] idx)
+        protected double GET_ARRAY_FIELD(string name, string field, params object[] idx)
         {
             if (_arrays.TryGetValue(name, out var map))
             {
-                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+                string k = FormatArrayKey(idx) + ""."" + field;
                 if (map.TryGetValue(k, out var val))
                     return val is IConvertible c ? Convert.ToDouble(c, CultureInfo.InvariantCulture) : VAL(val?.ToString());
             }
             return 0;
         }
 
-        protected string GET_ARRAY_FIELD_STR(string name, string field, params double[] idx)
+        protected string GET_ARRAY_FIELD_STR(string name, string field, params object[] idx)
         {
             if (_arrays.TryGetValue(name, out var map))
             {
-                string k = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."" + field;
+                string k = FormatArrayKey(idx) + ""."" + field;
                 if (map.TryGetValue(k, out var val))
                     return val?.ToString() ?? string.Empty;
             }
             return string.Empty;
         }
 
-        protected T GET_ARRAY_UDT<T>(string name, params double[] idx) where T : new()
+        protected T GET_ARRAY_UDT<T>(string name, params object[] idx) where T : new()
         {
             var inst = new T();
             if (!_arrays.TryGetValue(name, out var map)) return inst;
-            string prefix = string.Join("","", Array.ConvertAll(idx, x => ((int)Math.Round(x)).ToString(CultureInfo.InvariantCulture))) + ""."";
+            string prefix = FormatArrayKey(idx) + ""."";
             foreach (var f in typeof(T).GetFields())
             {
                 if (!map.TryGetValue(prefix + f.Name, out var val) || val == null) continue;

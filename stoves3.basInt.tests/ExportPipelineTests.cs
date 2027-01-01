@@ -246,5 +246,67 @@ END SUB
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
             }
         }
+
+        [Fact]
+        public void TranspilerAndExport_NestedGosubInSelectCase_SameNameSub_AndFreString_BuildsWithZeroErrorsAndWarnings()
+        {
+            const string bas = @"
+DECLARE SUB MARBLES ()
+DIM SHARED OUT$, D$
+OUT$ = """"
+D$ = ""s""
+A$ = ""s""
+DONE = 0
+DO
+  SELECT CASE A$
+    CASE ""x""
+SKIP2:
+      DONE = 1
+    CASE IS = D$
+      GOSUB CHANCE
+      GOTO SKIP2
+CHANCE:
+      OUT$ = OUT$ + ""CHANCE_OK""
+      RETURN
+    CASE ELSE
+      GOSUB CHANCEO
+      DONE = 1
+CHANCEO:
+      OUT$ = OUT$ + ""OTHER""
+      RETURN
+  END SELECT
+LOOP UNTIL DONE = 1
+PRINT OUT$; "" FRE:""; FRE(""""); FRE(0)
+MARBLES
+END
+
+SUB MARBLES
+  PRINT ""SUB_MARBLES_OK""
+END SUB
+";
+            var prog = QBasicParser.Parse(bas, "MARBLES.BAS");
+            var tr = QBasicToCSharpTranspiler.Transpile(prog);
+            Assert.Contains("void GOSUB_CHANCE()", tr.CSharpCode);
+            Assert.Contains("void GOSUB_CHANCEO()", tr.CSharpCode);
+            Assert.Contains("private void SUB_MARBLES()", tr.CSharpCode);
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"retroqb_ms_nested_{Guid.NewGuid():N}");
+            try
+            {
+                ConsoleAppExporter.ExportToDirectory(tempDir, prog, tr, null);
+                var build = RunProcess("dotnet", "build \"MARBLES.sln\" -c Release --nologo", tempDir);
+                Assert.True(build.ExitCode == 0, $"Nested GOSUB / same-name SUB build failed:\n{build.StdOut}\n{build.StdErr}");
+                Assert.DoesNotContain("warning CS", build.StdOut);
+
+                var run = RunProcess("dotnet", "\"bin/Release/net8.0/MARBLES.dll\" --cpu turbo", tempDir);
+                Assert.True(run.ExitCode == 0, $"Execution failed:\n{run.StdOut}\n{run.StdErr}");
+                Assert.Contains("CHANCE_OK", run.StdOut);
+                Assert.Contains("SUB_MARBLES_OK", run.StdOut);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 }

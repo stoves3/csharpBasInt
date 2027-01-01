@@ -163,6 +163,26 @@ namespace stoves3.basInt.csharp.conversion
             return QBasicValue.InferTypeFromName(paramName) == QBasicDataType.String ? "string" : "double";
         }
 
+        private string _currentClassName = string.Empty;
+
+        private string SanitizeProcName(string name)
+        {
+            string id = SanitizeIdentifier(name);
+            return !string.IsNullOrEmpty(_currentClassName) && id.Equals(_currentClassName, StringComparison.OrdinalIgnoreCase)
+                ? "SUB_" + id
+                : id;
+        }
+
+        private bool TryFindProcedure(string name, out BasProcedure proc)
+        {
+            if (string.IsNullOrEmpty(name)) { proc = null; return false; }
+            if (_program.Procedures.TryGetValue(name, out proc)) return true;
+            string stripped = StripTypeSuffix(name);
+            proc = _program.Procedures.Values.FirstOrDefault(p =>
+                StripTypeSuffix(p.Name).Equals(stripped, StringComparison.OrdinalIgnoreCase));
+            return proc != null;
+        }
+
         private QBasicToCSharpTranspiler(QBasicProgram program)
         {
             _program = program;
@@ -177,6 +197,7 @@ namespace stoves3.basInt.csharp.conversion
         private TranspileResult Generate()
         {
             string className = SanitizeClassName(_program.Name);
+            _currentClassName = className;
             CollectSharedAndMainVariables();
 
             EmitLine("using System;", 0);
@@ -310,7 +331,7 @@ namespace stoves3.basInt.csharp.conversion
                     paramDecls.Add($"{pt} {san}");
                 }
 
-                EmitLine($"private {retType} {SanitizeIdentifier(proc.Name)}({string.Join(", ", paramDecls)})", proc.StartLine);
+                EmitLine($"private {retType} {SanitizeProcName(proc.Name)}({string.Join(", ", paramDecls)})", proc.StartLine);
                 EmitLine("{", proc.StartLine);
                 _indent++;
 
@@ -484,41 +505,10 @@ namespace stoves3.basInt.csharp.conversion
 
         private void EmitWithGosubLocalFunctions(List<BasStatement> stmts, HashSet<string> gosubLabels)
         {
-            // Emit main flow skipping inline GOSUB label blocks, then emit each GOSUB target as a C# local function
+            // Recursively extract GOSUB label blocks (even when nested inside DO / SELECT CASE / IF / FOR / WHILE,
+            // such as CHANCE:/BCHANCE: in MS.BAS) without mutating the original AST, then emit each as a C# local function.
             var extractedBlocks = new Dictionary<string, (List<BasStatement> Body, string FallthroughLabel)>(StringComparer.OrdinalIgnoreCase);
-            var mainFlow = new List<BasStatement>();
-            int i = 0;
-            while (i < stmts.Count)
-            {
-                if (stmts[i] is LabelStmt lbl && gosubLabels.Contains(lbl.LabelName))
-                {
-                    var block = new List<BasStatement>();
-                    string fallthrough = null;
-                    i++;
-                    while (i < stmts.Count)
-                    {
-                        if (stmts[i] is ReturnStmt)
-                        {
-                            i++;
-                            break;
-                        }
-                        if (stmts[i] is LabelStmt nextLbl)
-                        {
-                            if (gosubLabels.Contains(nextLbl.LabelName))
-                                fallthrough = nextLbl.LabelName;
-                            break;
-                        }
-                        block.Add(stmts[i]);
-                        i++;
-                    }
-                    extractedBlocks[lbl.LabelName] = (block, fallthrough);
-                }
-                else
-                {
-                    mainFlow.Add(stmts[i]);
-                    i++;
-                }
-            }
+            var mainFlow = ExtractGosubBlocks(stmts, gosubLabels, extractedBlocks);
 
             bool prevFlatten = _flattenControlFlow;
             _flattenControlFlow = HasCrossScopeGoto(mainFlow);
@@ -531,6 +521,13 @@ namespace stoves3.basInt.csharp.conversion
             {
                 _flattenControlFlow = prevFlatten;
                 _loopBreakStack.Clear();
+            }
+
+            // Guarantee every GOSUB target referenced in this scope has a matching local function
+            foreach (var lbl in gosubLabels)
+            {
+                if (!extractedBlocks.ContainsKey(lbl))
+                    extractedBlocks[lbl] = (new List<BasStatement>(), null);
             }
 
             if (extractedBlocks.Count > 0)
@@ -560,6 +557,118 @@ namespace stoves3.basInt.csharp.conversion
                     _indent--;
                     EmitLine("}", firstLine);
                 }
+            }
+        }
+
+        private static List<BasStatement> ExtractGosubBlocks(
+            List<BasStatement> stmts,
+            HashSet<string> gosubLabels,
+            Dictionary<string, (List<BasStatement> Body, string FallthroughLabel)> extractedBlocks)
+        {
+            var remaining = new List<BasStatement>();
+            int i = 0;
+            while (i < stmts.Count)
+            {
+                if (stmts[i] is LabelStmt lbl && gosubLabels.Contains(lbl.LabelName))
+                {
+                    var block = new List<BasStatement>();
+                    string fallthrough = null;
+                    i++;
+                    while (i < stmts.Count)
+                    {
+                        if (stmts[i] is ReturnStmt)
+                        {
+                            i++;
+                            break;
+                        }
+                        if (stmts[i] is LabelStmt nextLbl)
+                        {
+                            if (gosubLabels.Contains(nextLbl.LabelName))
+                                fallthrough = nextLbl.LabelName;
+                            break;
+                        }
+                        block.Add(stmts[i]);
+                        i++;
+                    }
+                    var cleanedBlock = ExtractGosubBlocks(block, gosubLabels, extractedBlocks);
+                    if (!extractedBlocks.ContainsKey(lbl.LabelName))
+                        extractedBlocks[lbl.LabelName] = (cleanedBlock, fallthrough);
+                }
+                else
+                {
+                    remaining.Add(StripNestedGosubBlocks(stmts[i], gosubLabels, extractedBlocks));
+                    i++;
+                }
+            }
+            return remaining;
+        }
+
+        private static BasStatement StripNestedGosubBlocks(
+            BasStatement stmt,
+            HashSet<string> gosubLabels,
+            Dictionary<string, (List<BasStatement> Body, string FallthroughLabel)> extractedBlocks)
+        {
+            switch (stmt)
+            {
+                case IfStmt iff:
+                {
+                    var clone = new IfStmt { SourceLine = iff.SourceLine, SourcePreview = iff.SourcePreview };
+                    foreach (var br in iff.Branches)
+                    {
+                        var brClone = new IfBranch { Condition = br.Condition, SourceLine = br.SourceLine };
+                        brClone.Statements.AddRange(ExtractGosubBlocks(br.Statements, gosubLabels, extractedBlocks));
+                        clone.Branches.Add(brClone);
+                    }
+                    return clone;
+                }
+                case SelectCaseStmt sc:
+                {
+                    var clone = new SelectCaseStmt { TestExpression = sc.TestExpression, SourceLine = sc.SourceLine, SourcePreview = sc.SourcePreview };
+                    foreach (var cl in sc.Cases)
+                    {
+                        var clClone = new CaseClause { IsElse = cl.IsElse, SourceLine = cl.SourceLine };
+                        clClone.Matches.AddRange(cl.Matches);
+                        clClone.Statements.AddRange(ExtractGosubBlocks(cl.Statements, gosubLabels, extractedBlocks));
+                        clone.Cases.Add(clClone);
+                    }
+                    return clone;
+                }
+                case ForStmt f:
+                {
+                    var clone = new ForStmt
+                    {
+                        LoopVar = f.LoopVar,
+                        StartExpr = f.StartExpr,
+                        EndExpr = f.EndExpr,
+                        StepExpr = f.StepExpr,
+                        SourceLine = f.SourceLine,
+                        SourcePreview = f.SourcePreview
+                    };
+                    clone.Body.AddRange(ExtractGosubBlocks(f.Body, gosubLabels, extractedBlocks));
+                    return clone;
+                }
+                case WhileStmt w:
+                {
+                    var clone = new WhileStmt { Condition = w.Condition, SourceLine = w.SourceLine, SourcePreview = w.SourcePreview };
+                    clone.Body.AddRange(ExtractGosubBlocks(w.Body, gosubLabels, extractedBlocks));
+                    return clone;
+                }
+                case DoLoopStmt d:
+                {
+                    var clone = new DoLoopStmt
+                    {
+                        PreCondition = d.PreCondition,
+                        PreIsUntil = d.PreIsUntil,
+                        PostCondition = d.PostCondition,
+                        PostIsUntil = d.PostIsUntil,
+                        SourceLine = d.SourceLine,
+                        SourcePreview = d.SourcePreview
+                    };
+                    clone.Body.AddRange(ExtractGosubBlocks(d.Body, gosubLabels, extractedBlocks));
+                    return clone;
+                }
+                default:
+                    return stmt;
             }
         }
 
@@ -849,7 +958,7 @@ namespace stoves3.basInt.csharp.conversion
                     break;
 
                 case CallStmt call:
-                    EmitLine($"{SanitizeIdentifier(call.ProcedureName)}({string.Join(", ", call.Arguments.Select(EmitExpr))});", line);
+                    EmitLine($"{SanitizeProcName(call.ProcedureName)}({string.Join(", ", call.Arguments.Select(EmitExpr))});", line);
                     break;
 
                 case IfStmt ifStmt:
@@ -1292,14 +1401,6 @@ namespace stoves3.basInt.csharp.conversion
                 case VariableExpr v:
                 {
                     string uv = v.Name.ToUpperInvariant();
-                    if (uv.Contains('.'))
-                        return FormatVarRef(v.Name);
-                    if (uv == "ERR") return "ERR()";
-                    if (uv == "ERL") return "ERL()";
-                    if (uv == "TRUE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "(-1)";
-                    if (uv == "FALSE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "0";
-                    if (QBasicLibrary.IsBuiltInFunction(uv) && uv is "TIMER" or "CSRLIN" or "INKEY$" or "DATE$" or "TIME$" or "FREEFILE" or "COMMAND$")
-                        return $"{SanitizeBuiltIn(uv)}()";
                     if (_program.Procedures.TryGetValue(v.Name, out var vp) ||
                         (vp = _program.Procedures.Values.FirstOrDefault(p =>
                             p.IsFunction &&
@@ -1310,9 +1411,17 @@ namespace stoves3.basInt.csharp.conversion
                             vp.Parameters.Count == 0 &&
                             (_currentProc == null || !_currentProc.Name.TrimEnd('$', '%', '&', '#', '!').Equals(v.Name.TrimEnd('$', '%', '&', '#', '!'), StringComparison.OrdinalIgnoreCase)))
                         {
-                            return $"{SanitizeIdentifier(vp.Name)}()";
+                            return $"{SanitizeProcName(vp.Name)}()";
                         }
                     }
+                    if (uv.Contains('.'))
+                        return FormatVarRef(v.Name);
+                    if (uv == "ERR") return "ERR()";
+                    if (uv == "ERL") return "ERL()";
+                    if (uv == "TRUE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "(-1)";
+                    if (uv == "FALSE" && !_constNames.Contains(v.Name) && !_sharedVarNames.Contains(v.Name)) return "0";
+                    if (QBasicLibrary.IsBuiltInFunction(uv) && uv is "TIMER" or "CSRLIN" or "INKEY$" or "DATE$" or "TIME$" or "FREEFILE" or "COMMAND$")
+                        return $"{SanitizeBuiltIn(uv)}()";
                     return FormatVarRef(v.Name);
                 }
                 case MemberAccessExpr ma:
@@ -1382,9 +1491,9 @@ namespace stoves3.basInt.csharp.conversion
                     {
                         return $"{SanitizeBuiltIn(upper)}({args})";
                     }
-                    if (_program.Procedures.ContainsKey(upper))
+                    if (TryFindProcedure(upper, out var matchedProc))
                     {
-                        return $"{SanitizeIdentifier(upper)}({args})";
+                        return $"{SanitizeProcName(matchedProc.Name)}({args})";
                     }
                     // QBasic array indexing (either explicitly DIM'd or implicitly referenced)
                     if (_arrayUdtTypes.TryGetValue(upper, out var elemUdt))
