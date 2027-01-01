@@ -875,16 +875,16 @@ namespace stoves3.basInt.web.Services
                     sourceZipBytes: activeZipBytes,
                     vfs: FileSystem);
                 string pkgClassName = QBasicToCSharpTranspiler.SanitizeClassName(activeZipName);
-                string pkgFileName = $"{pkgClassName}_Net8Console.zip";
+                string pkgFileName = $"{pkgClassName}_Net8App.zip";
                 string pkgId = _exportStore.Store(pkgFileName, pkgZipBytes);
-                LogEvent($"Generated standalone .NET 8 Console App package ({pkgFileName}, {pkgEntries.Count} program(s), {pkgZipBytes.Length:N0} bytes).");
+                LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) package ({pkgFileName}, {pkgEntries.Count} program(s), {pkgZipBytes.Length:N0} bytes).");
                 return $"/api/export/{pkgId}";
             }
 
             byte[] zipBytes = ConsoleAppExporter.ExportAsZip(CurrentProgram, CurrentTranspile, FileSystem);
-            string fileName = $"{CurrentTranspile.ProgramClassName}_Net8Console.zip";
+            string fileName = $"{CurrentTranspile.ProgramClassName}_Net8App.zip";
             string id = _exportStore.Store(fileName, zipBytes);
-            LogEvent($"Generated standalone .NET 8 Console App archive ({fileName}, {zipBytes.Length:N0} bytes).");
+            LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) archive ({fileName}, {zipBytes.Length:N0} bytes).");
             return $"/api/export/{id}";
         }
 

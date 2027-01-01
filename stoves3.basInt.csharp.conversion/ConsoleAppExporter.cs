@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
+using stoves3.basInt.csharp.basFuncs;
 using stoves3.basInt.csharp.core;
 
 namespace stoves3.basInt.csharp.conversion
@@ -12,8 +15,9 @@ namespace stoves3.basInt.csharp.conversion
 
     /// <summary>
     /// Exports a transpiled QBasic program (or an entire multi-program ZIP package) + self-contained
-    /// .NET 8.0 Console Runtime + virtual drive dependencies / runtime-generated artifacts as a
-    /// standalone, ready-to-compile .NET Console App (.zip archive or directory).
+    /// .NET 8.0 Visual Studio Solution (Console App with native Windows CRT graphics + Windows Desktop WinExe App)
+    /// + RetroQB virtual PC runtime DLLs + batch build scripts + virtual drive dependencies / runtime-generated
+    /// artifacts as a standalone, ready-to-compile .zip archive or directory.
     /// </summary>
     public static class ConsoleAppExporter
     {
@@ -64,6 +68,7 @@ namespace stoves3.basInt.csharp.conversion
             string rawPkgName = string.IsNullOrWhiteSpace(packageName) ? resolved[0].FileName : packageName;
             string projName = QBasicToCSharpTranspiler.SanitizeClassName(rawPkgName);
             var primary = SelectPrimaryUnit(resolved, rawPkgName, primaryProgram);
+            string initialDosDir = string.IsNullOrWhiteSpace(vfs?.CurrentDirectory) ? "\\QBASIC" : vfs.CurrentDirectory;
 
             // Collect embedded source files (original ZIP entries + any bundled .BAS sources)
             var sourceFiles = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -120,13 +125,24 @@ namespace stoves3.basInt.csharp.conversion
                 }
             }
 
+            var engineDlls = CollectEngineDlls();
+            var programList = resolved.Select(r => (r.ClassName, r.FileName)).ToList();
+            var sourceRelList = sourceFiles.Keys.ToList();
+
             using var ms = new MemoryStream();
             using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
             {
-                AddTextEntry(zip, $"{projName}.csproj", GenerateCsproj(projName, sourceFiles.Keys.ToList()));
-                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(projName, primary.ClassName, resolved.Select(r => (r.ClassName, r.FileName)).ToList()));
+                AddTextEntry(zip, $"{projName}.sln", GenerateSolutionFile(projName));
+                AddTextEntry(zip, $"{projName}.csproj", GenerateCsproj(projName, sourceRelList));
+                AddTextEntry(zip, $"Desktop/{projName}.Desktop.csproj", GenerateDesktopCsproj(projName, sourceRelList));
+                AddTextEntry(zip, "build-console.bat", GenerateBuildConsoleBatch(projName));
+                AddTextEntry(zip, "build-desktop.bat", GenerateBuildDesktopBatch(projName));
+                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(projName, primary.ClassName, primary.FileName, initialDosDir, programList));
+                AddTextEntry(zip, "StandaloneQBasicHost.cs", ConsoleAppRuntimeTemplates.GenerateStandaloneHost());
+                AddTextEntry(zip, "NativeWin32CrtWindow.cs", ConsoleAppRuntimeTemplates.GenerateNativeWin32CrtWindow());
+                AddTextEntry(zip, "ConsoleRenderer.cs", ConsoleAppRuntimeTemplates.GenerateConsoleRenderer());
                 AddTextEntry(zip, "QBasicProgramBase.cs", GenerateRuntimeBase());
-                AddTextEntry(zip, "README.md", GenerateReadme(projName, rawPkgName, primary.FileName, resolved.Select(r => (r.ClassName, r.FileName)).ToList()));
+                AddTextEntry(zip, "README.md", GenerateReadme(projName, rawPkgName, primary.FileName, programList));
 
                 foreach (var r in resolved)
                 {
@@ -136,6 +152,11 @@ namespace stoves3.basInt.csharp.conversion
                         code = code.Replace($"public class {r.Transpiled.ProgramClassName} : QBasicProgramBase", $"public class {r.ClassName} : QBasicProgramBase");
                     }
                     AddTextEntry(zip, $"{r.ClassName}.cs", code);
+                }
+
+                foreach (var kv in engineDlls)
+                {
+                    AddBinaryEntry(zip, $"lib/{kv.Key}", kv.Value);
                 }
 
                 foreach (var kv in sourceFiles)
@@ -158,6 +179,50 @@ namespace stoves3.basInt.csharp.conversion
             using var ms = new MemoryStream(zipBytes);
             using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
             zip.ExtractToDirectory(outputDirectory, overwriteFiles: true);
+        }
+
+        private static SortedDictionary<string, byte[]> CollectEngineDlls()
+        {
+            var result = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            (string FileName, Assembly Asm)[] specs =
+            {
+                ("stoves3.basInt.csharp.core.dll", typeof(VirtualScreenBuffer).Assembly),
+                ("stoves3.basInt.csharp.basFuncs.dll", typeof(QBasicLibrary).Assembly),
+                ("stoves3.basInt.csharp.conversion.dll", typeof(QBasicInterpreter).Assembly)
+            };
+
+            foreach (var (fileName, asm) in specs)
+            {
+                string path = null;
+                try
+                {
+                    if (!string.IsNullOrEmpty(asm.Location) && File.Exists(asm.Location))
+                        path = asm.Location;
+                }
+                catch { }
+
+                if (string.IsNullOrEmpty(path))
+                {
+                    string candidate = Path.Combine(AppContext.BaseDirectory, fileName);
+                    if (File.Exists(candidate)) path = candidate;
+                }
+
+                if (string.IsNullOrEmpty(path))
+                    throw new FileNotFoundException($"Unable to locate RetroQB runtime assembly '{fileName}' required for standalone export.", fileName);
+
+                result[fileName] = File.ReadAllBytes(path);
+            }
+            return result;
+        }
+
+        private static string DeterministicGuid(string seed)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed ?? string.Empty));
+            byte[] guidBytes = new byte[16];
+            Array.Copy(hash, guidBytes, 16);
+            guidBytes[6] = (byte)((guidBytes[6] & 0x0F) | 0x40);
+            guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+            return new Guid(guidBytes).ToString("B").ToUpperInvariant();
         }
 
         private static (string ClassName, string FileName, QBasicProgram Program, TranspileResult Transpiled) SelectPrimaryUnit(
@@ -235,6 +300,48 @@ namespace stoves3.basInt.csharp.conversion
             .Replace(">", "&gt;")
             .Replace("\"", "&quot;");
 
+        private static string EscapeCSharpString(string s) => (s ?? string.Empty)
+            .Replace("\\", "\\\\")
+            .Replace("\"", "\\\"");
+
+        private static string GenerateSolutionFile(string projectName)
+        {
+            const string csProjType = "{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}";
+            string consoleGuid = DeterministicGuid($"console:{projectName}");
+            string desktopGuid = DeterministicGuid($"desktop:{projectName}");
+
+            var sb = new StringBuilder();
+            sb.Append("\r\n");
+            sb.Append("Microsoft Visual Studio Solution File, Format Version 12.00\r\n");
+            sb.Append("# Visual Studio Version 17\r\n");
+            sb.Append("VisualStudioVersion = 17.8.34330.188\r\n");
+            sb.Append("MinimumVisualStudioVersion = 10.0.40219.1\r\n");
+            sb.Append($"Project(\"{csProjType}\") = \"{projectName}\", \"{projectName}.csproj\", \"{consoleGuid}\"\r\n");
+            sb.Append("EndProject\r\n");
+            sb.Append($"Project(\"{csProjType}\") = \"{projectName}.Desktop\", \"Desktop\\{projectName}.Desktop.csproj\", \"{desktopGuid}\"\r\n");
+            sb.Append("EndProject\r\n");
+            sb.Append("Global\r\n");
+            sb.Append("\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\r\n");
+            sb.Append("\t\tDebug|Any CPU = Debug|Any CPU\r\n");
+            sb.Append("\t\tRelease|Any CPU = Release|Any CPU\r\n");
+            sb.Append("\tEndGlobalSection\r\n");
+            sb.Append("\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n");
+            sb.Append($"\t\t{consoleGuid}.Debug|Any CPU.ActiveCfg = Debug|Any CPU\r\n");
+            sb.Append($"\t\t{consoleGuid}.Debug|Any CPU.Build.0 = Debug|Any CPU\r\n");
+            sb.Append($"\t\t{consoleGuid}.Release|Any CPU.ActiveCfg = Release|Any CPU\r\n");
+            sb.Append($"\t\t{consoleGuid}.Release|Any CPU.Build.0 = Release|Any CPU\r\n");
+            sb.Append($"\t\t{desktopGuid}.Debug|Any CPU.ActiveCfg = Debug|Any CPU\r\n");
+            sb.Append($"\t\t{desktopGuid}.Debug|Any CPU.Build.0 = Debug|Any CPU\r\n");
+            sb.Append($"\t\t{desktopGuid}.Release|Any CPU.ActiveCfg = Release|Any CPU\r\n");
+            sb.Append($"\t\t{desktopGuid}.Release|Any CPU.Build.0 = Release|Any CPU\r\n");
+            sb.Append("\tEndGlobalSection\r\n");
+            sb.Append("\tGlobalSection(SolutionProperties) = preSolution\r\n");
+            sb.Append("\t\tHideSolutionNode = FALSE\r\n");
+            sb.Append("\tEndGlobalSection\r\n");
+            sb.Append("EndGlobal\r\n");
+            return sb.ToString();
+        }
+
         private static string GenerateCsproj(string projectName, IReadOnlyList<string> sourceRelPaths)
         {
             var sb = new StringBuilder();
@@ -245,7 +352,19 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine($"    <AssemblyName>{EscapeXml(projectName)}</AssemblyName>");
             sb.AppendLine("    <RootNamespace>GeneratedQBasicApp</RootNamespace>");
             sb.AppendLine("    <Nullable>disable</Nullable>");
+            sb.AppendLine("    <DefaultItemExcludes>$(DefaultItemExcludes);Desktop\\**</DefaultItemExcludes>");
             sb.AppendLine("  </PropertyGroup>");
+            sb.AppendLine("  <ItemGroup>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.core\">");
+            sb.AppendLine("      <HintPath>lib\\stoves3.basInt.csharp.core.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.basFuncs\">");
+            sb.AppendLine("      <HintPath>lib\\stoves3.basInt.csharp.basFuncs.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.conversion\">");
+            sb.AppendLine("      <HintPath>lib\\stoves3.basInt.csharp.conversion.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("  </ItemGroup>");
             if (sourceRelPaths != null && sourceRelPaths.Count > 0)
             {
                 sb.AppendLine("  <ItemGroup>");
@@ -266,12 +385,112 @@ namespace stoves3.basInt.csharp.conversion
             return sb.ToString();
         }
 
-        private static string GenerateEntryPoint(string projectName, string primaryClassName, IReadOnlyList<(string ClassName, string FileName)> programs)
+        private static string GenerateDesktopCsproj(string projectName, IReadOnlyList<string> sourceRelPaths)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
+            sb.AppendLine("  <PropertyGroup>");
+            sb.AppendLine("    <OutputType>WinExe</OutputType>");
+            sb.AppendLine("    <TargetFramework>net8.0</TargetFramework>");
+            sb.AppendLine($"    <AssemblyName>{EscapeXml(projectName)}.Desktop</AssemblyName>");
+            sb.AppendLine("    <RootNamespace>GeneratedQBasicApp</RootNamespace>");
+            sb.AppendLine("    <Nullable>disable</Nullable>");
+            sb.AppendLine("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>");
+            sb.AppendLine("    <DefineConstants>$(DefineConstants);DESKTOP_WINDOW_DEFAULT</DefineConstants>");
+            sb.AppendLine("  </PropertyGroup>");
+            sb.AppendLine("  <ItemGroup>");
+            sb.AppendLine("    <Compile Include=\"..\\*.cs\" Link=\"%(Filename)%(Extension)\" />");
+            sb.AppendLine("  </ItemGroup>");
+            sb.AppendLine("  <ItemGroup>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.core\">");
+            sb.AppendLine("      <HintPath>..\\lib\\stoves3.basInt.csharp.core.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.basFuncs\">");
+            sb.AppendLine("      <HintPath>..\\lib\\stoves3.basInt.csharp.basFuncs.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("    <Reference Include=\"stoves3.basInt.csharp.conversion\">");
+            sb.AppendLine("      <HintPath>..\\lib\\stoves3.basInt.csharp.conversion.dll</HintPath>");
+            sb.AppendLine("    </Reference>");
+            sb.AppendLine("  </ItemGroup>");
+            if (sourceRelPaths != null && sourceRelPaths.Count > 0)
+            {
+                sb.AppendLine("  <ItemGroup>");
+                foreach (var rel in sourceRelPaths)
+                {
+                    string winRel = EscapeXml(rel.Replace('/', '\\'));
+                    sb.AppendLine($"    <EmbeddedResource Include=\"..\\source\\{winRel}\" Link=\"source\\{winRel}\" />");
+                }
+                sb.AppendLine("  </ItemGroup>");
+            }
+            sb.AppendLine("  <ItemGroup>");
+            sb.AppendLine("    <None Include=\"..\\drives\\**\\*\" Link=\"drives\\%(RecursiveDir)%(Filename)%(Extension)\">");
+            sb.AppendLine("      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>");
+            sb.AppendLine("    </None>");
+            sb.AppendLine("  </ItemGroup>");
+            sb.AppendLine("</Project>");
+            return sb.ToString();
+        }
+
+        private static string GenerateBuildConsoleBatch(string projectName)
+        {
+            var sb = new StringBuilder();
+            sb.Append("@echo off\r\n");
+            sb.Append("setlocal\r\n");
+            sb.Append("cd /d \"%~dp0\"\r\n");
+            sb.Append($"echo Building {projectName} (.NET 8 Console App with CRT Graphics Support)...\r\n");
+            sb.Append($"dotnet build \"{projectName}.csproj\" -c Release --nologo\r\n");
+            sb.Append("if errorlevel 1 (\r\n");
+            sb.Append("    echo.\r\n");
+            sb.Append("    echo Build FAILED. Ensure the .NET 8.0 SDK is installed: https://dotnet.microsoft.com/download/dotnet/8.0\r\n");
+            sb.Append("    if /i not \"%~1\"==\"--no-pause\" pause\r\n");
+            sb.Append("    exit /b 1\r\n");
+            sb.Append(")\r\n");
+            sb.Append("echo.\r\n");
+            sb.Append("echo Build succeeded!\r\n");
+            sb.Append($"echo Console build output: \"%~dp0bin\\Release\\net8.0\\{projectName}.exe\"\r\n");
+            sb.Append($"echo Run with: \"bin\\Release\\net8.0\\{projectName}.exe\"\r\n");
+            sb.Append("echo   (Graphical SCREEN 1-13 apps open a crisp Windows CRT window automatically; pass --ansi for terminal graphics or --window for windowed text mode.)\r\n");
+            sb.Append("if /i not \"%~1\"==\"--no-pause\" pause\r\n");
+            return sb.ToString();
+        }
+
+        private static string GenerateBuildDesktopBatch(string projectName)
+        {
+            var sb = new StringBuilder();
+            sb.Append("@echo off\r\n");
+            sb.Append("setlocal\r\n");
+            sb.Append("cd /d \"%~dp0\"\r\n");
+            sb.Append($"echo Building {projectName}.Desktop (.NET 8 Windows Desktop CRT App - WinExe)...\r\n");
+            sb.Append($"dotnet build \"Desktop\\{projectName}.Desktop.csproj\" -c Release --nologo\r\n");
+            sb.Append("if errorlevel 1 (\r\n");
+            sb.Append("    echo.\r\n");
+            sb.Append("    echo Build FAILED. Ensure the .NET 8.0 SDK is installed: https://dotnet.microsoft.com/download/dotnet/8.0\r\n");
+            sb.Append("    if /i not \"%~1\"==\"--no-pause\" pause\r\n");
+            sb.Append("    exit /b 1\r\n");
+            sb.Append(")\r\n");
+            sb.Append("echo.\r\n");
+            sb.Append("echo Build succeeded!\r\n");
+            sb.Append($"echo Windows Desktop output: \"%~dp0Desktop\\bin\\Release\\net8.0\\{projectName}.Desktop.exe\"\r\n");
+            sb.Append($"echo Launch directly without a console window: \"Desktop\\bin\\Release\\net8.0\\{projectName}.Desktop.exe\"\r\n");
+            sb.Append("if /i not \"%~1\"==\"--no-pause\" pause\r\n");
+            return sb.ToString();
+        }
+
+        private static string GenerateEntryPoint(
+            string projectName,
+            string primaryClassName,
+            string primaryFileName,
+            string initialDosDir,
+            IReadOnlyList<(string ClassName, string FileName)> programs)
         {
             var sb = new StringBuilder();
             sb.AppendLine("using System;");
             sb.AppendLine("using System.Collections.Generic;");
             sb.AppendLine("using System.IO;");
+            sb.AppendLine("using System.Threading;");
+            sb.AppendLine("using System.Threading.Tasks;");
+            sb.AppendLine("using stoves3.basInt.csharp.conversion;");
+            sb.AppendLine("using stoves3.basInt.csharp.core;");
             sb.AppendLine();
             sb.AppendLine("namespace GeneratedQBasicApp");
             sb.AppendLine("{");
@@ -282,11 +501,24 @@ namespace stoves3.basInt.csharp.conversion
             foreach (var p in programs)
             {
                 string bare = Path.GetFileNameWithoutExtension(p.FileName);
-                sb.AppendLine($"            [\"{EscapeXml(p.FileName)}\"] = () => new {p.ClassName}(),");
+                sb.AppendLine($"            [\"{EscapeCSharpString(p.FileName)}\"] = () => new {p.ClassName}(),");
                 if (!bare.Equals(p.FileName, StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine($"            [\"{EscapeXml(bare)}\"] = () => new {p.ClassName}(),");
+                    sb.AppendLine($"            [\"{EscapeCSharpString(bare)}\"] = () => new {p.ClassName}(),");
                 if (!p.ClassName.Equals(p.FileName, StringComparison.OrdinalIgnoreCase) && !p.ClassName.Equals(bare, StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine($"            [\"{EscapeXml(p.ClassName)}\"] = () => new {p.ClassName}(),");
+                    sb.AppendLine($"            [\"{EscapeCSharpString(p.ClassName)}\"] = () => new {p.ClassName}(),");
+            }
+            sb.AppendLine("        };");
+            sb.AppendLine();
+            sb.AppendLine("        private static readonly Dictionary<string, string> BundledBasFiles = new(StringComparer.OrdinalIgnoreCase)");
+            sb.AppendLine("        {");
+            foreach (var p in programs)
+            {
+                string bare = Path.GetFileNameWithoutExtension(p.FileName);
+                sb.AppendLine($"            [\"{EscapeCSharpString(p.FileName)}\"] = \"{EscapeCSharpString(p.FileName)}\",");
+                if (!bare.Equals(p.FileName, StringComparison.OrdinalIgnoreCase))
+                    sb.AppendLine($"            [\"{EscapeCSharpString(bare)}\"] = \"{EscapeCSharpString(p.FileName)}\",");
+                if (!p.ClassName.Equals(p.FileName, StringComparison.OrdinalIgnoreCase) && !p.ClassName.Equals(bare, StringComparison.OrdinalIgnoreCase))
+                    sb.AppendLine($"            [\"{EscapeCSharpString(p.ClassName)}\"] = \"{EscapeCSharpString(p.FileName)}\",");
             }
             sb.AppendLine("        };");
             sb.AppendLine();
@@ -302,21 +534,113 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("            return null;");
             sb.AppendLine("        }");
             sb.AppendLine();
-            sb.AppendLine("        static void Main(string[] args)");
+            sb.AppendLine("        private static string ResolveBasFileName(string name)");
             sb.AppendLine("        {");
-            sb.AppendLine("            Console.OutputEncoding = System.Text.Encoding.UTF8;");
-            sb.AppendLine($"            Console.Title = \"{EscapeXml(projectName)} — Transpiled by csharpBasInt\";");
-            sb.AppendLine("            if (args.Length > 0 && (args[0] == \"--list\" || args[0] == \"-l\"))");
+            sb.AppendLine("            string raw = (name ?? string.Empty).Trim().Replace('\\\\', '/');");
+            sb.AppendLine("            int colon = raw.IndexOf(':');");
+            sb.AppendLine("            if (colon >= 0) raw = raw[(colon + 1)..];");
+            sb.AppendLine("            string key = Path.GetFileName(raw).Trim();");
+            sb.AppendLine("            if (BundledBasFiles.TryGetValue(key, out var mapped)) return mapped;");
+            sb.AppendLine("            string noExt = Path.GetFileNameWithoutExtension(key);");
+            sb.AppendLine("            if (BundledBasFiles.TryGetValue(noExt, out mapped)) return mapped;");
+            sb.AppendLine("            return key;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        static async Task<int> Main(string[] args)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }");
+            sb.AppendLine("#if DESKTOP_WINDOW_DEFAULT");
+            sb.AppendLine("            bool forceWindow = true;");
+            sb.AppendLine("#else");
+            sb.AppendLine("            bool forceWindow = false;");
+            sb.AppendLine("#endif");
+            sb.AppendLine("            bool forceAnsi = false;");
+            sb.AppendLine("            bool scanlines = false;");
+            sb.AppendLine("            bool useTranspiled = false;");
+            sb.AppendLine("            CpuProfileId cpuProfile = CpuProfileId.Intel386Dx33;");
+            sb.AppendLine("            string requestedProgram = null;");
+            sb.AppendLine();
+            sb.AppendLine("            for (int i = 0; i < args.Length; i++)");
             sb.AppendLine("            {");
-            sb.AppendLine("                Console.WriteLine(\"Bundled QBasic programs:\");");
+            sb.AppendLine("                string a = args[i];");
+            sb.AppendLine("                if (a == \"--list\" || a == \"-l\")");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    Console.WriteLine(\"Bundled QBasic programs:\");");
             foreach (var p in programs)
             {
                 string tag = p.ClassName.Equals(primaryClassName, StringComparison.OrdinalIgnoreCase) ? " (default)" : "";
-                sb.AppendLine($"                Console.WriteLine(\"  - {p.FileName}{tag}\");");
+                sb.AppendLine($"                    Console.WriteLine(\"  - {EscapeCSharpString(p.FileName)}{tag}\");");
             }
-            sb.AppendLine("                return;");
+            sb.AppendLine("                    return 0;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                else if (a == \"--help\" || a == \"-h\")");
+            sb.AppendLine("                {");
+            sb.AppendLine($"                    Console.WriteLine(\"{EscapeCSharpString(projectName)} — RetroQB Standalone .NET 8 App\");");
+            sb.AppendLine("                    Console.WriteLine(\"Usage: [program.bas] [--window] [--ansi] [--scanlines] [--cpu <profile>] [--list] [--transpiled]\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --window      Always open the native Windows CRT graphics window (even in SCREEN 0 text mode)\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --ansi        Render graphics inside the terminal using 24-bit ANSI half-blocks\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --scanlines   Enable CRT scanlines in the native window (toggle live with F12; F11 = fullscreen)\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --cpu <id>    CPU speed: 8088, 286, 386, 486, p133, p233, p450, p3-733, p3-1000, p3-1400, turbo\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --list        List all bundled QBasic programs\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --transpiled  Run transpiled C# QBasicProgramBase classes directly (text-only fallback)\");");
+            sb.AppendLine("                    return 0;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                else if (a == \"--window\" || a == \"-w\") forceWindow = true;");
+            sb.AppendLine("                else if (a == \"--ansi\") { forceAnsi = true; forceWindow = false; }");
+            sb.AppendLine("                else if (a == \"--scanlines\") scanlines = true;");
+            sb.AppendLine("                else if (a == \"--transpiled\") useTranspiled = true;");
+            sb.AppendLine("                else if (a == \"--cpu\" && i + 1 < args.Length) cpuProfile = ParseCpuProfile(args[++i]);");
+            sb.AppendLine("                else if (!a.StartsWith(\"-\")) requestedProgram = a;");
             sb.AppendLine("            }");
             sb.AppendLine();
+            sb.AppendLine("            if (useTranspiled)");
+            sb.AppendLine("            {");
+            sb.AppendLine($"                return RunTranspiled(requestedProgram != null ? new[] {{ requestedProgram }} : Array.Empty<string>());");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine($"            string targetBas = ResolveBasFileName(requestedProgram ?? \"{EscapeCSharpString(primaryFileName)}\");");
+            sb.AppendLine("            using var cts = new CancellationTokenSource();");
+            sb.AppendLine("            Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };");
+            sb.AppendLine();
+            sb.AppendLine($"            using var host = new StandaloneQBasicHost(\"{EscapeCSharpString(projectName)} — RetroQB\", \"{EscapeCSharpString(initialDosDir)}\", forceWindow, forceAnsi, scanlines, cpuProfile, cts);");
+            sb.AppendLine("            if (!host.TryResolveBasProgram(targetBas, out string resolvedName, out string sourceText))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                Console.Error.WriteLine($\"Unknown or missing program '{targetBas}'. Run with --list to see bundled programs.\");");
+            sb.AppendLine("                return 1;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            host.SetActiveProgramName(resolvedName);");
+            sb.AppendLine("            var program = QBasicParser.Parse(sourceText, resolvedName, new VfsBasSourceResolver(host.FileSystem));");
+            sb.AppendLine("            var interpreter = new QBasicInterpreter(program, host);");
+            sb.AppendLine("            try");
+            sb.AppendLine("            {");
+            sb.AppendLine("                await interpreter.RunAsync(cts.Token);");
+            sb.AppendLine("                host.FlushRedirectedOutputIfNeeded();");
+            sb.AppendLine("                if (interpreter.Status == ExecutionStatus.Error && !string.IsNullOrEmpty(interpreter.ErrorMessage))");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    Console.Error.WriteLine(interpreter.ErrorMessage);");
+            sb.AppendLine("                    if (host.IsWindowActive) host.WaitForWindowClosePrompt(\"Runtime Error\");");
+            sb.AppendLine("                    return 1;");
+            sb.AppendLine("                }");
+            sb.AppendLine("                if (host.IsWindowActive && !cts.IsCancellationRequested)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    host.WaitForWindowClosePrompt(\"Finished\");");
+            sb.AppendLine("                }");
+            sb.AppendLine("                return 0;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            catch (OperationCanceledException)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                return 0;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            finally");
+            sb.AppendLine("            {");
+            sb.AppendLine("                try { if (!Console.IsOutputRedirected) Console.ResetColor(); } catch { }");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static int RunTranspiled(string[] args)");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            try {{ Console.Title = \"{EscapeCSharpString(projectName)} — Transpiled by csharpBasInt\"; }} catch {{ }}");
             sb.AppendLine($"            string nextTarget = args.Length > 0 ? args[0] : \"{primaryClassName}\";");
             sb.AppendLine("            while (!string.IsNullOrWhiteSpace(nextTarget))");
             sb.AppendLine("            {");
@@ -324,8 +648,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                if (factory == null)");
             sb.AppendLine("                {");
             sb.AppendLine("                    Console.Error.WriteLine($\"Unknown or missing program '{nextTarget}'. Run with --list to see bundled programs.\");");
-            sb.AppendLine("                    Environment.ExitCode = 1;");
-            sb.AppendLine("                    break;");
+            sb.AppendLine("                    return 1;");
             sb.AppendLine("                }");
             sb.AppendLine("                var app = factory();");
             sb.AppendLine("                app.ProgramLauncher = target => { throw new QBasicRunProgramException(target); };");
@@ -345,10 +668,27 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                finally");
             sb.AppendLine("                {");
             sb.AppendLine("                    app.CloseAllOpenFiles();");
-            sb.AppendLine("                    Console.ResetColor();");
+            sb.AppendLine("                    try { if (!Console.IsOutputRedirected) Console.ResetColor(); } catch { }");
             sb.AppendLine("                }");
             sb.AppendLine("            }");
+            sb.AppendLine("            return 0;");
             sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static CpuProfileId ParseCpuProfile(string raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch");
+            sb.AppendLine("        {");
+            sb.AppendLine("            \"8088\" or \"xt\" => CpuProfileId.IbmPcXt8088,");
+            sb.AppendLine("            \"286\" or \"at\" => CpuProfileId.IbmPcAt80286,");
+            sb.AppendLine("            \"386\" => CpuProfileId.Intel386Dx33,");
+            sb.AppendLine("            \"486\" => CpuProfileId.Intel486Dx266,");
+            sb.AppendLine("            \"p133\" or \"pentium\" => CpuProfileId.Pentium133,");
+            sb.AppendLine("            \"p233\" => CpuProfileId.PentiumII233,");
+            sb.AppendLine("            \"p450\" => CpuProfileId.PentiumII450,");
+            sb.AppendLine("            \"p3-733\" => CpuProfileId.PentiumIII733,");
+            sb.AppendLine("            \"p3-1000\" => CpuProfileId.PentiumIII1000,");
+            sb.AppendLine("            \"p3-1400\" => CpuProfileId.PentiumIII1400,");
+            sb.AppendLine("            \"turbo\" or \"unlimited\" => CpuProfileId.ModernTurbo,");
+            sb.AppendLine("            _ => CpuProfileId.Intel386Dx33");
+            sb.AppendLine("        };");
             sb.AppendLine("    }");
             sb.AppendLine("}");
             return sb.ToString();
@@ -357,24 +697,45 @@ namespace stoves3.basInt.csharp.conversion
         private static string GenerateReadme(string projectName, string packageName, string primaryFileName, IReadOnlyList<(string ClassName, string FileName)> programs)
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"# {packageName} (.NET Console App)");
+            sb.AppendLine($"# {packageName} (.NET 8 Console & Windows Desktop App)");
             sb.AppendLine();
-            sb.AppendLine($"Generated automatically by **csharpBasInt** from `{packageName}`.");
+            sb.AppendLine($"Generated automatically by **RetroQB (csharpBasInt)** from `{packageName}`.");
             sb.AppendLine();
-            sb.AppendLine("## Build & Run");
+            sb.AppendLine("Supports **all QBasic/QuickBASIC screen modes** (`SCREEN 0` text, CGA/EGA `SCREEN 1/2/7/8/9`, VGA `SCREEN 11/12` 640×480, `SCREEN 13` 320×200 256-color), `BLOAD`/`BSAVE`, `GET`/`PUT`, `DRAW`, `PALETTE`, `PCOPY`, `POKE`/`OUT`, `CALL ABSOLUTE`, `INTERRUPT` (including Mouse `INT 33h`), MS-DOS `SHELL`, multi-module `$INCLUDE`, and `RUN`/`CHAIN` between bundled `.BAS` programs.");
             sb.AppendLine();
-            sb.AppendLine("Requires [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).");
+            sb.AppendLine("## Quick Build (Windows Batch Files)");
+            sb.AppendLine();
+            sb.AppendLine("Requires [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (no NuGet downloads required — builds 100% offline).");
+            sb.AppendLine();
+            sb.AppendLine("- **`build-console.bat`** — Immediately creates a Release **Console App** build (`bin\\Release\\net8.0\\" + projectName + ".exe`). Text apps run right in the Console; any graphical `SCREEN 1–13` mode automatically opens a pixel-perfect 4:3 Windows CRT window (or renders ANSI true-color half-blocks on Linux/macOS / `--ansi`).");
+            sb.AppendLine("- **`build-desktop.bat`** — Immediately creates a Release **Windows Desktop App** build (`Desktop\\bin\\Release\\net8.0\\" + projectName + ".Desktop.exe`) that launches straight into the native 4:3 CRT window with no console window behind it.");
+            sb.AppendLine();
+            sb.AppendLine("## Visual Studio");
+            sb.AppendLine();
+            sb.AppendLine($"Open **`{projectName}.sln`** in Visual Studio 2022+ to build, debug, or run either:");
+            sb.AppendLine($"- **`{projectName}`** — Console App (default startup project; auto-opens CRT graphics window for `SCREEN 1–13`)");
+            sb.AppendLine($"- **`{projectName}.Desktop`** — Windows Desktop App (`WinExe`, launches directly in the native CRT window)");
+            sb.AppendLine();
+            sb.AppendLine("## CLI Usage");
             sb.AppendLine();
             sb.AppendLine("```bash");
-            sb.AppendLine($"dotnet run              # Launches default entry point ({primaryFileName})");
+            sb.AppendLine($"dotnet run --project {projectName}.csproj                  # Launch default ({primaryFileName})");
+            sb.AppendLine($"dotnet run --project {projectName}.csproj -- --window      # Force native Windows CRT window");
+            sb.AppendLine($"dotnet run --project {projectName}.csproj -- --ansi        # Force 24-bit ANSI terminal graphics");
+            sb.AppendLine($"dotnet run --project {projectName}.csproj -- --cpu turbo   # Run at unlimited host speed");
             if (programs.Count > 1)
             {
-                sb.AppendLine("dotnet run -- --list    # Lists all bundled QBasic programs");
+                sb.AppendLine($"dotnet run --project {projectName}.csproj -- --list        # List all bundled QBasic programs");
                 var setup = programs.FirstOrDefault(p => Path.GetFileNameWithoutExtension(p.FileName).Equals("SETUP", StringComparison.OrdinalIgnoreCase));
                 string alt = !string.IsNullOrEmpty(setup.FileName) ? Path.GetFileNameWithoutExtension(setup.FileName) : Path.GetFileNameWithoutExtension(programs[0].FileName);
-                sb.AppendLine($"dotnet run -- {alt,-9} # Launches {alt}.BAS (e.g. prerequisite setup)");
+                sb.AppendLine($"dotnet run --project {projectName}.csproj -- {alt,-13} # Launch {alt}.BAS (e.g. prerequisite setup)");
             }
             sb.AppendLine("```");
+            sb.AppendLine();
+            sb.AppendLine("## CRT Window Shortcuts (Windows)");
+            sb.AppendLine("- **F11**: Toggle borderless fullscreen");
+            sb.AppendLine("- **F12**: Toggle CRT scanlines");
+            sb.AppendLine("- **Alt + Numpad/Digits (`0–255`)**: Enter CP437 characters (e.g. `Alt+244` = `CHR$(244)`)");
             sb.AppendLine();
             sb.AppendLine("## Bundled Programs");
             foreach (var p in programs)
@@ -384,10 +745,14 @@ namespace stoves3.basInt.csharp.conversion
             }
             sb.AppendLine();
             sb.AppendLine("## Contents");
-            sb.AppendLine("- `QBasicProgramBase.cs` — Self-contained QBasic .NET console runtime");
-            sb.AppendLine("- `Program.cs` — Console launcher supporting default start, `--list`, CLI selection, and `RUN`/`CHAIN` between bundled programs");
-            sb.AppendLine($"- `source/` — Original source & package files (included as `EmbeddedResource` items in `{projectName}.csproj`)");
-            sb.AppendLine("- `drives/` — Exported virtual DOS drive assets and runtime-generated config artifacts (copied to output directory on build)");
+            sb.AppendLine($"- `{projectName}.sln` — Visual Studio Solution (Console + Windows Desktop)");
+            sb.AppendLine($"- `{projectName}.csproj` / `Desktop/{projectName}.Desktop.csproj` — Project files");
+            sb.AppendLine("- `build-console.bat` / `build-desktop.bat` — One-click Windows build scripts");
+            sb.AppendLine("- `Program.cs`, `StandaloneQBasicHost.cs`, `NativeWin32CrtWindow.cs`, `ConsoleRenderer.cs` — Standalone Virtual PC host, Win32 CRT display/keyboard/mouse/audio, and ANSI console fallback");
+            sb.AppendLine("- `lib/` — Bundled RetroQB .NET 8 Virtual PC runtime libraries");
+            sb.AppendLine("- `QBasicProgramBase.cs` — Base class for transpiled `.cs` files (runnable directly via `--transpiled`)");
+            sb.AppendLine("- `source/` — Original `.BAS` and package files (`EmbeddedResource`)");
+            sb.AppendLine("- `drives/` — Virtual DOS drive files and prerequisite artifacts (copied to output directory; changes written by QBasic persist back to `drives/`)");
             return sb.ToString();
         }
 
@@ -786,6 +1151,34 @@ namespace GeneratedQBasicApp
         protected double VARSEG(object sym = null) => 0x5000;
         protected double VARPTR(object sym = null) => 0;
         protected string VARPTR_STR(object sym = null) => new string(new[] { (char)3, (char)0, (char)0 });
+        protected double LBOUND(string arrayName, double dim = 1)
+        {
+            if (!_arrays.TryGetValue(arrayName ?? string.Empty, out var map) || map.Count == 0) return 0;
+            int dIdx = Math.Max(0, (int)dim - 1);
+            int? min = null;
+            foreach (var k in map.Keys)
+            {
+                string keyPart = k.Split('.')[0];
+                var parts = keyPart.Split(',');
+                if (dIdx < parts.Length && int.TryParse(parts[dIdx], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                    min = min.HasValue ? Math.Min(min.Value, v) : v;
+            }
+            return min ?? 0;
+        }
+        protected double UBOUND(string arrayName, double dim = 1)
+        {
+            if (!_arrays.TryGetValue(arrayName ?? string.Empty, out var map) || map.Count == 0) return 0;
+            int dIdx = Math.Max(0, (int)dim - 1);
+            int? max = null;
+            foreach (var k in map.Keys)
+            {
+                string keyPart = k.Split('.')[0];
+                var parts = keyPart.Split(',');
+                if (dIdx < parts.Length && int.TryParse(parts[dIdx], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
+                    max = max.HasValue ? Math.Max(max.Value, v) : v;
+            }
+            return max ?? 0;
+        }
         protected double ERR() => 0;
         protected double ERL() => 0;
         protected double FRE(double arg) => 65536;
@@ -806,6 +1199,16 @@ namespace GeneratedQBasicApp
                 try { sb.Append(Console.ReadKey(intercept: true).KeyChar); } catch { break; }
             }
             return sb.ToString();
+        }
+        protected string INPUT_STR(double count, double fileHandle)
+        {
+            int n = Math.Max(0, (int)count);
+            if (!_openFiles.TryGetValue((int)fileHandle, out var st) || n == 0) return string.Empty;
+            byte[] buf = new byte[n];
+            int read = st.Read(buf, 0, n);
+            var chars = new char[read];
+            for (int i = 0; i < read; i++) chars[i] = (char)buf[i];
+            return new string(chars);
         }
         protected void PSET(double x, double y, double? c = null) { }
         protected void PRESET(double x, double y, double? c = null) { }

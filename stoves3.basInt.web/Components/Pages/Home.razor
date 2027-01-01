@@ -84,7 +84,7 @@
 
             <button type="button" id="btn-export-console" class="btn btn-accent"
                     @onclick="OnExportConsoleAppAsync"
-                    title="@(Session.HasSourceZip ? $"Download standalone transpiled .NET 8 Console App for entire {Session.SourceZipFileName} package (.zip)" : "Download standalone transpiled .NET 8 Console App (.zip)")">
+                    title="@(Session.HasSourceZip ? $"Download standalone .NET 8 Visual Studio Solution (Console + Windows Desktop CRT App + .bat build scripts) for entire {Session.SourceZipFileName} package (.zip)" : "Download standalone .NET 8 Visual Studio Solution (Console + Windows Desktop CRT App + .bat build scripts) (.zip)")">
                 <svg class="btn-dl-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8m0 0-3-3m3 3 3-3M3 13h10"/></svg>.NET App
             </button>
 

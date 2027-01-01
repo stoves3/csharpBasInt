@@ -39,6 +39,8 @@ namespace stoves3.basInt.csharp.conversion
         private readonly Dictionary<string, string> _arrayUdtTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _currentLocalUdtTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _currentProcParamMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _currentProcLocalDeclared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _currentProcLocalStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Stack<string> _loopBreakStack = new Stack<string>();
         private bool _flattenControlFlow;
         private int _flatCounter;
@@ -131,7 +133,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
                 return rest.EndsWith("$", StringComparison.Ordinal);
             }
-            return _explicitStringVars.Contains(name) || QBasicValue.InferTypeFromName(name) == QBasicDataType.String;
+            return _currentProcLocalStringVars.Contains(name) || _explicitStringVars.Contains(name) || QBasicValue.InferTypeFromName(name) == QBasicDataType.String;
         }
 
         private bool IsStringArrayField(string arrayName, string fieldName)
@@ -269,6 +271,8 @@ namespace stoves3.basInt.csharp.conversion
             _currentProc = null;
             _currentLocalUdtTypes.Clear();
             _currentProcParamMap.Clear();
+            _currentProcLocalDeclared.Clear();
+            _currentProcLocalStringVars.Clear();
             EmitStatementList(_program.MainStatements, isMain: true, localVars: new HashSet<string>(StringComparer.OrdinalIgnoreCase), declaredLabels: CollectLabels(_program.MainStatements));
             EmitLine("_PROGRAM_END: ;", 0);
             _indent--;
@@ -281,8 +285,10 @@ namespace stoves3.basInt.csharp.conversion
                 _currentProc = proc;
                 _currentLocalUdtTypes.Clear();
                 _currentProcParamMap.Clear();
+                _currentProcLocalDeclared.Clear();
+                _currentProcLocalStringVars.Clear();
                 var localVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var emittedLocalSan = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var emittedLocalSan = _currentProcLocalDeclared;
                 var procShared = CollectProcedureShared(proc.Body);
                 string retType = proc.IsFunction
                     ? (QBasicValue.InferTypeFromName(proc.Name) == QBasicDataType.String ? "string" : "double")
@@ -320,7 +326,7 @@ namespace stoves3.basInt.csharp.conversion
                 }
 
                 // Declare local variables used inside this SUB/FUNCTION (deduplicated after sanitization)
-                var procLocalStringVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var procLocalStringVars = _currentProcLocalStringVars;
                 CollectLocalDimTypes(proc.Body, procLocalStringVars, _currentLocalUdtTypes);
                 var usedLocals = CollectAssignedVars(proc.Body)
                     .Where(v =>
@@ -365,6 +371,8 @@ namespace stoves3.basInt.csharp.conversion
             _currentProc = null;
             _currentLocalUdtTypes.Clear();
             _currentProcParamMap.Clear();
+            _currentProcLocalDeclared.Clear();
+            _currentProcLocalStringVars.Clear();
 
             _indent--;
             EmitLine("}", 0);
@@ -477,13 +485,15 @@ namespace stoves3.basInt.csharp.conversion
         private void EmitWithGosubLocalFunctions(List<BasStatement> stmts, HashSet<string> gosubLabels)
         {
             // Emit main flow skipping inline GOSUB label blocks, then emit each GOSUB target as a C# local function
-            var extractedBlocks = new Dictionary<string, List<BasStatement>>(StringComparer.OrdinalIgnoreCase);
+            var extractedBlocks = new Dictionary<string, (List<BasStatement> Body, string FallthroughLabel)>(StringComparer.OrdinalIgnoreCase);
+            var mainFlow = new List<BasStatement>();
             int i = 0;
             while (i < stmts.Count)
             {
                 if (stmts[i] is LabelStmt lbl && gosubLabels.Contains(lbl.LabelName))
                 {
                     var block = new List<BasStatement>();
+                    string fallthrough = null;
                     i++;
                     while (i < stmts.Count)
                     {
@@ -492,20 +502,35 @@ namespace stoves3.basInt.csharp.conversion
                             i++;
                             break;
                         }
-                        if (stmts[i] is LabelStmt nextLbl && !gosubLabels.Contains(nextLbl.LabelName))
+                        if (stmts[i] is LabelStmt nextLbl)
                         {
+                            if (gosubLabels.Contains(nextLbl.LabelName))
+                                fallthrough = nextLbl.LabelName;
                             break;
                         }
                         block.Add(stmts[i]);
                         i++;
                     }
-                    extractedBlocks[lbl.LabelName] = block;
+                    extractedBlocks[lbl.LabelName] = (block, fallthrough);
                 }
                 else
                 {
-                    EmitStatement(stmts[i], gosubLabels);
+                    mainFlow.Add(stmts[i]);
                     i++;
                 }
+            }
+
+            bool prevFlatten = _flattenControlFlow;
+            _flattenControlFlow = HasCrossScopeGoto(mainFlow);
+            _loopBreakStack.Clear();
+            try
+            {
+                foreach (var ms in mainFlow) EmitStatement(ms, gosubLabels);
+            }
+            finally
+            {
+                _flattenControlFlow = prevFlatten;
+                _loopBreakStack.Clear();
             }
 
             if (extractedBlocks.Count > 0)
@@ -514,11 +539,24 @@ namespace stoves3.basInt.csharp.conversion
                 EmitLine("// Local C# functions generated from QBasic GOSUB subroutines", 0);
                 foreach (var kv in extractedBlocks)
                 {
-                    int firstLine = kv.Value.FirstOrDefault()?.SourceLine ?? 0;
+                    int firstLine = kv.Value.Body.FirstOrDefault()?.SourceLine ?? 0;
                     EmitLine($"void GOSUB_{SanitizeIdentifier(kv.Key)}()", firstLine);
                     EmitLine("{", firstLine);
                     _indent++;
-                    foreach (var bs in kv.Value) EmitStatement(bs, gosubLabels);
+                    bool prevSubFlatten = _flattenControlFlow;
+                    _flattenControlFlow = HasCrossScopeGoto(kv.Value.Body);
+                    _loopBreakStack.Clear();
+                    try
+                    {
+                        foreach (var bs in kv.Value.Body) EmitStatement(bs, gosubLabels);
+                        if (!string.IsNullOrEmpty(kv.Value.FallthroughLabel))
+                            EmitLine($"GOSUB_{SanitizeIdentifier(kv.Value.FallthroughLabel)}();", firstLine);
+                    }
+                    finally
+                    {
+                        _flattenControlFlow = prevSubFlatten;
+                        _loopBreakStack.Clear();
+                    }
                     _indent--;
                     EmitLine("}", firstLine);
                 }
@@ -548,13 +586,15 @@ namespace stoves3.basInt.csharp.conversion
                         foreach (var (cName, cVal) in c.Definitions)
                         {
                             string san = SanitizeVar(cName);
-                            EmitLine(_emittedConstFields.Contains(san) ? $"{san} = {EmitExpr(cVal)};" : $"var {san} = {EmitExpr(cVal)};", line);
+                            bool declared = _emittedConstFields.Contains(san) || !_currentProcLocalDeclared.Add(san);
+                            EmitLine(declared ? $"{san} = {EmitExpr(cVal)};" : $"var {san} = {EmitExpr(cVal)};", line);
                         }
                     }
                     else
                     {
                         string san = SanitizeVar(c.Name);
-                        EmitLine(_emittedConstFields.Contains(san) ? $"{san} = {EmitExpr(c.Value)};" : $"var {san} = {EmitExpr(c.Value)};", line);
+                        bool declared = _emittedConstFields.Contains(san) || !_currentProcLocalDeclared.Add(san);
+                        EmitLine(declared ? $"{san} = {EmitExpr(c.Value)};" : $"var {san} = {EmitExpr(c.Value)};", line);
                     }
                     break;
 
@@ -855,6 +895,7 @@ namespace stoves3.basInt.csharp.conversion
                 case SelectCaseStmt sel:
                 {
                     string tempVar = $"_sel_{line}_{++_flatCounter}";
+                    bool isStringTest = IsStringExpr(sel.TestExpression);
                     EmitLine($"var {tempVar} = {EmitExpr(sel.TestExpression)};", line);
                     if (_flattenControlFlow)
                     {
@@ -866,7 +907,7 @@ namespace stoves3.basInt.csharp.conversion
                             string nextLbl = (i == sel.Cases.Count - 1) ? endLbl : $"_SEL_BR_{id}_{i + 1}";
                             if (!cl.IsElse)
                             {
-                                string cond = string.Join(" || ", cl.Matches.Select(m => EmitCaseMatch(tempVar, m)));
+                                string cond = string.Join(" || ", cl.Matches.Select(m => EmitCaseMatch(tempVar, m, isStringTest)));
                                 EmitLine($"if (!({cond})) goto {nextLbl};", cl.SourceLine);
                             }
                             foreach (var s in cl.Statements) EmitStatement(s, gosubLabels);
@@ -888,7 +929,7 @@ namespace stoves3.basInt.csharp.conversion
                             }
                             else
                             {
-                                string cond = string.Join(" || ", cl.Matches.Select(m => EmitCaseMatch(tempVar, m)));
+                                string cond = string.Join(" || ", cl.Matches.Select(m => EmitCaseMatch(tempVar, m, isStringTest)));
                                 EmitLine(i == 0 ? $"if ({cond})" : $"else if ({cond})", cl.SourceLine);
                             }
                             EmitLine("{", cl.SourceLine);
@@ -1166,16 +1207,53 @@ namespace stoves3.basInt.csharp.conversion
             EmitLine(string.Join(" ", parts), line);
         }
 
-        private string EmitCaseMatch(string tempVar, CaseMatch m)
+        private bool IsStringExpr(BasExpr expr)
         {
+            switch (expr)
+            {
+                case StringLiteralExpr:
+                    return true;
+                case VariableExpr v:
+                    return IsStringVarOrField(v.Name) || _constStringNames.Contains(v.Name);
+                case MemberAccessExpr ma:
+                    if (ma.Target is CallOrArrayExpr arrCall)
+                        return IsStringArrayField(arrCall.Name, ma.FieldName);
+                    return ma.FieldName.EndsWith("$", StringComparison.Ordinal);
+                case ByValExpr bv:
+                    return IsStringExpr(bv.Inner);
+                case BinaryExpr b when b.Operator == "+":
+                    return IsStringExpr(b.Left) || IsStringExpr(b.Right);
+                case CallOrArrayExpr call:
+                {
+                    string u = call.Name.ToUpperInvariant();
+                    if (u.EndsWith("$", StringComparison.Ordinal)) return true;
+                    if (_stringArrayNames.Contains(u)) return true;
+                    if (_program.Procedures.TryGetValue(u, out var proc) && proc.IsFunction)
+                        return QBasicValue.InferTypeFromName(proc.Name) == QBasicDataType.String;
+                    return false;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private string EmitCaseMatch(string tempVar, CaseMatch m, bool isStringTest)
+        {
+            bool useStr = isStringTest || IsStringExpr(m.Value) || (m.RangeEnd != null && IsStringExpr(m.RangeEnd));
             if (m.RangeEnd != null)
+            {
+                if (useStr)
+                    return $"(string.CompareOrdinal({tempVar}, {EmitExpr(m.Value)}) >= 0 && string.CompareOrdinal({tempVar}, {EmitExpr(m.RangeEnd)}) <= 0)";
                 return $"({tempVar} >= {EmitExpr(m.Value)} && {tempVar} <= {EmitExpr(m.RangeEnd)})";
+            }
             string op = (m.ComparisonOp ?? "=") switch
             {
                 "=" => "==",
                 "<>" => "!=",
                 var other => other
             };
+            if (useStr && op is "<" or "<=" or ">" or ">=")
+                return $"(string.CompareOrdinal({tempVar}, {EmitExpr(m.Value)}) {op} 0)";
             return $"({tempVar} {op} {EmitExpr(m.Value)})";
         }
 
@@ -1193,6 +1271,8 @@ namespace stoves3.basInt.csharp.conversion
                     case "<=":
                     case ">":
                     case ">=":
+                        if (IsStringExpr(b.Left) || IsStringExpr(b.Right))
+                            return $"(string.CompareOrdinal({EmitExpr(b.Left)}, {EmitExpr(b.Right)}) {b.Operator} 0)";
                         return $"({EmitExpr(b.Left)} {b.Operator} {EmitExpr(b.Right)})";
                     case "AND": return $"({EmitBoolExpr(b.Left)} && {EmitBoolExpr(b.Right)})";
                     case "OR": return $"({EmitBoolExpr(b.Left)} || {EmitBoolExpr(b.Right)})";
@@ -1254,6 +1334,9 @@ namespace stoves3.basInt.csharp.conversion
                 {
                     string l = EmitExpr(b.Left);
                     string r = EmitExpr(b.Right);
+                    bool strRel = b.Operator is "<" or "<=" or ">" or ">=" && (IsStringExpr(b.Left) || IsStringExpr(b.Right));
+                    if (strRel)
+                        return $"(string.CompareOrdinal({l}, {r}) {b.Operator} 0 ? -1.0 : 0.0)";
                     return b.Operator switch
                     {
                         "=" => $"(({l}) == ({r}) ? -1.0 : 0.0)",
@@ -1281,6 +1364,13 @@ namespace stoves3.basInt.csharp.conversion
                         string sym = call.Arguments.Count > 0 ? ExtractSymbolName(call.Arguments[0]) : "";
                         string fnName = upper == "VARPTR$" ? "VARPTR_STR" : upper;
                         return $"{fnName}({EscapeString(sym)})";
+                    }
+                    if (upper is "LBOUND" or "UBOUND")
+                    {
+                        string sym = call.Arguments.Count > 0 ? ExtractSymbolName(call.Arguments[0]) : "";
+                        if (call.Arguments.Count > 1)
+                            return $"{upper}({EscapeString(sym)}, {EmitExpr(call.Arguments[1])})";
+                        return $"{upper}({EscapeString(sym)})";
                     }
                     if (upper == "SCREEN")
                     {
@@ -1387,10 +1477,12 @@ namespace stoves3.basInt.csharp.conversion
         {
             if (target == null) return false;
             if (!string.IsNullOrEmpty(target.MemberField))
-                return _program.ResolveDefaultType(target.MemberField) == QBasicDataType.String;
+                return IsStringArrayField(target.VariableName, target.MemberField)
+                    || IsStringVarOrField($"{target.VariableName}.{target.MemberField}")
+                    || _program.ResolveDefaultType(target.MemberField) == QBasicDataType.String;
             if (target.ArrayIndices != null && target.ArrayIndices.Count > 0 && _stringArrayNames.Contains(target.VariableName))
                 return true;
-            return _program.ResolveDefaultType(target.VariableName) == QBasicDataType.String;
+            return IsStringVarOrField(target.VariableName) || _program.ResolveDefaultType(target.VariableName) == QBasicDataType.String;
         }
 
         private void CollectSharedAndMainVariables()
@@ -1531,9 +1623,17 @@ namespace stoves3.basInt.csharp.conversion
                         if (!call.Name.Equals("VARSEG", StringComparison.OrdinalIgnoreCase) &&
                             !call.Name.Equals("VARPTR", StringComparison.OrdinalIgnoreCase) &&
                             !call.Name.Equals("VARPTR$", StringComparison.OrdinalIgnoreCase) &&
-                            !call.Name.Equals("SADD", StringComparison.OrdinalIgnoreCase))
+                            !call.Name.Equals("SADD", StringComparison.OrdinalIgnoreCase) &&
+                            !call.Name.Equals("LBOUND", StringComparison.OrdinalIgnoreCase) &&
+                            !call.Name.Equals("UBOUND", StringComparison.OrdinalIgnoreCase))
                         {
                             foreach (var a in call.Arguments) WalkExpr(a);
+                        }
+                        else if ((call.Name.Equals("LBOUND", StringComparison.OrdinalIgnoreCase) ||
+                                  call.Name.Equals("UBOUND", StringComparison.OrdinalIgnoreCase)) &&
+                                 call.Arguments.Count > 1)
+                        {
+                            for (int ai = 1; ai < call.Arguments.Count; ai++) WalkExpr(call.Arguments[ai]);
                         }
                         break;
                 }
@@ -1649,6 +1749,8 @@ namespace stoves3.basInt.csharp.conversion
                 if (s is IfStmt i && i.Branches.Any(b => ContainsGosub(b.Statements))) return true;
                 if (s is SelectCaseStmt sc && sc.Cases.Any(c => ContainsGosub(c.Statements))) return true;
                 if (s is ForStmt f && ContainsGosub(f.Body)) return true;
+                if (s is WhileStmt w && ContainsGosub(w.Body)) return true;
+                if (s is DoLoopStmt d && ContainsGosub(d.Body)) return true;
             }
             return false;
         }
@@ -1664,6 +1766,8 @@ namespace stoves3.basInt.csharp.conversion
                     else if (s is IfStmt i) foreach (var b in i.Branches) Walk(b.Statements);
                     else if (s is SelectCaseStmt sc) foreach (var c in sc.Cases) Walk(c.Statements);
                     else if (s is ForStmt f) Walk(f.Body);
+                    else if (s is WhileStmt w) Walk(w.Body);
+                    else if (s is DoLoopStmt d) Walk(d.Body);
                 }
             }
             Walk(stmts);

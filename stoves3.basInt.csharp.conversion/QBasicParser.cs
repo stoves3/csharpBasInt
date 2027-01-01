@@ -2825,6 +2825,7 @@ namespace stoves3.basInt.csharp.conversion
                     while (!IsLineEnd && Current.Kind != QBasicTokenKind.RParen)
                     {
                         int b = _pos;
+                        MatchKind(QBasicTokenKind.Hash); // e.g. INPUT$(160, #iHandle)
                         call.Arguments.Add(ParseExpression());
                         if (!MatchKind(QBasicTokenKind.Comma)) break;
                         if (_pos == b) Advance();
