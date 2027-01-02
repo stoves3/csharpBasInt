@@ -21,10 +21,10 @@ namespace stoves3.basInt.csharp.conversion
     /// </summary>
     public static class ConsoleAppExporter
     {
-        public static byte[] ExportAsZip(QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null)
+        public static byte[] ExportAsZip(QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null, SystemConfig initialConfig = null)
         {
             var unit = new ExportedProgramUnit(program, transpiled);
-            return ExportPackageAsZip(program?.Name, new[] { unit }, primaryProgram: unit, sourceZipBytes: null, vfs: vfs);
+            return ExportPackageAsZip(program?.Name, new[] { unit }, primaryProgram: unit, sourceZipBytes: null, vfs: vfs, initialConfig: initialConfig);
         }
 
         public static byte[] ExportPackageAsZip(
@@ -32,7 +32,8 @@ namespace stoves3.basInt.csharp.conversion
             IReadOnlyList<ExportedProgramUnit> programs,
             ExportedProgramUnit primaryProgram = null,
             byte[] sourceZipBytes = null,
-            VirtualFileSystem vfs = null)
+            VirtualFileSystem vfs = null,
+            SystemConfig initialConfig = null)
         {
             if (programs == null || programs.Count == 0)
                 throw new ArgumentException("At least one program is required for export.", nameof(programs));
@@ -137,12 +138,12 @@ namespace stoves3.basInt.csharp.conversion
                 AddTextEntry(zip, $"Desktop/{projName}.Desktop.csproj", GenerateDesktopCsproj(projName, sourceRelList));
                 AddTextEntry(zip, "build-console.bat", GenerateBuildConsoleBatch(projName));
                 AddTextEntry(zip, "build-desktop.bat", GenerateBuildDesktopBatch(projName));
-                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(projName, primary.ClassName, primary.FileName, initialDosDir, programList));
+                AddTextEntry(zip, "Program.cs", GenerateEntryPoint(projName, primary.ClassName, primary.FileName, initialDosDir, programList, initialConfig));
                 AddTextEntry(zip, "StandaloneQBasicHost.cs", ConsoleAppRuntimeTemplates.GenerateStandaloneHost());
                 AddTextEntry(zip, "NativeWin32CrtWindow.cs", ConsoleAppRuntimeTemplates.GenerateNativeWin32CrtWindow());
                 AddTextEntry(zip, "ConsoleRenderer.cs", ConsoleAppRuntimeTemplates.GenerateConsoleRenderer());
                 AddTextEntry(zip, "QBasicProgramBase.cs", GenerateRuntimeBase());
-                AddTextEntry(zip, "README.md", GenerateReadme(projName, rawPkgName, primary.FileName, programList));
+                AddTextEntry(zip, "README.md", GenerateReadme(projName, rawPkgName, primary.FileName, programList, initialConfig));
 
                 foreach (var r in resolved)
                 {
@@ -172,10 +173,10 @@ namespace stoves3.basInt.csharp.conversion
             return ms.ToArray();
         }
 
-        public static void ExportToDirectory(string outputDirectory, QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null)
+        public static void ExportToDirectory(string outputDirectory, QBasicProgram program, TranspileResult transpiled, VirtualFileSystem vfs = null, SystemConfig initialConfig = null)
         {
             Directory.CreateDirectory(outputDirectory);
-            byte[] zipBytes = ExportAsZip(program, transpiled, vfs);
+            byte[] zipBytes = ExportAsZip(program, transpiled, vfs, initialConfig: initialConfig);
             using var ms = new MemoryStream(zipBytes);
             using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
             zip.ExtractToDirectory(outputDirectory, overwriteFiles: true);
@@ -483,8 +484,19 @@ namespace stoves3.basInt.csharp.conversion
             string primaryClassName,
             string primaryFileName,
             string initialDosDir,
-            IReadOnlyList<(string ClassName, string FileName)> programs)
+            IReadOnlyList<(string ClassName, string FileName)> programs,
+            SystemConfig initialConfig = null)
         {
+            var cfg = initialConfig ?? new SystemConfig();
+            string defaultCpuLiteral = $"CpuProfileId.{cfg.CpuProfileId}";
+            string defaultMonitorLiteral = $"MonitorProfileId.{cfg.MonitorProfileId}";
+            string defaultScanlinesLiteral = cfg.CrtScanlines ? "true" : "false";
+            string defaultAuthSleepLiteral = cfg.AuthenticSleepTiming ? "true" : "false";
+            string defaultSpkEnabledLiteral = cfg.PcSpeakerEnabled ? "true" : "false";
+            string defaultSpkVolLiteral = cfg.PcSpeakerVolume.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            string defaultSndEnabledLiteral = cfg.SoundCardEnabled ? "true" : "false";
+            string defaultSndVolLiteral = cfg.SoundCardVolume.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            string defaultSpeedMultLiteral = cfg.SpeedMultiplier.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             var sb = new StringBuilder();
             sb.AppendLine("using System;");
             sb.AppendLine("using System.Collections.Generic;");
@@ -646,9 +658,9 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("            bool forceWindow = false;");
             sb.AppendLine("#endif");
             sb.AppendLine("            bool forceAnsi = false;");
-            sb.AppendLine("            bool scanlines = false;");
+            sb.AppendLine($"            bool scanlines = {defaultScanlinesLiteral};");
             sb.AppendLine("            bool useTranspiled = false;");
-            sb.AppendLine("            CpuProfileId cpuProfile = CpuProfileId.Intel386Dx33;");
+            sb.AppendLine($"            CpuProfileId cpuProfile = {defaultCpuLiteral};");
             sb.AppendLine("            string requestedProgram = null;");
             sb.AppendLine();
             sb.AppendLine("            for (int i = 0; i < args.Length; i++)");
@@ -667,19 +679,22 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                else if (a == \"--help\" || a == \"-h\")");
             sb.AppendLine("                {");
             sb.AppendLine($"                    Console.WriteLine(\"{EscapeCSharpString(projectName)} — RetroQB Standalone .NET 8 App\");");
-            sb.AppendLine("                    Console.WriteLine(\"Usage: [program.bas] [--window] [--ansi] [--scanlines] [--cpu <profile>] [--list] [--transpiled]\");");
+            sb.AppendLine($"                    Console.WriteLine(\"Default CPU Speed: {EscapeCSharpString(cfg.ActiveCpu.Name)}\");");
+            sb.AppendLine("                    Console.WriteLine(\"Usage: [program.bas] [--window] [--ansi] [--scanlines|--no-scanlines] [--cpu <profile>] [--list] [--transpiled]\");");
             sb.AppendLine("                    Console.WriteLine(\"  [program.bas] Directly launch a bundled program (omit to open the launcher when multiple .BAS files are bundled)\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --window      Always open the native Windows CRT graphics window (even in SCREEN 0 text mode)\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --ansi        Render graphics inside the terminal using 24-bit ANSI half-blocks\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --scanlines   Enable CRT scanlines in the native window (toggle live with F12; F11 = fullscreen)\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --cpu <id>    CPU speed: 8088, 286, 386, 486, p133, p233, p450, p3-733, p3-1000, p3-1400, turbo\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --list        List all bundled QBasic programs\");");
-            sb.AppendLine("                    Console.WriteLine(\"  --transpiled  Run transpiled C# QBasicProgramBase classes directly (text-only fallback)\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --window       Always open the native Windows CRT graphics window (even in SCREEN 0 text mode)\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --ansi         Render graphics inside the terminal using 24-bit ANSI half-blocks\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --scanlines    Enable CRT scanlines in the native window (toggle live with F12; F11 = fullscreen)\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --no-scanlines Disable CRT scanlines in the native window\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --cpu <id>     CPU speed: 8088, 286, 386, 486, p133, p233, p450, p3-733, p3-1000, p3-1400, turbo\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --list         List all bundled QBasic programs\");");
+            sb.AppendLine("                    Console.WriteLine(\"  --transpiled   Run transpiled C# QBasicProgramBase classes directly (text-only fallback)\");");
             sb.AppendLine("                    return 0;");
             sb.AppendLine("                }");
             sb.AppendLine("                else if (a == \"--window\" || a == \"-w\") forceWindow = true;");
             sb.AppendLine("                else if (a == \"--ansi\") { forceAnsi = true; forceWindow = false; }");
             sb.AppendLine("                else if (a == \"--scanlines\") scanlines = true;");
+            sb.AppendLine("                else if (a == \"--no-scanlines\") scanlines = false;");
             sb.AppendLine("                else if (a == \"--transpiled\") useTranspiled = true;");
             sb.AppendLine("                else if (a == \"--cpu\" && i + 1 < args.Length) cpuProfile = ParseCpuProfile(args[++i]);");
             sb.AppendLine("                else if (!a.StartsWith(\"-\")) requestedProgram = a;");
@@ -726,6 +741,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                {");
             sb.AppendLine("                    using var initCts = new CancellationTokenSource();");
             sb.AppendLine($"                    using var host = new StandaloneQBasicHost(\"{EscapeCSharpString(projectName)} — RetroQB\", \"{EscapeCSharpString(initialDosDir)}\", forceWindow: true, forceAnsi: false, scanlines, cpuProfile, initCts);");
+            sb.AppendLine("                    ApplyExportedConfig(host, cpuProfile, scanlines);");
             sb.AppendLine("                    string status = null;");
             sb.AppendLine("                    while (!host.IsWindowClosed)");
             sb.AppendLine("                    {");
@@ -762,6 +778,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("                        try");
             sb.AppendLine("                        {");
             sb.AppendLine($"                            using var host = new StandaloneQBasicHost(\"{EscapeCSharpString(projectName)} — RetroQB\", \"{EscapeCSharpString(initialDosDir)}\", forceWindow: false, forceAnsi, scanlines, cpuProfile, runCts);");
+            sb.AppendLine("                            ApplyExportedConfig(host, cpuProfile, scanlines);");
             sb.AppendLine("                            var (_, msg) = await RunProgramOnHostAsync(host, picked, returnToLauncher: true, runCts.Token);");
             sb.AppendLine("                            hadWindow = host.IsWindowActive || host.IsWindowClosed;");
             sb.AppendLine("                            status = msg;");
@@ -787,6 +804,7 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("            try");
             sb.AppendLine("            {");
             sb.AppendLine($"                using var host = new StandaloneQBasicHost(\"{EscapeCSharpString(projectName)} — RetroQB\", \"{EscapeCSharpString(initialDosDir)}\", forceWindow, forceAnsi, scanlines, cpuProfile, singleCts);");
+            sb.AppendLine("                ApplyExportedConfig(host, cpuProfile, scanlines);");
             sb.AppendLine("                var (exitCode, _) = await RunProgramOnHostAsync(host, targetBas, returnToLauncher: false, singleCts.Token);");
             sb.AppendLine("                return exitCode;");
             sb.AppendLine("            }");
@@ -794,6 +812,19 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("            {");
             sb.AppendLine("                activeRunCts = null;");
             sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private static void ApplyExportedConfig(StandaloneQBasicHost host, CpuProfileId cpuProfile, bool scanlines)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            host.Config.CpuProfileId = cpuProfile;");
+            sb.AppendLine($"            host.Config.MonitorProfileId = {defaultMonitorLiteral};");
+            sb.AppendLine($"            host.Config.SpeedMultiplier = {defaultSpeedMultLiteral};");
+            sb.AppendLine($"            host.Config.AuthenticSleepTiming = {defaultAuthSleepLiteral};");
+            sb.AppendLine("            host.Config.CrtScanlines = scanlines;");
+            sb.AppendLine($"            host.Config.PcSpeakerEnabled = {defaultSpkEnabledLiteral};");
+            sb.AppendLine($"            host.Config.PcSpeakerVolume = {defaultSpkVolLiteral};");
+            sb.AppendLine($"            host.Config.SoundCardEnabled = {defaultSndEnabledLiteral};");
+            sb.AppendLine($"            host.Config.SoundCardVolume = {defaultSndVolLiteral};");
             sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        private static int RunTranspiled(string[] args)");
@@ -845,19 +876,22 @@ namespace stoves3.basInt.csharp.conversion
             sb.AppendLine("            \"p3-1000\" => CpuProfileId.PentiumIII1000,");
             sb.AppendLine("            \"p3-1400\" => CpuProfileId.PentiumIII1400,");
             sb.AppendLine("            \"turbo\" or \"unlimited\" => CpuProfileId.ModernTurbo,");
-            sb.AppendLine("            _ => CpuProfileId.Intel386Dx33");
+            sb.AppendLine($"            _ => {defaultCpuLiteral}");
             sb.AppendLine("        };");
             sb.AppendLine("    }");
             sb.AppendLine("}");
             return sb.ToString();
         }
 
-        private static string GenerateReadme(string projectName, string packageName, string primaryFileName, IReadOnlyList<(string ClassName, string FileName)> programs)
+        private static string GenerateReadme(string projectName, string packageName, string primaryFileName, IReadOnlyList<(string ClassName, string FileName)> programs, SystemConfig initialConfig = null)
         {
+            var cfg = initialConfig ?? new SystemConfig();
             var sb = new StringBuilder();
             sb.AppendLine($"# {packageName} (.NET 8 Console & Windows Desktop App)");
             sb.AppendLine();
             sb.AppendLine($"Generated automatically by **RetroQB (csharpBasInt)** from `{packageName}`.");
+            sb.AppendLine();
+            sb.AppendLine($"- **Default CPU Speed (from web UI at export time):** `{cfg.ActiveCpu.Name}`");
             sb.AppendLine();
             sb.AppendLine("Supports **all QBasic/QuickBASIC screen modes** (`SCREEN 0` text, CGA/EGA `SCREEN 1/2/7/8/9`, VGA `SCREEN 11/12` 640×480, `SCREEN 13` 320×200 256-color), `BLOAD`/`BSAVE`, `GET`/`PUT`, `DRAW`, `PALETTE`, `PCOPY`, `POKE`/`OUT`, `CALL ABSOLUTE`, `INTERRUPT` (including Mouse `INT 33h`), MS-DOS `SHELL`, multi-module `$INCLUDE`, and `RUN`/`CHAIN` between bundled `.BAS` programs.");
             sb.AppendLine();

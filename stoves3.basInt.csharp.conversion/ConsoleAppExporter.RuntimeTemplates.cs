@@ -61,12 +61,25 @@ namespace GeneratedQBasicApp
         private double _lastMouseNormY = -1;
         private int _lastMouseButtons;
 
-        // Windows audio handles (PCM & General MIDI via winmm.dll)
+        // Windows audio handles (PC Speaker waveOut, Sound Blaster PCM & General MIDI via winmm.dll)
         private readonly object _audioLock = new();
+        private bool _timerPeriodActive;
+        private IntPtr _spkHandle = IntPtr.Zero;
+        private double _spkPhase;
+        private double _spkLpState;
+        private readonly List<SpeakerBuffer> _spkBuffers = new();
         private GCHandle _pcmPin;
         private bool _pcmPinned;
         private IntPtr _midiHandle = IntPtr.Zero;
         private CancellationTokenSource _midiCts;
+
+        private sealed class SpeakerBuffer
+        {
+            public GCHandle DataPin;
+            public GCHandle HeaderPin;
+            public uint HeaderSize;
+            public IntPtr HeaderPtr;
+        }
 
         public int KeyboardShiftStatus => _shiftFlags;
         public bool IsWindowActive => _crtWindow != null && !_crtWindow.IsClosed;
@@ -88,6 +101,11 @@ namespace GeneratedQBasicApp
             _forceAnsi = forceAnsi;
             _initialScanlines = scanlines;
             _sessionCts = sessionCts;
+
+            if (OperatingSystem.IsWindows())
+            {
+                try { _timerPeriodActive = timeBeginPeriod(1) == 0; } catch { }
+            }
 
             Config.CpuProfileId = cpuProfile;
             Config.PcSpeakerEnabled = true;
@@ -117,6 +135,7 @@ namespace GeneratedQBasicApp
         {
             StopMidi();
             StopPcm();
+            StopSpeaker();
             SyncFilesToDisk();
             ClearQueuedInput();
             _inLauncherMode = false;
@@ -227,6 +246,7 @@ namespace GeneratedQBasicApp
             _inLauncherMode = true;
             StopMidi();
             StopPcm();
+            StopSpeaker();
             ClearQueuedInput();
             EnsureWin32Window();
             if (_crtWindow == null || _crtWindow.IsClosed) { _inLauncherMode = false; return null; }
@@ -460,7 +480,7 @@ namespace GeneratedQBasicApp
             }
             else
             {
-                _consoleRenderer.RenderIfNeeded(allowAnsiGraphics: _forceAnsi || !OperatingSystem.IsWindows());
+                _consoleRenderer.RenderIfNeeded(allowAnsiGraphics: _forceAnsi || !OperatingSystem.IsWindows(), force: true);
             }
         }
 
@@ -663,32 +683,185 @@ namespace GeneratedQBasicApp
 
         #region Audio (PC Speaker, Sound Blaster 8-bit PCM, SBMIDI)
 
+        private const int SpeakerSampleRate = 44100;
+
         public async Task PlaySpeakerToneAsync(SpeakerToneEvent tone, CancellationToken cancellationToken)
         {
             if (tone == null) return;
             int durMs = Math.Max(0, tone.DurationMs);
             int gapMs = Math.Max(0, tone.GapMs);
+            int totalMs = durMs + gapMs;
+            if (totalMs <= 0) return;
 
-            if (!tone.IsPause && durMs >= 15 && OperatingSystem.IsWindows())
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            if (!tone.IsPause && durMs > 0 && Config.PcSpeakerEnabled && Config.PcSpeakerVolume > 0.001 && OperatingSystem.IsWindows())
             {
-                int freq = (int)Math.Clamp(Math.Round(tone.FrequencyHz), 37, 32767);
-                try
+                double freq = Math.Clamp(tone.FrequencyHz, 20.0, 20000.0);
+                double vol = Math.Clamp(Config.PcSpeakerVolume, 0.0, 0.6);
+                int inlineGapMs = Math.Min(gapMs, 200);
+                short[] pcm = SynthesizePcSpeakerPcm(freq, durMs, inlineGapMs, vol);
+                QueueSpeakerPcm(pcm);
+                int remaining = totalMs - (int)sw.ElapsedMilliseconds;
+                if (remaining > 0)
                 {
-                    await Task.Run(() =>
-                    {
-                        try { if (OperatingSystem.IsWindows()) Console.Beep(freq, durMs); } catch { }
-                    }, cancellationToken).ConfigureAwait(false);
+                    try { await Task.Delay(remaining, cancellationToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { StopSpeaker(); return; }
                 }
-                catch (OperationCanceledException) { return; }
-            }
-            else if (durMs > 0)
-            {
-                await Task.Delay(durMs, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
-            if (gapMs > 0)
+            try
             {
-                await Task.Delay(gapMs, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(totalMs, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        private short[] SynthesizePcSpeakerPcm(double freqHz, int durMs, int gapMs, double volume)
+        {
+            int toneSamples = Math.Max(1, (int)Math.Round(SpeakerSampleRate * (durMs / 1000.0)));
+            int gapSamples = Math.Max(0, (int)Math.Round(SpeakerSampleRate * (gapMs / 1000.0)));
+            short[] pcm = new short[toneSamples + gapSamples];
+
+            double amp = Math.Clamp(volume * 0.85, 0.01, 0.5) * 32000.0;
+            double phaseStep = freqHz / SpeakerSampleRate;
+            int rampSamples = Math.Min(toneSamples / 4, (int)(SpeakerSampleRate * 0.0018)); // ~1.8ms anti-click envelope
+            if (rampSamples < 1 && toneSamples >= 4) rampSamples = 1;
+
+            // Gentle 1-pole RC low-pass (~3.8 kHz) approximating a physical IBM PC speaker cone
+            const double lpAlpha = 0.40;
+            double phase = _spkPhase;
+            double lp = _spkLpState;
+
+            for (int i = 0; i < toneSamples; i++)
+            {
+                double raw = phase < 0.5 ? 1.0 : -1.0;
+                lp += lpAlpha * (raw - lp);
+
+                double env = 1.0;
+                if (rampSamples > 0)
+                {
+                    if (i < rampSamples) env = (double)i / rampSamples;
+                    else if (i >= toneSamples - rampSamples) env = (double)(toneSamples - 1 - i) / rampSamples;
+                }
+
+                double sample = lp * amp * env;
+                if (sample > 32767.0) sample = 32767.0;
+                else if (sample < -32768.0) sample = -32768.0;
+                pcm[i] = (short)sample;
+
+                phase += phaseStep;
+                if (phase >= 1.0) phase -= Math.Floor(phase);
+            }
+
+            // Softly settle filter state into gap silence so consecutive PLAY notes remain click-free
+            for (int i = toneSamples; i < pcm.Length; i++)
+            {
+                lp *= 0.6;
+                pcm[i] = (short)(lp * amp * 0.25);
+            }
+
+            _spkPhase = gapSamples > 0 ? 0.0 : phase;
+            _spkLpState = gapSamples > 0 ? 0.0 : lp;
+            return pcm;
+        }
+
+        private void QueueSpeakerPcm(short[] pcm)
+        {
+            if (pcm == null || pcm.Length == 0 || !OperatingSystem.IsWindows()) return;
+            lock (_audioLock)
+            {
+                if (!EnsureSpeakerOpenLocked()) return;
+                ReclaimCompletedSpeakerBuffersLocked(waitAll: false);
+
+                byte[] bytes = new byte[pcm.Length * 2];
+                System.Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+
+                var dataPin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                var hdr = new WAVEHDR
+                {
+                    lpData = dataPin.AddrOfPinnedObject(),
+                    dwBufferLength = (uint)bytes.Length,
+                    dwFlags = 0
+                };
+                uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
+                var hdrPin = GCHandle.Alloc(hdr, GCHandleType.Pinned);
+                IntPtr hdrPtr = hdrPin.AddrOfPinnedObject();
+
+                if (waveOutPrepareHeader(_spkHandle, hdrPtr, hdrSize) != 0)
+                {
+                    hdrPin.Free();
+                    dataPin.Free();
+                    return;
+                }
+                if (waveOutWrite(_spkHandle, hdrPtr, hdrSize) != 0)
+                {
+                    try { waveOutUnprepareHeader(_spkHandle, hdrPtr, hdrSize); } catch { }
+                    hdrPin.Free();
+                    dataPin.Free();
+                    return;
+                }
+
+                _spkBuffers.Add(new SpeakerBuffer
+                {
+                    DataPin = dataPin,
+                    HeaderPin = hdrPin,
+                    HeaderSize = hdrSize,
+                    HeaderPtr = hdrPtr
+                });
+            }
+        }
+
+        private bool EnsureSpeakerOpenLocked()
+        {
+            if (_spkHandle != IntPtr.Zero) return true;
+            var fmt = new WAVEFORMATEX
+            {
+                wFormatTag = WAVE_FORMAT_PCM,
+                nChannels = 1,
+                nSamplesPerSec = SpeakerSampleRate,
+                nAvgBytesPerSec = SpeakerSampleRate * 2,
+                nBlockAlign = 2,
+                wBitsPerSample = 16,
+                cbSize = 0
+            };
+            if (waveOutOpen(out IntPtr hOut, WAVE_MAPPER, ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0 || hOut == IntPtr.Zero)
+                return false;
+            _spkHandle = hOut;
+            return true;
+        }
+
+        private void ReclaimCompletedSpeakerBuffersLocked(bool waitAll)
+        {
+            for (int i = _spkBuffers.Count - 1; i >= 0; i--)
+            {
+                var b = _spkBuffers[i];
+                var hdr = Marshal.PtrToStructure<WAVEHDR>(b.HeaderPtr);
+                if (waitAll || (hdr.dwFlags & WHDR_DONE) != 0)
+                {
+                    try { waveOutUnprepareHeader(_spkHandle, b.HeaderPtr, b.HeaderSize); } catch { }
+                    if (b.HeaderPin.IsAllocated) b.HeaderPin.Free();
+                    if (b.DataPin.IsAllocated) b.DataPin.Free();
+                    _spkBuffers.RemoveAt(i);
+                }
+            }
+        }
+
+        public void StopSpeaker()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            lock (_audioLock)
+            {
+                if (_spkHandle != IntPtr.Zero)
+                {
+                    try { waveOutReset(_spkHandle); } catch { }
+                    ReclaimCompletedSpeakerBuffersLocked(waitAll: true);
+                    try { waveOutClose(_spkHandle); } catch { }
+                    _spkHandle = IntPtr.Zero;
+                }
+                _spkPhase = 0.0;
+                _spkLpState = 0.0;
             }
         }
 
@@ -811,6 +984,58 @@ namespace GeneratedQBasicApp
         private const uint SND_NODEFAULT = 0x0002;
         private const uint SND_MEMORY = 0x0004;
         private const uint MIDI_MAPPER = 0xFFFFFFFF;
+        private const uint WAVE_MAPPER = 0xFFFFFFFF;
+        private const ushort WAVE_FORMAT_PCM = 1;
+        private const uint WHDR_DONE = 0x00000001;
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct WAVEFORMATEX
+        {
+            public ushort wFormatTag;
+            public ushort nChannels;
+            public uint nSamplesPerSec;
+            public uint nAvgBytesPerSec;
+            public ushort nBlockAlign;
+            public ushort wBitsPerSample;
+            public ushort cbSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEHDR
+        {
+            public IntPtr lpData;
+            public uint dwBufferLength;
+            public uint dwBytesRecorded;
+            public IntPtr dwUser;
+            public uint dwFlags;
+            public uint dwLoops;
+            public IntPtr lpNext;
+            public IntPtr reserved;
+        }
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint timeEndPeriod(uint uPeriod);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutOpen(out IntPtr phwo, uint uDeviceID, ref WAVEFORMATEX pwfx, IntPtr dwCallback, IntPtr dwInstance, uint fdwOpen);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutPrepareHeader(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutWrite(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutUnprepareHeader(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutReset(IntPtr hwo);
+
+        [DllImport(""winmm.dll"")]
+        private static extern uint waveOutClose(IntPtr hwo);
 
         [DllImport(""winmm.dll"", CharSet = CharSet.Unicode)]
         private static extern bool PlaySoundW(IntPtr pszSound, IntPtr hmod, uint fdwSound);
@@ -1009,9 +1234,15 @@ namespace GeneratedQBasicApp
             Screen.Changed -= OnScreenChanged;
             StopMidi();
             StopPcm();
+            StopSpeaker();
             SyncFilesToDisk();
             _crtWindow?.Dispose();
             _crtWindow = null;
+            if (_timerPeriodActive && OperatingSystem.IsWindows())
+            {
+                _timerPeriodActive = false;
+                try { timeEndPeriod(1); } catch { }
+            }
         }
     }
 }
@@ -1049,6 +1280,10 @@ namespace GeneratedQBasicApp
         private bool _lastBlinkOn;
         private byte[] _bgraBuffer = Array.Empty<byte>();
         private int _bufW, _bufH;
+        private IntPtr _backDc = IntPtr.Zero;
+        private IntPtr _backBmp = IntPtr.Zero;
+        private IntPtr _oldBmp = IntPtr.Zero;
+        private int _backW, _backH;
         private int _crtLeft, _crtTop, _crtWidth = 960, _crtHeight = 720;
         private int _mouseButtons;
         private string _altCodeBuffer = string.Empty;
@@ -1235,11 +1470,25 @@ namespace GeneratedQBasicApp
                     return IntPtr.Zero;
 
                 case WM_DESTROY:
+                    ReleaseBackBuffer();
                     PostQuitMessage(0);
                     return IntPtr.Zero;
             }
 
             return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
+        private void ReleaseBackBuffer()
+        {
+            if (_backDc != IntPtr.Zero)
+            {
+                if (_oldBmp != IntPtr.Zero) { SelectObject(_backDc, _oldBmp); _oldBmp = IntPtr.Zero; }
+                if (_backBmp != IntPtr.Zero) { DeleteObject(_backBmp); _backBmp = IntPtr.Zero; }
+                DeleteDC(_backDc);
+                _backDc = IntPtr.Zero;
+            }
+            _backW = 0;
+            _backH = 0;
         }
 
         private void PaintFrame(IntPtr hwnd)
@@ -1267,45 +1516,43 @@ namespace GeneratedQBasicApp
                 int dstY = (ch - dstH) / 2;
                 _crtLeft = dstX; _crtTop = dstY; _crtWidth = Math.Max(1, dstW); _crtHeight = Math.Max(1, dstH);
 
-                IntPtr memDc = CreateCompatibleDC(hdc);
-                IntPtr memBmp = CreateCompatibleBitmap(hdc, cw, ch);
-                IntPtr oldBmp = SelectObject(memDc, memBmp);
-                try
+                if (_backDc == IntPtr.Zero || _backW != cw || _backH != ch)
                 {
-                    var fullRect = new RECT { Left = 0, Top = 0, Right = cw, Bottom = ch };
-                    FillRect(memDc, ref fullRect, GetStockObject(BLACK_BRUSH));
+                    ReleaseBackBuffer();
+                    _backDc = CreateCompatibleDC(hdc);
+                    _backBmp = CreateCompatibleBitmap(hdc, cw, ch);
+                    _oldBmp = SelectObject(_backDc, _backBmp);
+                    _backW = cw;
+                    _backH = ch;
+                }
 
-                    if (srcW > 0 && srcH > 0 && _bgraBuffer.Length >= srcW * srcH * 4)
+                var fullRect = new RECT { Left = 0, Top = 0, Right = cw, Bottom = ch };
+                FillRect(_backDc, ref fullRect, GetStockObject(BLACK_BRUSH));
+
+                if (srcW > 0 && srcH > 0 && _bgraBuffer.Length >= srcW * srcH * 4)
+                {
+                    var bmi = new BITMAPINFOHEADER
                     {
-                        var bmi = new BITMAPINFOHEADER
-                        {
-                            biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
-                            biWidth = srcW,
-                            biHeight = -srcH, // top-down DIB
-                            biPlanes = 1,
-                            biBitCount = 32,
-                            biCompression = BI_RGB
-                        };
+                        biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                        biWidth = srcW,
+                        biHeight = -srcH, // top-down DIB
+                        biPlanes = 1,
+                        biBitCount = 32,
+                        biCompression = BI_RGB
+                    };
 
-                        SetStretchBltMode(memDc, COLORONCOLOR);
-                        StretchDIBits(
-                            memDc,
-                            dstX, dstY, dstW, dstH,
-                            0, 0, srcW, srcH,
-                            _bgraBuffer,
-                            ref bmi,
-                            DIB_RGB_COLORS,
-                            SRCCOPY);
-                    }
+                    SetStretchBltMode(_backDc, COLORONCOLOR);
+                    StretchDIBits(
+                        _backDc,
+                        dstX, dstY, dstW, dstH,
+                        0, 0, srcW, srcH,
+                        _bgraBuffer,
+                        ref bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY);
+                }
 
-                    BitBlt(hdc, 0, 0, cw, ch, memDc, 0, 0, SRCCOPY);
-                }
-                finally
-                {
-                    SelectObject(memDc, oldBmp);
-                    DeleteObject(memBmp);
-                    DeleteDC(memDc);
-                }
+                BitBlt(hdc, 0, 0, cw, ch, _backDc, 0, 0, SRCCOPY);
             }
             finally
             {
@@ -1870,18 +2117,18 @@ namespace GeneratedQBasicApp
             _config = config;
         }
 
-        public void RenderIfNeeded(bool allowAnsiGraphics)
+        public void RenderIfNeeded(bool allowAnsiGraphics, bool force = false)
         {
             if (Console.IsOutputRedirected) return;
             long ver = _screen.Version;
-            if (ver == _lastVersion) return;
+            if (!force && ver == _lastVersion) return;
 
             long now = Environment.TickCount64;
-            if (_screen.IsGraphicsMode && now - _lastRenderTick < 33) return;
+            if (!force && now - _lastRenderTick < 33) return;
 
             lock (_renderLock)
             {
-                if (_screen.Version == _lastVersion) return;
+                if (!force && _screen.Version == _lastVersion) return;
                 _lastVersion = _screen.Version;
                 _lastRenderTick = now;
 
@@ -1962,26 +2209,31 @@ namespace GeneratedQBasicApp
                 var cells = _screen.SnapshotCells();
                 int maxRows = Math.Min(cells.GetLength(0), Math.Max(1, Console.BufferHeight - 1));
                 int maxCols = Math.Min(cells.GetLength(1), Math.Max(1, Console.BufferWidth - 1));
+                var run = new StringBuilder(maxCols);
 
                 for (int r = 0; r < maxRows; r++)
                 {
                     Console.SetCursorPosition(0, r);
                     int curFg = -1, curBg = -1;
+                    run.Clear();
                     for (int c = 0; c < maxCols; c++)
                     {
                         var cell = cells[r, c];
-                        if (cell.Foreground != curFg)
+                        int fg = cell.Foreground;
+                        int bg = cell.Background & 0x07;
+                        if (fg != curFg || bg != curBg)
                         {
-                            curFg = cell.Foreground;
-                            Console.ForegroundColor = MapColor(curFg);
+                            if (run.Length > 0)
+                            {
+                                Console.Write(run.ToString());
+                                run.Clear();
+                            }
+                            if (fg != curFg) { curFg = fg; Console.ForegroundColor = MapColor(curFg); }
+                            if (bg != curBg) { curBg = bg; Console.BackgroundColor = MapColor(curBg); }
                         }
-                        if (cell.Background != curBg)
-                        {
-                            curBg = cell.Background;
-                            Console.BackgroundColor = MapColor(curBg & 0x07);
-                        }
-                        Console.Write(cell.Character == '\0' ? ' ' : cell.Character);
+                        run.Append(cell.Character == '\0' ? ' ' : cell.Character);
                     }
+                    if (run.Length > 0) Console.Write(run.ToString());
                 }
                 int curR = Math.Clamp(_screen.CursorRow - 1, 0, maxRows - 1);
                 int curC = Math.Clamp(_screen.CursorCol - 1, 0, maxCols - 1);

@@ -873,18 +873,19 @@ namespace stoves3.basInt.web.Services
                     pkgEntries,
                     primaryProgram: null,
                     sourceZipBytes: activeZipBytes,
-                    vfs: FileSystem);
+                    vfs: FileSystem,
+                    initialConfig: Config);
                 string pkgClassName = QBasicToCSharpTranspiler.SanitizeClassName(activeZipName);
                 string pkgFileName = $"{pkgClassName}_Net8App.zip";
                 string pkgId = _exportStore.Store(pkgFileName, pkgZipBytes);
-                LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) package ({pkgFileName}, {pkgEntries.Count} program(s), {pkgZipBytes.Length:N0} bytes).");
+                LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) package ({pkgFileName}, {pkgEntries.Count} program(s), CPU: {Config.ActiveCpu.Name}, {pkgZipBytes.Length:N0} bytes).");
                 return $"/api/export/{pkgId}";
             }
 
-            byte[] zipBytes = ConsoleAppExporter.ExportAsZip(CurrentProgram, CurrentTranspile, FileSystem);
+            byte[] zipBytes = ConsoleAppExporter.ExportAsZip(CurrentProgram, CurrentTranspile, FileSystem, initialConfig: Config);
             string fileName = $"{CurrentTranspile.ProgramClassName}_Net8App.zip";
             string id = _exportStore.Store(fileName, zipBytes);
-            LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) archive ({fileName}, {zipBytes.Length:N0} bytes).");
+            LogEvent($"Generated standalone .NET 8 VS Solution (Console + Desktop CRT App) archive ({fileName}, CPU: {Config.ActiveCpu.Name}, {zipBytes.Length:N0} bytes).");
             return $"/api/export/{id}";
         }
 

@@ -571,11 +571,10 @@ html, body {
 }
 
 .crt-bezel-header {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
     margin-bottom: 8px;
     font-size: 11px;
     color: var(--text-secondary);
@@ -586,6 +585,20 @@ html, body {
     align-items: center;
     gap: 7px;
     font-weight: 600;
+    min-width: 0;
+}
+
+.bezel-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bezel-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
 }
 
 .power-led {
@@ -593,6 +606,7 @@ html, body {
     height: 8px;
     border-radius: 50%;
     background: #48525e;
+    flex-shrink: 0;
 }
 
 .power-led.led-on { background: #3dd979; box-shadow: 0 0 6px rgba(61, 217, 121, 0.6); }
@@ -602,11 +616,13 @@ html, body {
 .bezel-meta {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
     font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--text-muted);
+    min-width: 0;
 }
 
 .speaker-pill {
@@ -904,6 +920,25 @@ html, body {
     background: rgba(74, 144, 217, 0.24);
     border-color: #5b9ce6;
     color: #e6f2ff;
+}
+
+.qkey-mobile-kbd {
+    display: none;
+    color: #7ee3c3;
+    border-color: #2f5b52;
+}
+
+.mobile-kbd-proxy {
+    position: fixed;
+    left: -9999px;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+    font-size: 16px; /* prevents iOS Safari auto-zoom when focused */
+    border: 0;
+    padding: 0;
 }
 
 .alt-code-form {
@@ -2703,15 +2738,35 @@ html, body {
     }
 }
 
+/* Show soft-keyboard toggle on phones/tablets, compact landscape, and touch devices */
+@media (max-width: 768px), (orientation: landscape) and (max-height: 600px), (pointer: coarse) {
+    .qkey-mobile-kbd {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        order: -1;
+        flex-shrink: 0;
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background: #102422;
+        box-shadow: 4px 0 6px -2px rgba(0, 0, 0, 0.45);
+    }
+}
+
 /* Mobile Form Factor (<= 768px) */
 @media (max-width: 768px) {
     .topbar {
-        padding: 8px 10px;
-        gap: 7px;
+        padding: 5px max(8px, env(safe-area-inset-right)) 5px max(8px, env(safe-area-inset-left));
+        gap: 5px;
         flex-wrap: wrap;
     }
     .topbar-brand {
         gap: 7px;
+    }
+    .brand-logo {
+        width: 26px;
+        height: 26px;
     }
     .brand-sub {
         display: none;
@@ -2719,7 +2774,7 @@ html, body {
     .topbar-center {
         width: 100%;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 5px;
     }
     .program-picker {
         width: 100%;
@@ -2728,7 +2783,7 @@ html, body {
         width: 100%;
         min-width: 0;
         max-width: none;
-        height: 36px;
+        height: 34px;
         font-size: 16px; /* prevents iOS Safari zoom on focus */
     }
     .transport-group {
@@ -2737,28 +2792,57 @@ html, body {
     .transport-group .btn {
         flex: 1 1 auto;
         min-height: 32px;
-        padding: 5px 8px;
+        padding: 4px 8px;
     }
     .topbar-actions {
         width: 100%;
-        flex-wrap: wrap;
-        gap: 5px;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        gap: 4px;
+    }
+    .topbar-actions::-webkit-scrollbar {
+        display: none;
     }
     .topbar-actions .btn {
-        min-height: 32px;
-        padding: 5px 9px;
-        font-size: 11.5px;
+        flex-shrink: 0;
+        min-height: 30px;
+        padding: 4px 8px;
+        font-size: 11px;
     }
     .workspace-main {
-        padding: 8px 8px 14px;
-        gap: 10px;
+        padding: 6px max(4px, env(safe-area-inset-right)) 14px max(4px, env(safe-area-inset-left));
+        gap: 8px;
     }
     .crt-bezel {
-        padding: 8px;
+        padding: 6px;
         border-radius: 8px;
     }
+    .crt-bezel-header {
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        gap: 4px 6px;
+        margin-bottom: 5px;
+    }
+    .bezel-status {
+        justify-content: center;
+    }
+    .bezel-meta {
+        grid-column: 1 / -1;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10px;
+    }
+    .bezel-seg {
+        display: none;
+    }
+    .crt-scale-btn {
+        padding: 4px 8px;
+        min-height: 28px;
+        font-size: 11px;
+    }
     .crt-tube-frame {
-        padding: 4px;
+        padding: 3px;
     }
     .crt-screen.crt-scale-1 {
         width: min(100%, 320px);
@@ -2771,17 +2855,59 @@ html, body {
         min-width: 0;
         max-width: 100%;
     }
+    .crt-controls-bar {
+        margin-top: 6px;
+        padding-top: 6px;
+    }
+    .quick-keys {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        gap: 5px;
+        padding-bottom: 0;
+    }
+    .quick-keys::-webkit-scrollbar {
+        display: none;
+    }
+    .quick-keys-hint {
+        display: none;
+    }
     .qkey-btn {
-        min-width: 36px;
-        height: 34px;
-        font-size: 12.5px;
+        flex-shrink: 0;
+        min-width: 38px;
+        height: 36px;
+        font-size: 13px;
         touch-action: manipulation;
     }
+    .qkey-sep {
+        flex-shrink: 0;
+    }
+    .line-input-form {
+        gap: 6px;
+        flex-wrap: nowrap;
+    }
+    .input-badge {
+        padding: 4px 6px;
+        font-size: 10px;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }
+    .line-input-form .btn {
+        min-height: 36px;
+        padding: 6px 12px;
+        flex-shrink: 0;
+    }
     .line-input-field,
+    .alt-code-input,
     .string-edit-input,
     .code-search,
     .hw-select {
         font-size: 16px; /* prevents iOS Safari zoom on input focus */
+        min-height: 36px;
+    }
+    .alt-code-form {
+        gap: 6px;
     }
     .hw-config-bar {
         padding: 8px;
@@ -2860,8 +2986,126 @@ html, body {
     }
 }
 
-/* Mobile & compact tablet landscape Full CRT: fill available viewport height while preserving 4:3 aspect ratio */
+/* Mobile & compact tablet landscape: slim header + CRT and quick-keys fit above the fold while preserving 4:3 */
 @media (max-width: 1140px) and (orientation: landscape), (orientation: landscape) and (max-height: 600px) {
+    .topbar {
+        padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));
+        gap: 5px;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    .topbar::-webkit-scrollbar {
+        display: none;
+    }
+    .brand-logo {
+        width: 22px;
+        height: 22px;
+    }
+    .brand-title {
+        font-size: 12.5px;
+    }
+    .brand-sub {
+        display: none;
+    }
+    .topbar-center,
+    .topbar-actions {
+        flex-wrap: nowrap;
+        flex-shrink: 0;
+        width: auto;
+        gap: 4px;
+        overflow-x: visible;
+    }
+    .program-picker {
+        width: auto;
+    }
+    .program-select {
+        min-width: 110px;
+        max-width: 150px;
+        height: 28px;
+        font-size: 11.5px;
+    }
+    .topbar .btn {
+        min-height: 26px;
+        padding: 2px 7px;
+        font-size: 11px;
+    }
+    .workspace-main {
+        padding: 3px max(6px, env(safe-area-inset-right)) 10px max(6px, env(safe-area-inset-left));
+        gap: 6px;
+    }
+    .crt-bezel {
+        padding: 4px 6px;
+    }
+    .crt-bezel-header {
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        gap: 6px;
+        margin-bottom: 3px;
+    }
+    .bezel-status {
+        justify-content: center;
+    }
+    .bezel-status .status-chip {
+        padding: 2px 7px;
+        font-size: 10px;
+    }
+    .bezel-meta {
+        grid-column: auto;
+        justify-content: flex-end;
+        flex-wrap: nowrap;
+        gap: 5px;
+        font-size: 10px;
+    }
+    .bezel-model,
+    .bezel-detail,
+    .bezel-seg {
+        display: none;
+    }
+    .crt-scale-btn {
+        padding: 2px 6px;
+        min-height: 22px;
+        font-size: 10px;
+    }
+    .crt-tube-frame {
+        padding: 2px;
+    }
+    .crt-controls-bar {
+        margin-top: 3px;
+        padding-top: 3px;
+    }
+    .quick-keys {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        gap: 4px;
+        padding-bottom: 0;
+    }
+    .quick-keys::-webkit-scrollbar {
+        display: none;
+    }
+    .quick-keys-hint {
+        display: none;
+    }
+    .qkey-btn {
+        flex-shrink: 0;
+        height: 28px;
+        min-width: 32px;
+        font-size: 11.5px;
+    }
+    .crt-screen.crt-scale-2,
+    .crt-screen.crt-scale-3,
+    .crt-screen.crt-scale-full,
+    .workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
+    .workspace-main.is-code-hidden .crt-screen.crt-scale-full {
+        width: min(100%, calc((100vh - 122px) * 4 / 3));
+        width: min(100%, calc((100dvh - 122px) * 4 / 3));
+        height: auto;
+        max-width: 100%;
+        max-height: none;
+        aspect-ratio: 4 / 3;
+    }
     .workspace-main.is-internals-hidden .crt-and-config-pane:has(.crt-stage-scale-full),
     .workspace-main.is-code-hidden .crt-and-config-pane:has(.crt-stage-scale-full) {
         display: flex;
@@ -2895,42 +3139,6 @@ html, body {
         flex: none;
         min-height: 0;
         container-type: normal;
-    }
-    .crt-stage-scale-full .crt-bezel {
-        padding: 4px 6px;
-    }
-    .crt-stage-scale-full .crt-bezel-header {
-        margin-bottom: 3px;
-    }
-    .crt-tube-scale-full {
-        padding: 2px;
-    }
-    .crt-stage-scale-full .crt-controls-bar {
-        margin-top: 3px;
-        padding-top: 3px;
-    }
-    .crt-stage-scale-full .quick-keys {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        gap: 4px;
-        padding-bottom: 1px;
-    }
-    .crt-stage-scale-full .quick-keys-hint,
-    .crt-stage-scale-full .qkey-btn {
-        flex-shrink: 0;
-    }
-    .crt-stage-scale-full .qkey-btn {
-        height: 28px;
-    }
-    .crt-screen.crt-scale-full,
-    .workspace-main.is-internals-hidden .crt-screen.crt-scale-full,
-    .workspace-main.is-code-hidden .crt-screen.crt-scale-full {
-        width: min(100%, calc((100vh - 76px) * 4 / 3));
-        width: min(100%, calc((100dvh - 76px) * 4 / 3));
-        height: auto;
-        max-width: 100%;
-        max-height: none;
-        aspect-ratio: 4 / 3;
     }
 }
 

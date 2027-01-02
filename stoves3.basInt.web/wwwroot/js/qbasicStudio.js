@@ -1132,5 +1132,44 @@ window.qbasicStudio = {
             document.removeEventListener('click', this._setNextLineOutsideHandler, true);
             this._setNextLineOutsideHandler = null;
         }
+    },
+
+    attachMobileKeyboard: function (inputId, dotNetRef) {
+        const el = document.getElementById(inputId);
+        if (!el || el.dataset.mobileKbdAttached === '1' || !dotNetRef) return;
+        el.dataset.mobileKbdAttached = '1';
+
+        const sendKey = (k) => {
+            try { dotNetRef.invokeMethodAsync('OnMobileKeyboardKey', k); } catch { }
+        };
+
+        el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Escape' || e.key === 'Tab' ||
+                e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                sendKey(e.key);
+                el.value = '';
+            }
+        });
+
+        el.addEventListener('input', () => {
+            const val = el.value;
+            el.value = '';
+            if (!val) return;
+            for (const ch of val) {
+                sendKey(ch);
+            }
+        });
+    },
+
+    focusMobileKeyboard: function (inputId) {
+        const el = document.getElementById(inputId);
+        if (!el) return;
+        try {
+            el.focus({ preventScroll: true });
+            el.click();
+        } catch {
+            try { el.focus(); } catch { }
+        }
     }
 };

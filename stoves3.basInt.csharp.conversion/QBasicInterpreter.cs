@@ -2233,16 +2233,17 @@ namespace stoves3.basInt.csharp.conversion
                     _paceOriginCost = cost;
                 }
                 long deltaInst = inst - _paceOriginInst;
-                int checkEvery = targetSps >= 40000 ? 256 : (targetSps >= 10000 ? 64 : (targetSps >= 2000 ? 16 : 1));
+                int checkEvery = targetSps >= 200000 ? 1024 : (targetSps >= 40000 ? 256 : (targetSps >= 10000 ? 64 : (targetSps >= 2000 ? 16 : 1)));
                 if (deltaInst > 0 && (deltaInst % checkEvery) == 0)
                 {
                     long deltaCost = cost - _paceOriginCost;
                     double expectedMs = deltaCost * (1000.0 / (targetSps * BaseStatementCost));
                     double actualMs = _stopwatch.Elapsed.TotalMilliseconds - _paceOriginMs;
                     double aheadMs = expectedMs - actualMs;
-                    if (aheadMs >= 8.0)
+                    double thresholdMs = targetSps >= 200000 ? 15.0 : (targetSps >= 40000 ? 12.0 : 8.0);
+                    if (aheadMs >= thresholdMs)
                     {
-                        int delayMs = Math.Min(30, (int)aheadMs);
+                        int delayMs = Math.Clamp((int)Math.Floor(aheadMs - 0.5), 1, 25);
                         return DelayAndContinueAsync(delayMs, ct);
                     }
                     if (aheadMs < -50.0)
@@ -3364,14 +3365,16 @@ namespace stoves3.basInt.csharp.conversion
                             double elapsedMs = nowMs - _lastVSyncTickMs;
                             if (_lastVSyncTickMs > 0 && elapsedMs < targetIntervalMs)
                             {
-                                int delayMs = (int)(targetIntervalMs - elapsedMs);
-                                if (delayMs >= 1)
+                                double remainingMs = targetIntervalMs - elapsedMs;
+                                if (remainingMs >= 2.0)
                                 {
+                                    int delayMs = Math.Max(1, (int)Math.Floor(remainingMs - 0.5));
                                     await Task.Delay(delayMs, ct);
                                 }
+                                double afterMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
                                 _lastVSyncTickMs += targetIntervalMs;
-                                if (Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency - _lastVSyncTickMs > targetIntervalMs * 2)
-                                    _lastVSyncTickMs = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+                                if (afterMs - _lastVSyncTickMs > targetIntervalMs)
+                                    _lastVSyncTickMs = afterMs;
                             }
                             else
                             {

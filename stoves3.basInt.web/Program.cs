@@ -126,4 +126,22 @@ app.MapPost("/api/github-issue", async (
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
+if (OperatingSystem.IsWindows())
+{
+    try { WinMmTimer.timeBeginPeriod(1); } catch { }
+    app.Lifetime.ApplicationStopping.Register(() =>
+    {
+        try { WinMmTimer.timeEndPeriod(1); } catch { }
+    });
+}
+
 app.Run();
+
+internal static class WinMmTimer
+{
+    [System.Runtime.InteropServices.DllImport("winmm.dll")]
+    internal static extern uint timeBeginPeriod(uint uPeriod);
+
+    [System.Runtime.InteropServices.DllImport("winmm.dll")]
+    internal static extern uint timeEndPeriod(uint uPeriod);
+}

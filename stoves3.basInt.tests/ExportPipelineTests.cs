@@ -337,5 +337,71 @@ END SUB
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
             }
         }
+
+        [Fact]
+        public void ExportedApp_HonorsInitialConfig_AndUsesWaveOutSpeakerAndOptimizedRenderers()
+        {
+            const string bas = @"
+PRINT ""CONFIG_TEST""
+SOUND 440, 2
+END
+";
+            var prog = QBasicParser.Parse(bas, "CFG_TEST.BAS");
+            var tr = QBasicToCSharpTranspiler.Transpile(prog);
+            var cfg = new SystemConfig
+            {
+                CpuProfileId = CpuProfileId.PentiumIII1400,
+                PcSpeakerEnabled = true,
+                PcSpeakerVolume = 0.35,
+                SoundCardEnabled = true,
+                SoundCardVolume = 0.70,
+                CrtScanlines = false,
+                AuthenticSleepTiming = false,
+                MonitorProfileId = MonitorProfileId.VgaColor
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"retroqb_cfg_{Guid.NewGuid():N}");
+            try
+            {
+                ConsoleAppExporter.ExportToDirectory(tempDir, prog, tr, null, initialConfig: cfg);
+
+                string programCs = File.ReadAllText(Path.Combine(tempDir, "Program.cs"));
+                Assert.Contains("CpuProfileId cpuProfile = CpuProfileId.PentiumIII1400;", programCs);
+                Assert.Contains("bool scanlines = false;", programCs);
+                Assert.Contains("host.Config.PcSpeakerVolume = 0.35;", programCs);
+                Assert.Contains("host.Config.SoundCardVolume = 0.70;", programCs);
+                Assert.Contains("host.Config.AuthenticSleepTiming = false;", programCs);
+                Assert.Contains("ApplyExportedConfig(host, cpuProfile, scanlines);", programCs);
+
+                string readme = File.ReadAllText(Path.Combine(tempDir, "README.md"));
+                Assert.Contains("Pentium III @ 1.4 GHz (133 MHz FSB)", readme);
+
+                string hostCs = File.ReadAllText(Path.Combine(tempDir, "StandaloneQBasicHost.cs"));
+                Assert.Contains("timeBeginPeriod(1)", hostCs);
+                Assert.Contains("waveOutOpen", hostCs);
+                Assert.Contains("SynthesizePcSpeakerPcm", hostCs);
+                Assert.DoesNotContain("Console.Beep", hostCs);
+
+                string winCs = File.ReadAllText(Path.Combine(tempDir, "NativeWin32CrtWindow.cs"));
+                Assert.Contains("ReleaseBackBuffer()", winCs);
+                Assert.Contains("_backDc", winCs);
+
+                string consoleCs = File.ReadAllText(Path.Combine(tempDir, "ConsoleRenderer.cs"));
+                Assert.Contains("if (!force && now - _lastRenderTick < 33) return;", consoleCs);
+                Assert.Contains("Console.Write(run.ToString());", consoleCs);
+
+                var build = RunProcess("dotnet", "build \"CFG_TEST.sln\" -c Release --nologo", tempDir);
+                Assert.True(build.ExitCode == 0, $"Config export build failed:\n{build.StdOut}\n{build.StdErr}");
+                Assert.DoesNotContain("warning CS", build.StdOut);
+
+                var helpRun = RunProcess("dotnet", "\"bin/Release/net8.0/CFG_TEST.dll\" --help", tempDir);
+                Assert.Equal(0, helpRun.ExitCode);
+                Assert.Contains("Pentium III @ 1.4 GHz (133 MHz FSB)", helpRun.StdOut);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 }

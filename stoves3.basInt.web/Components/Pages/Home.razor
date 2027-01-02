@@ -47,10 +47,6 @@
                     Reset
                 </button>
             </div>
-
-            <span class="status-chip status-@(_telemetry?.Status.ToString().ToLowerInvariant() ?? "ready")" id="exec-status-badge">
-                @FormatStatus(_telemetry?.Status ?? ExecutionStatus.Ready)
-            </span>
         </div>
 
         <div class="topbar-actions">
@@ -619,17 +615,6 @@
         _showCodePanel = !_showCodePanel;
         _splitterLayoutDirty = true;
     }
-
-    private static string FormatStatus(ExecutionStatus status) => status switch
-    {
-        ExecutionStatus.Ready => "READY",
-        ExecutionStatus.Running => "RUNNING",
-        ExecutionStatus.Paused => "PAUSED",
-        ExecutionStatus.WaitingForInput => "AWAITING INPUT",
-        ExecutionStatus.Completed => "HALTED (END)",
-        ExecutionStatus.Error => "RUNTIME ERROR",
-        _ => status.ToString().ToUpperInvariant()
-    };
 
     public void Dispose()
     {

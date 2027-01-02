@@ -8,17 +8,22 @@
                 <span class="power-led @(Status == ExecutionStatus.Running ? "led-on" : Status == ExecutionStatus.Paused ? "led-paused" : Status == ExecutionStatus.WaitingForInput ? "led-input" : "led-idle")"></span>
                 <span class="bezel-model">@Session.Config.ActiveMonitor.Name</span>
             </div>
+            <div class="bezel-status">
+                <span class="status-chip status-@Status.ToString().ToLowerInvariant()" id="exec-status-badge">
+                    @FormatStatus(Status)
+                </span>
+            </div>
             <div class="bezel-meta">
                 <span>SCREEN @Session.Screen.ScreenModeNumber</span>
                 @if (Session.Screen.IsGraphicsMode)
                 {
-                    <span>@(Session.Screen.PixelWidth)×@(Session.Screen.PixelHeight) · @(Session.Screen.Columns)×@(Session.Screen.Rows) · @(Session.Screen.ModeSpec.BitDepthBpp)bpp</span>
-                    <span>@Session.Screen.ModeSpec.SegmentAddress</span>
+                    <span class="bezel-detail">@(Session.Screen.PixelWidth)×@(Session.Screen.PixelHeight) · @(Session.Screen.Columns)×@(Session.Screen.Rows) · @(Session.Screen.ModeSpec.BitDepthBpp)bpp</span>
+                    <span class="bezel-seg">@Session.Screen.ModeSpec.SegmentAddress</span>
                 }
                 else
                 {
-                    <span>@(Session.Screen.Columns)×@(Session.Screen.Rows)</span>
-                    <span>@Session.Config.ActiveMonitor.SegmentAddress</span>
+                    <span class="bezel-detail">@(Session.Screen.Columns)×@(Session.Screen.Rows)</span>
+                    <span class="bezel-seg">@Session.Config.ActiveMonitor.SegmentAddress</span>
                 }
                 @if (Session.Config.PcSpeakerEnabled && Session.Speaker.LastTone != null && !Session.Speaker.LastTone.IsPause)
                 {
@@ -145,7 +150,22 @@
                                 title="Send Alt+### character code (0–255, e.g. Alt+244 = CHR$(244))"
                                 aria-expanded="@_showAltCodeInput"
                                 @onclick="ToggleAltCodeInputAsync">Alt+</button>
+                        <button type="button"
+                                id="btn-mobile-kbd"
+                                class="qkey-btn qkey-wide qkey-mobile-kbd"
+                                title="Open on-screen keyboard"
+                                aria-label="Open on-screen keyboard"
+                                @onclick="OpenMobileKeyboardAsync">⌨</button>
                     </div>
+                    <input id="crt-mobile-kbd-input"
+                           type="text"
+                           class="mobile-kbd-proxy"
+                           autocomplete="off"
+                           autocorrect="off"
+                           autocapitalize="off"
+                           spellcheck="false"
+                           enterkeyhint="enter"
+                           aria-label="Mobile keyboard input" />
                     @if (_showAltCodeInput)
                     {
                         <form class="alt-code-form" @onsubmit="SubmitAltCodeAsync" @onsubmit:preventDefault="true">
@@ -210,6 +230,11 @@
             _dotNetRef = DotNetObjectReference.Create(this);
             try { await JS.InvokeVoidAsync("qbasicStudio.attachCrtKeyGuard", "qbasic-crt-screen"); } catch { }
             try { await JS.InvokeVoidAsync("qbasicStudio.attachCrtMouse", "qbasic-crt-screen", _dotNetRef); } catch { }
+        }
+
+        if (_dotNetRef != null && !Session.IsWaitingForLineInput)
+        {
+            try { await JS.InvokeVoidAsync("qbasicStudio.attachMobileKeyboard", "crt-mobile-kbd-input", _dotNetRef); } catch { }
         }
 
         bool waiting = Session.IsWaitingForLineInput;
@@ -608,4 +633,28 @@
         Session.SubmitLineInput(val);
         await JS.InvokeVoidAsync("qbasicStudio.focusElement", "qbasic-crt-screen");
     }
+
+    private async Task OpenMobileKeyboardAsync()
+    {
+        await JS.InvokeVoidAsync("qbasicStudio.ensureAudio");
+        await JS.InvokeVoidAsync("qbasicStudio.focusMobileKeyboard", "crt-mobile-kbd-input");
+    }
+
+    [JSInvokable]
+    public void OnMobileKeyboardKey(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        Session.SendKeyWithModifiers(key, false);
+    }
+
+    private static string FormatStatus(ExecutionStatus status) => status switch
+    {
+        ExecutionStatus.Ready => "READY",
+        ExecutionStatus.Running => "RUNNING",
+        ExecutionStatus.Paused => "PAUSED",
+        ExecutionStatus.WaitingForInput => "AWAITING INPUT",
+        ExecutionStatus.Completed => "HALTED (END)",
+        ExecutionStatus.Error => "RUNTIME ERROR",
+        _ => status.ToString().ToUpperInvariant()
+    };
 }
