@@ -35,7 +35,7 @@ namespace GeneratedQBasicApp
         public VirtualFileSystem FileSystem { get; } = new VirtualFileSystem();
         public SystemConfig Config { get; } = new SystemConfig();
         public PcSpeakerState Speaker { get; } = new PcSpeakerState();
-        public PcMemoryMap Memory { get; } = new PcMemoryMap();
+        public PcMemoryMap Memory { get; private set; } = new PcMemoryMap();
         public IAudioSink AudioSink => this;
         public VirtualMouseState Mouse { get; } = new VirtualMouseState();
 
@@ -49,11 +49,17 @@ namespace GeneratedQBasicApp
         private readonly bool _initialScanlines;
         private readonly string _drivesRoot;
         private readonly string _appTitle;
-        private readonly CancellationTokenSource _sessionCts;
+        private CancellationTokenSource _sessionCts;
         private readonly ConsoleRenderer _consoleRenderer;
         private NativeWin32CrtWindow _crtWindow;
         private readonly object _windowLock = new();
+        private volatile bool _inLauncherMode;
         private bool _disposed;
+
+        // Track last normalized pointer coordinates for clickable CRT launcher menus
+        private double _lastMouseNormX = -1;
+        private double _lastMouseNormY = -1;
+        private int _lastMouseButtons;
 
         // Windows audio handles (PCM & General MIDI via winmm.dll)
         private readonly object _audioLock = new();
@@ -64,6 +70,7 @@ namespace GeneratedQBasicApp
 
         public int KeyboardShiftStatus => _shiftFlags;
         public bool IsWindowActive => _crtWindow != null && !_crtWindow.IsClosed;
+        public bool IsWindowClosed => _crtWindow != null && _crtWindow.IsClosed;
         public bool IsWaitingForLineInput { get { lock (_inputLock) return _pendingLineTcs != null; } }
         public string ActiveProgramName { get; private set; }
 
@@ -101,6 +108,44 @@ namespace GeneratedQBasicApp
             }
         }
 
+        public void ReplaceSessionCancellationSource(CancellationTokenSource newCts)
+        {
+            _sessionCts = newCts;
+        }
+
+        public void ResetForNextProgram(string initialDosDir)
+        {
+            StopMidi();
+            StopPcm();
+            SyncFilesToDisk();
+            ClearQueuedInput();
+            _inLauncherMode = false;
+
+            Memory = new PcMemoryMap();
+            Memory.Audio.Sink = this;
+            Mouse.Reset(80 * 9, 25 * 16);
+            Screen.SetScreenMode(0, 0, 0, 0, forceReset: true);
+            Screen.ResetDefaultPalette();
+            Screen.ResetGraphicsViewport();
+            Screen.ResetLogicalWindow();
+            Screen.SetColor(7, 0);
+            Screen.Cls(0);
+            Screen.Locate(1, 1, cursorVisible: false);
+            SetInitialDosDirectory(initialDosDir);
+            _crtWindow?.NotifyFrameDirty();
+        }
+
+        public void ClearQueuedInput()
+        {
+            while (_keyQueue.TryDequeue(out _)) { }
+            lock (_inputLock)
+            {
+                _pendingLineTcs?.TrySetCanceled();
+                _pendingLineTcs = null;
+                _currentInputLine.Clear();
+            }
+        }
+
         public void SetActiveProgramName(string programName)
         {
             ActiveProgramName = programName;
@@ -122,7 +167,7 @@ namespace GeneratedQBasicApp
             {
                 _crtWindow.NotifyFrameDirty();
             }
-            else
+            else if (!_inLauncherMode)
             {
                 _consoleRenderer.RenderIfNeeded(allowAnsiGraphics: _forceAnsi || !OperatingSystem.IsWindows());
             }
@@ -148,15 +193,250 @@ namespace GeneratedQBasicApp
             }
         }
 
-        public void WaitForWindowClosePrompt(string statusText)
+        public void WaitForWindowClosePrompt(string statusText, bool returnToLauncher = false)
         {
             if (_crtWindow == null || _crtWindow.IsClosed) return;
-            _crtWindow.SetTitle($""{ActiveProgramName ?? _appTitle} — {statusText} (Press any key or close window)"");
+            string hint = returnToLauncher ? ""Press any key or click to return to launcher"" : ""Press any key or close window"";
+            _crtWindow.SetTitle($""{ActiveProgramName ?? _appTitle} — {statusText} ({hint})"");
             _crtWindow.NotifyFrameDirty();
+
+            // Drain any stale key press held down at program exit
+            while (_keyQueue.TryDequeue(out _)) { }
+            int prevButtons = _lastMouseButtons;
             while (_crtWindow != null && !_crtWindow.IsClosed)
             {
                 if (_keyQueue.TryDequeue(out _)) break;
+                int curButtons = _lastMouseButtons;
+                if (returnToLauncher && (curButtons & 1) != 0 && (prevButtons & 1) == 0) break;
+                prevButtons = curButtons;
                 Thread.Sleep(30);
+            }
+            while (_keyQueue.TryDequeue(out _)) { }
+        }
+
+        /// <summary>
+        /// Renders a retro QBasic-styled program launcher directly inside the native Win32 CRT window
+        /// (used for the Windows Desktop WinExe build and --window mode when multiple .BAS files are bundled).
+        /// Returns the selected .BAS filename, or null when the user chooses Exit or closes the window.
+        /// </summary>
+        public string ShowCrtLauncherMenu(string packageTitle, string[] basFiles, string defaultBasFile, string statusMessage)
+        {
+            if (basFiles == null || basFiles.Length == 0) return null;
+            if (!OperatingSystem.IsWindows()) return null;
+
+            _inLauncherMode = true;
+            StopMidi();
+            StopPcm();
+            ClearQueuedInput();
+            EnsureWin32Window();
+            if (_crtWindow == null || _crtWindow.IsClosed) { _inLauncherMode = false; return null; }
+
+            _crtWindow.SetTitle($""{packageTitle} — Program Launcher"");
+
+            Memory = new PcMemoryMap();
+            Memory.Audio.Sink = this;
+            Screen.SetScreenMode(0, 0, 0, 0, forceReset: true);
+            Screen.ResetDefaultPalette();
+            Screen.ResetGraphicsViewport();
+            Screen.ResetLogicalWindow();
+            Mouse.Reset(80 * 9, 25 * 16);
+
+            int totalItems = basFiles.Length + 1; // 0..N-1 = programs, N = Exit
+            int selected = 0;
+            const int maxVisible = 12;
+            int scrollOffset = 0;
+            int prevButtons = _lastMouseButtons;
+
+            void DrawBox(int top, int left, int width, int height, int fg, int bg)
+            {
+                Screen.SetColor(fg, bg);
+                Screen.Locate(top, left, false);
+                Screen.WriteText(""\u2554"" + new string('\u2550', width - 2) + ""\u2557"");
+                for (int r = 1; r < height - 1; r++)
+                {
+                    Screen.Locate(top + r, left, false);
+                    Screen.WriteText(""\u2551"" + new string(' ', width - 2) + ""\u2551"");
+                }
+                Screen.Locate(top + height - 1, left, false);
+                Screen.WriteText(""\u255A"" + new string('\u2550', width - 2) + ""\u255D"");
+            }
+
+            void DrawMenu()
+            {
+                if (selected < scrollOffset) scrollOffset = selected;
+                if (selected >= scrollOffset + maxVisible) scrollOffset = selected - maxVisible + 1;
+                if (scrollOffset < 0) scrollOffset = 0;
+
+                Screen.SetColor(15, 1);
+                Screen.Cls(0);
+
+                // Top header bar
+                Screen.SetColor(0, 7);
+                Screen.Locate(1, 1, false);
+                string hdr = $"" {packageTitle} — RetroQB Multi-Program Launcher"";
+                Screen.WriteText(hdr.Length >= 80 ? hdr[..80] : hdr.PadRight(80));
+
+                DrawBox(3, 6, 70, 19, 15, 1);
+
+                Screen.SetColor(14, 1);
+                Screen.Locate(4, 9, false);
+                string prompt = ""Select a .BAS program to launch:"";
+                Screen.WriteText(prompt);
+
+                if (!string.IsNullOrWhiteSpace(statusMessage))
+                {
+                    Screen.SetColor(11, 1);
+                    Screen.Locate(5, 9, false);
+                    string msg = statusMessage.Length > 64 ? statusMessage[..64] : statusMessage;
+                    Screen.WriteText(msg.PadRight(64));
+                }
+
+                int listStartRow = 7;
+                for (int vis = 0; vis < maxVisible; vis++)
+                {
+                    int idx = scrollOffset + vis;
+                    int row = listStartRow + vis;
+                    Screen.Locate(row, 8, false);
+
+                    if (idx >= totalItems)
+                    {
+                        Screen.SetColor(15, 1);
+                        Screen.WriteText(new string(' ', 66));
+                        continue;
+                    }
+
+                    bool isSel = idx == selected;
+                    string label;
+                    if (idx < basFiles.Length)
+                    {
+                        string fn = basFiles[idx];
+                        bool isDefault = fn.Equals(defaultBasFile, StringComparison.OrdinalIgnoreCase);
+                        bool isSetup = Path.GetFileNameWithoutExtension(fn).Equals(""SETUP"", StringComparison.OrdinalIgnoreCase);
+                        string tag = isSetup ? ""  (setup)"" : (isDefault ? ""  (default)"" : string.Empty);
+                        label = $""  {idx + 1,2}. {fn}{tag}"";
+                    }
+                    else
+                    {
+                        label = ""   0. Exit"";
+                    }
+
+                    if (label.Length > 64) label = label[..64];
+                    if (isSel)
+                    {
+                        Screen.SetColor(0, 3);
+                        Screen.WriteText(""\u25BA"" + label.PadRight(65));
+                    }
+                    else
+                    {
+                        Screen.SetColor(idx == basFiles.Length ? 12 : 15, 1);
+                        Screen.WriteText("" "" + label.PadRight(65));
+                    }
+                }
+
+                if (totalItems > maxVisible)
+                {
+                    Screen.SetColor(11, 1);
+                    Screen.Locate(20, 9, false);
+                    Screen.WriteText($""Showing {scrollOffset + 1}-{Math.Min(totalItems, scrollOffset + maxVisible)} of {totalItems}  (\u2191/\u2193 to scroll)"");
+                }
+
+                // Bottom hint bar
+                Screen.SetColor(0, 7);
+                Screen.Locate(25, 1, false);
+                string footer = "" \u2191/\u2193 Select   Enter Launch   1-9 Quick Pick   Click Item   Esc/0 Exit"";
+                Screen.WriteText(footer.Length >= 80 ? footer[..80] : footer.PadRight(80));
+
+                _crtWindow?.NotifyFrameDirty();
+            }
+
+            DrawMenu();
+
+            try
+            {
+                while (_crtWindow != null && !_crtWindow.IsClosed)
+                {
+                    // Mouse hover & click support inside the 80x25 menu box
+                    double nx = _lastMouseNormX;
+                    double ny = _lastMouseNormY;
+                    int buttons = _lastMouseButtons;
+                    bool clicked = (buttons & 1) != 0 && (prevButtons & 1) == 0;
+                    prevButtons = buttons;
+
+                    if (nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1)
+                    {
+                        int mRow = 1 + (int)Math.Floor(ny * 25.0);
+                        int mCol = 1 + (int)Math.Floor(nx * 80.0);
+                        if (mCol >= 8 && mCol <= 73 && mRow >= 7 && mRow < 7 + maxVisible)
+                        {
+                            int hitIdx = scrollOffset + (mRow - 7);
+                            if (hitIdx >= 0 && hitIdx < totalItems)
+                            {
+                                if (hitIdx != selected)
+                                {
+                                    selected = hitIdx;
+                                    DrawMenu();
+                                }
+                                if (clicked)
+                                {
+                                    return selected < basFiles.Length ? basFiles[selected] : null;
+                                }
+                            }
+                        }
+                    }
+
+                    string key = PollKey();
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        if (key == ""\0H"") // Up
+                        {
+                            selected = (selected - 1 + totalItems) % totalItems;
+                            DrawMenu();
+                        }
+                        else if (key == ""\0P"") // Down
+                        {
+                            selected = (selected + 1) % totalItems;
+                            DrawMenu();
+                        }
+                        else if (key == ""\0G"") // Home
+                        {
+                            selected = 0;
+                            DrawMenu();
+                        }
+                        else if (key == ""\0O"") // End
+                        {
+                            selected = totalItems - 1;
+                            DrawMenu();
+                        }
+                        else if (key == ""\r"" || key == ""\n"" || key == "" "")
+                        {
+                            return selected < basFiles.Length ? basFiles[selected] : null;
+                        }
+                        else if (key == ""\x1B"" || key == ""0"" || key.Equals(""q"", StringComparison.OrdinalIgnoreCase) || key.Equals(""x"", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return null;
+                        }
+                        else if (key.Length == 1 && key[0] >= '1' && key[0] <= '9')
+                        {
+                            int pick = key[0] - '1';
+                            if (pick < basFiles.Length)
+                            {
+                                selected = pick;
+                                DrawMenu();
+                                return basFiles[pick];
+                            }
+                        }
+                    }
+                    else
+                    {
+                        Thread.Sleep(25);
+                    }
+                }
+                return null;
+            }
+            finally
+            {
+                _inLauncherMode = false;
+                ClearQueuedInput();
             }
         }
 
@@ -205,6 +485,9 @@ namespace GeneratedQBasicApp
 
         public void UpdateMouse(double normX, double normY, int buttonsMask)
         {
+            _lastMouseNormX = normX;
+            _lastMouseNormY = normY;
+            _lastMouseButtons = buttonsMask;
             Mouse.SetFromNormalized(normX, normY, Screen.PixelWidth, Screen.PixelHeight);
             Mouse.SetButtonsMask(buttonsMask);
         }

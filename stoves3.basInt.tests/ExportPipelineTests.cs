@@ -19,16 +19,22 @@ namespace stoves3.basInt.tests
     /// </summary>
     public class ExportPipelineTests
     {
-        private static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments, string workingDir, int timeoutMs = 45000)
+        private static (int ExitCode, string StdOut, string StdErr) RunProcess(string fileName, string arguments, string workingDir, int timeoutMs = 45000, string stdin = null)
         {
             var psi = new ProcessStartInfo(fileName, arguments)
             {
                 WorkingDirectory = workingDir,
+                RedirectStandardInput = stdin != null,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false
             };
             using var proc = Process.Start(psi)!;
+            if (stdin != null)
+            {
+                proc.StandardInput.Write(stdin);
+                proc.StandardInput.Close();
+            }
             string stdout = proc.StandardOutput.ReadToEnd();
             string stderr = proc.StandardError.ReadToEnd();
             bool exited = proc.WaitForExit(timeoutMs);
@@ -164,19 +170,42 @@ END
 
                 var build = RunProcess("dotnet", "build \"CHAINPKG.sln\" -c Release --nologo", tempDir);
                 Assert.True(build.ExitCode == 0, $"Multi-BAS solution build failed:\n{build.StdOut}\n{build.StdErr}");
+                Assert.DoesNotContain("warning CS", build.StdOut);
+
+                string programCs = File.ReadAllText(Path.Combine(tempDir, "Program.cs"));
+                Assert.Contains("ShowCrtLauncherMenu", programCs);
 
                 var listRun = RunProcess("dotnet", "\"bin/Release/net8.0/CHAINPKG.dll\" --list", tempDir);
                 Assert.Equal(0, listRun.ExitCode);
                 Assert.Contains("ENTRY.BAS", listRun.StdOut);
                 Assert.Contains("STAGE2.BAS", listRun.StdOut);
 
-                var execRun = RunProcess("dotnet", "\"bin/Release/net8.0/CHAINPKG.dll\" --cpu turbo", tempDir);
-                Assert.True(execRun.ExitCode == 0, $"Multi-BAS execution failed:\n{execRun.StdOut}\n{execRun.StdErr}");
-                Assert.Contains("STAGE2_READ:READY_V1", execRun.StdOut);
+                // Multi-BAS launch with no program argument opens the launcher, handles invalid choice,
+                // runs ENTRY.BAS -> RUN "STAGE2.BAS", returns to launcher, and exits on 0.
+                var launcherRun = RunProcess("dotnet", "\"bin/Release/net8.0/CHAINPKG.dll\" --cpu turbo", tempDir, stdin: "99\n1\n0\n");
+                Assert.True(launcherRun.ExitCode == 0, $"Multi-BAS launcher execution failed:\n{launcherRun.StdOut}\n{launcherRun.StdErr}");
+                Assert.Contains("Program Launcher", launcherRun.StdOut);
+                Assert.Contains("1. ENTRY.BAS", launcherRun.StdOut);
+                Assert.Contains("2. STAGE2.BAS", launcherRun.StdOut);
+                Assert.Contains("0. Exit", launcherRun.StdOut);
+                Assert.Contains("Invalid selection '99'", launcherRun.StdOut);
+                Assert.Contains("STAGE2_READ:READY_V1", launcherRun.StdOut);
+                Assert.Contains("Last run: ENTRY.BAS finished.", launcherRun.StdOut);
+                int menuCount = launcherRun.StdOut.Split("Program Launcher").Length - 1;
+                Assert.True(menuCount >= 3, $"Expected launcher menu to show initially, after invalid input, and after return (actual count: {menuCount}).\n{launcherRun.StdOut}");
 
                 // Verify files written by ENTRY.BAS persisted to output drives/C/QBASIC/CONFIG.DAT
                 string persistedCfg = Path.Combine(tempDir, "bin", "Release", "net8.0", "drives", "C", "QBASIC", "CONFIG.DAT");
                 Assert.True(File.Exists(persistedCfg), "CONFIG.DAT should be persisted back to drives/C/QBASIC/");
+                Assert.Contains("READY_V1", File.ReadAllText(persistedCfg));
+
+                // Direct CLI launch skips the launcher and runs directly
+                File.Delete(persistedCfg);
+                var directRun = RunProcess("dotnet", "\"bin/Release/net8.0/CHAINPKG.dll\" ENTRY.BAS --cpu turbo", tempDir);
+                Assert.True(directRun.ExitCode == 0, $"Direct CLI execution failed:\n{directRun.StdOut}\n{directRun.StdErr}");
+                Assert.DoesNotContain("Program Launcher", directRun.StdOut);
+                Assert.Contains("STAGE2_READ:READY_V1", directRun.StdOut);
+                Assert.True(File.Exists(persistedCfg), "CONFIG.DAT should be persisted on direct CLI run as well");
                 Assert.Contains("READY_V1", File.ReadAllText(persistedCfg));
             }
             finally
